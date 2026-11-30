@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-23T21:26:58.612Z",
+  "generatedAt": "2026-11-30T22:37:34.305Z",
   "source": "https://open.epic.com/Endpoints/Brands",
   "count": 779,
   "brands": [
@@ -1637,7 +1637,7 @@
         "Wilmington, DE",
         "NEWARK, DE",
         "North East, MD",
-        "Middltown, DE",
+        "Middletown, DE",
         "Aston, PA"
       ]
     },
@@ -2596,8 +2596,7 @@
       "name": "Eskenazi",
       "fhirBaseUrl": "https://proxy.eskenazihealth.edu/FHIR-Proxy/HOME/api/FHIR/R4",
       "locations": [
-        "Indianapolis, IN",
-        "Indianpolis, IN"
+        "Indianapolis, IN"
       ]
     },
     {
@@ -3711,10 +3710,10 @@
       "fhirBaseUrl": "https://epicproxy.et1455.epichosted.com/APIProxyPRD/api/FHIR/R4",
       "locations": [
         "DEPEW, NY",
-        "BUFFALO, NY",
+        "Williamsville, NY",
         "OLEAN, NY",
-        "DUNKIRK, NY",
-        "HAMBURG, NY"
+        "BUFFALO, NY",
+        "DUNKIRK, NY"
       ],
       "aliases": [
         "ECMC",
