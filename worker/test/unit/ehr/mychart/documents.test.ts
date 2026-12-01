@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import { loadPortalDocuments } from "../../../../src/ehr/mychart/documents.ts";
 import { PATHS } from "../../../../src/ehr/mychart/wire.ts";
+import { AppError } from "../../../../src/lib/errors.ts";
 
 import {
   EXTERNAL_ORG,
@@ -75,6 +76,22 @@ describe("loadPortalDocuments: letters", () => {
     expect(load1.partComplete).toEqual({ letter: false, document: true, result_scan: true });
     expect(load1.complete).toBe(false);
     expect(load1.items.map((item) => item.kind)).toEqual(["document"]);
+  });
+
+  it("fails the whole page when no part of it answers with JSON", async () => {
+    const state = documentsState();
+    const page = new AppError("portal_parse_failed", "synthetic page", {
+      endpoint: "x",
+      status: 404,
+      answeredWithPage: true,
+    });
+    for (const path of [PATHS.lettersList, PATHS.otherDocuments, PATHS.resultsCommunity]) {
+      failPath(state, path, page);
+    }
+    await expect(load(state)).rejects.toMatchObject({
+      code: "portal_parse_failed",
+      details: { answeredWithPage: true },
+    });
   });
 
   it("a session ending on the first call is rethrown", async () => {

@@ -465,11 +465,13 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     path: string,
     label: string,
     query: Record<string, string> = {},
+    timeoutMs?: number,
   ): Promise<{ response: PortalResponse; name: string; value: string }> => {
     const response = await portalFetch(http, {
       url: url(path, query),
       endpoint: label,
       accept: "html",
+      timeoutMs,
       followBodyRedirects: true,
       // Recognise a landed login page before following any further body
       // redirect on it, the same guard `discovery.ts` uses and needed for the
@@ -925,10 +927,15 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
   /** The antiforgery token the Message Center calls send, from the last page that carried one. */
   let messageCenterToken: string | undefined;
 
-  const messageToken = async (): Promise<string> => {
+  const messageToken = async (timeoutMs?: number): Promise<string> => {
     // The visits page's token: a capture confirmed the Message Center accepts it,
     // and it is the page this client already knows how to reach on both flavours.
-    const page = await tokenPage(PATHS.visitsList, "VisitsList", { [NO_CACHE_PARAM]: noCache() });
+    const page = await tokenPage(
+      PATHS.visitsList,
+      "VisitsList",
+      { [NO_CACHE_PARAM]: noCache() },
+      timeoutMs,
+    );
     assertSession(page.response, "VisitsList");
     messageCenterToken = page.value;
     return page.value;
@@ -954,9 +961,9 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
   Center's (the token page is read once per client and shared).
   */
   const pagePost: PagePost = async (path, label, body) => {
-    const token = messageCenterToken ?? (await messageToken());
-    // Bounded: a page that hangs must cost the pass one timeout, not the hour
-    // (`worker/src/sync/portal-pages-sync.ts`).
+    // Bounded, the token page too: a page that hangs must cost the pass one
+    // timeout, not the hour (`worker/src/sync/portal-pages-sync.ts`).
+    const token = messageCenterToken ?? (await messageToken(ATTEMPT_TIMEOUT_MS));
     return messageCenterJson(token, path, label, body, ATTEMPT_TIMEOUT_MS);
   };
 
