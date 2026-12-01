@@ -280,7 +280,7 @@ types those.
 - exception: deps.dependabot-mechanism - dependabot-automerge.yml (file name differs from the template) is hand-written: it holds agents, @modelcontextprotocol/sdk and jq-wasm for a human even on security PRs, which the template would auto-merge. Reason: a grouped bump of one pinned package alone broke npm ci (PR #6). (2026-12-01)
 - exception: deps.dependabot-policy - dependabot.yml is hand-written and unstamped: ignore entries for agents, the MCP packages, jq-wasm and typescript 7.0.x, a gradle ecosystem, chore(deps) conventional prefixes, no timezone key; cooldown 14/3/0 added by hand. Reason: the template adds a security group that would bundle pinned packages and a timezone that the public-repo privacy rule forbids. (2026-12-01)
 - exception: repo.no-protection - Classic branch protection on main (required checks check, gitleaks, codeql, dependency-review, android; enforce_admins off so the owner can push directly) plus a code-scanning ruleset. Reason: they are what make native auto-merge wait for CI. (2026-12-01)
-- exception: lint.eslint-prettier - The ESLint flat config lives in worker/eslint.config.js (stricter than the template: unicorn, sonarjs, security, vue), not at the repo root. Reason: the workspace layout. (2026-12-01)
+- exception: lint.eslint-prettier - The strict ESLint flat config (unicorn, sonarjs, security, vue) lives in worker/eslint.config.js; the root eslint.config.mjs only lints scripts/. Reason: the workspace layout, and ESLint uses the nearest config file. (2026-12-01)
 - exception: test.vitest - vitest is a devDependency of the worker workspace, not the root package.json, so the root-only audit check misses it. Reason: the workspace layout. (2026-12-01)
 
 <!-- stack:end -->
