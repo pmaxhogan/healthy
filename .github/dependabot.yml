@@ -4,27 +4,31 @@
 # Weekly grouped updates: minor + patch bumps are bundled into one PR per
 # ecosystem and auto-merged once CI is green (see dependabot-automerge.yml);
 # majors open individually and are reviewed by hand, because this project pins
-# `agents`, `@modelcontextprotocol/sdk` and `jq-wasm` exactly for API-churn
-# reasons (see CLAUDE.md). An exact pin ("1.30.0", no `^`) does not stop
+# `agents`, `@modelcontextprotocol/sdk`, `@modelcontextprotocol/server` and
+# `jq-wasm` exactly for API-churn reasons (see CLAUDE.md). An exact pin ("1.30.0", no `^`) does not stop
 # Dependabot proposing a minor/patch bump to it, and the npm-minor-patch group
 # would fold such a bump in alongside whatever else updated that week with
 # nothing to catch it -- that is what broke PR #6 (`agents` peer-depends on an
 # exact `@modelcontextprotocol/sdk` version; the group bumped the SDK alone,
-# and `npm ci` failed ERESOLVE). The SDK version therefore lives in two places:
-# the exact pin in `worker/package.json` and an `overrides` entry in the root
-# `package.json`, which forces `agents` onto the same single copy when its own
-# peer pin names an older, vulnerable release. A bump changes both, and an
-# `agents` bump is the moment to check whether the override can go. Rather than only pulling them out of the
-# group, minor/patch updates for these three are ignored outright below: CI
+# and `npm ci` failed ERESOLVE). `agents` now peer-pins the SDK and the v2
+# server package, and `agents/mcp` needs both installed, so `worker/package.json`
+# carries exact pins of `agents`, `@modelcontextprotocol/sdk` and
+# `@modelcontextprotocol/server` that must equal the versions `agents` names in
+# its `peerDependencies` (`npm view agents@<version> peerDependencies`). The root
+# `overrides` no longer carry the SDK; an `agents` bump is the moment to move all
+# three together. Rather than only pulling them out of the
+# group, minor/patch updates for these are ignored outright below: CI
 # passing is not a substitute for the type-churn review CLAUDE.md asks for, so
 # there is no "opens its own PR" middle ground that auto-merge can't reach. A
 # real minor/patch release still gets in -- remove or edit the ignore entry to
 # let Dependabot propose it -- and a major bump for any of them is untouched by
 # `ignore` and still opens its own PR, same as today.
 #
-# `@modelcontextprotocol/client` and `@modelcontextprotocol/server` are ignored
-# at minor/patch for the same reason: `agents` peer-pins them in step with the
-# SDK, so one of them moving alone breaks `npm ci` the way PR #6 did.
+# `@modelcontextprotocol/client` is not a direct dependency (it comes in as an
+# `agents` peer) and is ignored at minor/patch along with the pinned
+# `@modelcontextprotocol/server` for the same reason: `agents` peer-pins them in
+# step with the SDK, so one of them moving alone breaks `npm ci` the way PR #6
+# did.
 #
 # Every ecosystem carries a `cooldown` (stack standard deps.dependabot-policy):
 # a fresh major waits 14 days, a minor 3, a patch none, so a broken release can

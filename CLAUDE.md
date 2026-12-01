@@ -249,9 +249,11 @@ Also worth knowing:
 - No eslint rule is disabled without a comment saying why. Keep it that way.
 - `worker/src/**` must not import `worker/ui/**`, and `worker/ui/**` must not
   import `worker/src/**`; shared code goes in `worker/shared/`. eslint enforces this.
-- `agents` and `@modelcontextprotocol/sdk` are pinned to exact versions on
-  purpose - their APIs churn between releases. Check the pinned version's own
-  types before writing against them. `.github/dependabot.yml` tells Dependabot to
+- `agents`, `@modelcontextprotocol/sdk` and `@modelcontextprotocol/server` are
+  pinned to exact versions on purpose - their APIs churn between releases, and the
+  three move together: the SDK and server pins must equal what `agents` names in
+  its `peerDependencies`. Check the pinned version's own types before writing
+  against them. `.github/dependabot.yml` tells Dependabot to
   ignore their minor and patch bumps, and never to propose `jq-wasm` at all; keep
   it that way.
 - `jq-wasm` is pinned exactly too: `worker/src/mcp/jq/vendor/` (the fuel-metered
@@ -277,7 +279,7 @@ types those.
 
 - mode: deps.dependabot-mechanism=native
 - mode: test.coverage-ratchet=compare-job
-- exception: deps.dependabot-mechanism - dependabot-automerge.yml (file name differs from the template) is hand-written: it holds agents, @modelcontextprotocol/sdk and jq-wasm for a human even on security PRs, which the template would auto-merge. Reason: a grouped bump of one pinned package alone broke npm ci (PR #6). (2026-12-01)
+- exception: deps.dependabot-mechanism - dependabot-automerge.yml (file name differs from the template) is hand-written: it holds agents, @modelcontextprotocol/sdk, @modelcontextprotocol/server and jq-wasm for a human even on security PRs, which the template would auto-merge. Reason: a grouped bump of one pinned package alone broke npm ci (PR #6). (2026-12-01)
 - exception: deps.dependabot-policy - dependabot.yml is hand-written and unstamped: ignore entries for agents, the MCP packages, jq-wasm and typescript 7.0.x, a gradle ecosystem, chore(deps) conventional prefixes, no timezone key; cooldown 14/3/0 added by hand. Reason: the template adds a security group that would bundle pinned packages and a timezone that the public-repo privacy rule forbids. (2026-12-01)
 - exception: repo.no-protection - Classic branch protection on main (required checks check, gitleaks, codeql, dependency-review, android; enforce_admins off so the owner can push directly) plus a code-scanning ruleset. Reason: they are what make native auto-merge wait for CI. (2026-12-01)
 - exception: lint.eslint-prettier - The strict ESLint flat config (unicorn, sonarjs, security, vue) lives in worker/eslint.config.js; the root eslint.config.mjs only lints scripts/. Reason: the workspace layout, and ESLint uses the nearest config file. (2026-12-01)

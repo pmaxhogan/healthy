@@ -243,7 +243,7 @@ workspace (one lockfile, at the repository root), GitHub Actions, and the Androi
 Gradle project in `/android`. Each groups every semver-minor and semver-patch
 update into a single pull request; a major update opens a pull request of its own.
 Some bumps are not proposed at all: minor and patch updates of `agents`,
-`@modelcontextprotocol/sdk` (pinned exactly on purpose, because their APIs churn
+`@modelcontextprotocol/sdk` and `@modelcontextprotocol/server` (pinned exactly on purpose, because their APIs churn
 and a silent bump would break the MCP server without a compile error to catch it),
 and every update of `jq-wasm`, major included (it is a development dependency, so
 the development-only rule below would otherwise merge a major, and its vendored

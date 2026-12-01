@@ -7,8 +7,8 @@ name: Dependabot auto-merge
 #   2. everything in it is a development dependency, whatever the bump.
 #
 # A major bump of anything that ships -- a runtime dependency of the Worker or
-# of the Android app -- is left for a person. `agents` and
-# `@modelcontextprotocol/sdk` are pinned exactly because their APIs churn, and a
+# of the Android app -- is left for a person. `agents`,
+# `@modelcontextprotocol/sdk` and `@modelcontextprotocol/server` are pinned exactly because their APIs churn, and a
 # silent major there would break the MCP server; see `.github/dependabot.yml`
 # for the bumps Dependabot is told not to propose at all.
 #
@@ -78,7 +78,7 @@ jobs:
           # one of those is exactly the bump that needs a person: `agents`
           # peer-depends on one exact SDK version, so moving either alone
           # installs two copies and breaks the typecheck.
-          pinned=$(jq -r 'any(.[]; .dependencyName == "agents" or .dependencyName == "@modelcontextprotocol/sdk" or .dependencyName == "jq-wasm")' <<<"$UPDATED")
+          pinned=$(jq -r 'any(.[]; .dependencyName == "agents" or .dependencyName == "@modelcontextprotocol/sdk" or .dependencyName == "@modelcontextprotocol/server" or .dependencyName == "jq-wasm")' <<<"$UPDATED")
           if [ "$pinned" = true ]; then
             echo "merge=false" >>"$GITHUB_OUTPUT"
           elif [ "$non_major" = true ] || [ "$dev_only" = true ]; then
