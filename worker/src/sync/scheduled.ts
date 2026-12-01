@@ -77,6 +77,7 @@ import { checkUploadStale } from "./upload-stale.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
 import type { SyncCheck } from "./alerts.ts";
+import type { CronSchedule } from "./cron-schedules.ts";
 import type { SyncDeps } from "./deps.ts";
 
 /** The hourly appointment sync and token keepalive. */
@@ -85,6 +86,13 @@ export const CRON_HOURLY = "7 * * * *";
 export const CRON_FULL_REFRESH = "23 2,6,10,14,18,22 * * *";
 /** The portal session keepalive. See `portal-keepalive.ts`. */
 export const CRON_PORTAL_KEEPALIVE = "*/10 * * * *";
+
+/** Which heartbeat row each cron expression stamps (`cron-heartbeat.ts`). */
+const SCHEDULES: ReadonlyMap<string, CronSchedule> = new Map<string, CronSchedule>([
+  [CRON_HOURLY, "hourly"],
+  [CRON_FULL_REFRESH, "full_refresh"],
+  [CRON_PORTAL_KEEPALIVE, "portal_keepalive"],
+]);
 
 /** How long `mcp_audit` rows are kept. The repo's own default; stated for clarity. */
 const AUDIT_RETENTION_DAYS = 365;
@@ -115,10 +123,11 @@ export async function handleScheduled(
   const log = makeLogger({ src: "cron" });
   const ctx = makeCtx(env.DB, env, { log });
   log.info("cron.received", { cron });
+  const schedule = SCHEDULES.get(cron);
+  if (schedule !== undefined) await beginCron(ctx, schedule, deps);
   try {
     switch (cron) {
       case CRON_HOURLY: {
-        await beginCron(ctx, "hourly", deps);
         const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
         await runStep(run, "keepalive", () => runTokenKeepalive(ctx, deps));
         await runStep(run, "calendar", () => runCalendarSync(ctx, { trigger: "calendar", deps }), {
@@ -129,11 +138,9 @@ export async function handleScheduled(
         // Last: see the module comment. It never throws; its outcome is counted
         // against Google by `noteGoogleHealth`.
         await noteGoogleHealth(ctx, await runGoogleHealthSync(ctx, deps), deps);
-        await finishCron(ctx, "hourly");
         return;
       }
       case CRON_FULL_REFRESH: {
-        await beginCron(ctx, "full_refresh", deps);
         const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
         await runStep(run, "refresh", () => runFullRefresh(ctx, { trigger: "full", deps }), {
           countsItself: true,
@@ -142,9 +149,6 @@ export async function handleScheduled(
           countsItself: true,
         });
         await runStep(run, "alert_sweep", () => sweepAlerts(ctx, deps));
-        // Before the prune: the refresh is what this schedule is for, and the
-        // prune runs after the response anyway.
-        await finishCron(ctx, "full_refresh");
         // Last, and after the work: pruning is housekeeping, and a failure here
         // must not look like a failed sync. It is still a step: a prune that
         // fails every time is retention that has stopped.
@@ -152,14 +156,12 @@ export async function handleScheduled(
         return;
       }
       case CRON_PORTAL_KEEPALIVE: {
-        await beginCron(ctx, "portal_keepalive", deps);
         // First, and it never throws: a portal that is slow to answer must not
         // delay a phone's queued batches.
         await pokeIngestRunners(ctx);
         // Cheap and never throws: a phone that has stopped uploading.
         await checkUploadStale(ctx, deps);
         await runPortalKeepalive(ctx, deps);
-        await finishCron(ctx, "portal_keepalive");
         return;
       }
       default: {
@@ -170,6 +172,11 @@ export async function handleScheduled(
     }
   } catch (error) {
     log.error("cron.failed", { cron, ...errorFields(error) });
+  } finally {
+    // Whatever happened above, the invocation got here: it was not cut off.
+    // A step that threw is counted by its own streak, not as a silent cron.
+    // (The full refresh's prune runs after this, under `waitUntil`.)
+    if (schedule !== undefined) await finishCron(ctx, schedule);
   }
 }
 

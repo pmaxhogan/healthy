@@ -137,6 +137,28 @@ describe("cron heartbeats", () => {
     }
   });
 
+  it("counts a run whose steps threw as finished: it was not cut off", async () => {
+    const upstreams = stubUpstreams({});
+    const ectx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        void promise;
+      },
+      props: {},
+    } as unknown as ExecutionContext;
+    await env.DB.prepare("ALTER TABLE run_log RENAME TO run_log_hidden").run();
+    try {
+      for (let run = 0; run < 3; run++) {
+        await handleScheduled(syncEnv(), CRON_HOURLY, ectx, upstreams.deps);
+      }
+    } finally {
+      await env.DB.prepare("ALTER TABLE run_log_hidden RENAME TO run_log").run();
+    }
+
+    const [row] = await syncRepos(syncCtx()).cronHeartbeats.list();
+    expect(row).toMatchObject({ schedule: "hourly", unfinished_starts: 0 });
+    await expect(syncRepos(syncCtx()).alerts.listOpen()).resolves.toStrictEqual([]);
+  });
+
   it("never throws, even with no table to write to", async () => {
     const h = harness();
     await env.DB.prepare("ALTER TABLE cron_heartbeats RENAME TO cron_heartbeats_hidden").run();
