@@ -58,7 +58,7 @@ sealed interface PairingResult {
 
 /**
  * Validates the pairing payload the admin UI shows as a QR code:
- * `{"v":1,"url":"https://…","deviceId":"…","token":"hcd1.<deviceId>.<secret>"}`.
+ * `{"v":1,"url":"https://...","deviceId":"...","token":"hcd1.<deviceId>.<secret>"}`.
  *
  * Strict on purpose. The payload decides where health data is sent, so anything that is not
  * exactly a v1 payload is refused rather than repaired: https only (a debug build, and only a

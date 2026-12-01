@@ -36,7 +36,7 @@ file. Its APK filter is `healthy-companion-.*\.apk`.
    **Allow notifications**, which the status screen offers until they are done.
    Exercise routes are granted from **Open Health Connect**.
 
-The pairing code is JSON, `{"v":1,"url":"…","deviceId":"…","token":"…"}`, exactly
+The pairing code is JSON, `{"v":1,"url":"...","deviceId":"...","token":"..."}`, exactly
 what the QR encodes, and can be pasted as text instead of scanned (the **Pairing
 code (JSON)** box, then **Use pasted code**), which is the way in on an emulator.
 The URL must be a bare origin and `https`. A release build accepts nothing else

@@ -36,7 +36,7 @@ import { collectionTool } from "./register.ts";
 import type { ToolDeps } from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-/** `A · B` style: the first non-empty of several optional strings. */
+/** `A \u{B7} B` style: the first non-empty of several optional strings. */
 function firstOf(...values: (string | undefined)[]): string | undefined {
   return values.find((value) => value !== undefined && value !== "");
 }

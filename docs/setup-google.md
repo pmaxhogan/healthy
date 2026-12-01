@@ -22,7 +22,7 @@ Configure the consent screen as:
 
 This is the single most common way a deployment breaks silently. While a
 consent screen is in **Testing** status, Google issues refresh tokens that
-**expire after 7 days regardless of use** — the calendar sync would work
+**expire after 7 days regardless of use** - the calendar sync would work
 fine for a week and then start failing every subsequent request with
 `invalid_grant`, opening a reconnect alert on a schedule that looks like a
 bug. Moving the consent screen to **Production** removes that 7-day expiry
@@ -31,8 +31,8 @@ app requests are not in the tightly-restricted category. You do not need to
 submit for verification for your own single-user deployment; leave it
 unverified and published.
 
-Every future consent grant will show an "unverified app" interstitial —
-click through it (Advanced → proceed) each time you connect an account.
+Every future consent grant will show an "unverified app" interstitial -
+click through it (Advanced -> proceed) each time you connect an account.
 That is expected, not a misconfiguration. **(verify: exact wording changes
 as Google updates the console.)**
 
@@ -67,9 +67,9 @@ Copy the client id and client secret into the `GOOGLE_CLIENT_ID` and
 Test against a throwaway calendar before pointing this at your primary one:
 
 1. Create a calendar named something like "Healthy test" in Google Calendar.
-2. In the admin UI, open **Settings** → **Google**, click **Connect**, and
+2. In the admin UI, open **Settings** -> **Google**, click **Connect**, and
    sign in with the account whose calendar you want events written to.
-   Approve both scopes on the consent screen — if either is missing, the
+   Approve both scopes on the consent screen - if either is missing, the
    token exchange fails outright, since a partial grant is refused rather
    than accepted silently.
 3. Pick the throwaway calendar in the calendar picker, run a sync, and

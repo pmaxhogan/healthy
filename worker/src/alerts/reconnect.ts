@@ -55,7 +55,7 @@ the portal may be MyChart or ModMed.
 const PORTAL_LABEL = "patient portal";
 
 function clamp(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return text.length > max ? `${text.slice(0, max - 1)}\u{2026}` : text;
 }
 
 function formatOccurredAt(occurredAt: Date): string {
@@ -87,10 +87,10 @@ function stepsFor(input: BuildReconnectCardInput): string {
     return [
       open,
       `2. In the Patient portal card, press "Sign in now". The password on file is kept and nothing needs re-entering; if the portal emails a code, leave it to pick that up. Healthy has stopped signing in on its own until you do.`,
-      `3. Done — this card completes itself when the sync sees the portal again. If the sign-in fails again with the same code, the portal itself is the problem: try again later.`,
+      `3. Done - this card completes itself when the sync sees the portal again. If the sign-in fails again with the same code, the portal itself is the problem: try again later.`,
     ].join("\n");
   }
-  const settles = `3. Done — this card completes itself when the sync sees the new connection.`;
+  const settles = `3. Done - this card completes itself when the sync sees the new connection.`;
   if (input.kind === "portal") {
     return [
       open,

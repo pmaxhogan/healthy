@@ -13,15 +13,15 @@ npx wrangler kv namespace create healthy-oauth-kv
 
 Put the resulting ids into `worker/wrangler.jsonc`:
 
-- `d1_databases[0].database_id` — the D1 database id.
-- `kv_namespaces[0].id` — the KV namespace id. The binding name must stay
+- `d1_databases[0].database_id` - the D1 database id.
+- `kv_namespaces[0].id` - the KV namespace id. The binding name must stay
   `OAUTH_KV`; `@cloudflare/workers-oauth-provider` requires that exact name
   and it is not configurable.
-- `account_id` — your Cloudflare account id.
+- `account_id` - your Cloudflare account id.
 
-The Durable Object bindings — `HEALTHY_MCP` (`HealthyMcp`), `FULL_REFRESH`
+The Durable Object bindings - `HEALTHY_MCP` (`HealthyMcp`), `FULL_REFRESH`
 (`FullRefreshRunner`), `PORTAL_SIGNIN` (`PortalSignInRunner`) and `HC_INGEST`
-(`HcIngestRunner`) — and their `new_sqlite_classes` migrations are already
+(`HcIngestRunner`) - and their `new_sqlite_classes` migrations are already
 correct in `worker/wrangler.jsonc` and do not need editing. The class and binding
 names are fixed by their migration tags and must not change. `HC_INGEST` (the
 `v4` tag) is the one added for the Android companion app: one object per paired
@@ -52,10 +52,10 @@ health system your Cloudflare Zero Trust team uses).
 An AI MCP client cannot complete an interactive Access login, so a narrow,
 exact set of paths has to bypass Access. Configure this as either a
 path-scoped **Bypass** policy on the same Access application, or as a
-second Access application over just these paths with no policy at all —
+second Access application over just these paths with no policy at all -
 whichever your Zero Trust setup makes easier. **(verify the exact
 path-matching syntax Cloudflare's current Access UI expects for a wildcard
-like `/mcp*` or `/.well-known/*` — it has changed between Zero Trust UI
+like `/mcp*` or `/.well-known/*` - it has changed between Zero Trust UI
 versions.)** The paths:
 
 ```
@@ -109,25 +109,25 @@ sub-path behaviour can lag for some minutes (a sub-path may still be redirected 
 Access at first and stop being so later), so wait before trusting a check made
 immediately after adding it.
 
-Everything else — including the MCP consent page at `/authorize`, both
-OAuth callback paths, and the whole admin API — stays behind Access. The
+Everything else - including the MCP consent page at `/authorize`, both
+OAuth callback paths, and the whole admin API - stays behind Access. The
 Worker independently verifies the Access JWT itself (issuer, `aud`, and the
 email claim, in `worker/src/auth/access.ts`) rather than trusting a header
 Cloudflare attaches, so a bypass policy that is accidentally too wide does
-not by itself grant access to anything sensitive — it only removes Access
+not by itself grant access to anything sensitive - it only removes Access
 as one of the two required gates, and the password session is still
 required for every path in this list except the MCP surface, the four
 public pages, and the phone's upload path (which has its device token).
 
 Two secrets come from this application's settings:
 
-- `CF_ACCESS_TEAM_DOMAIN` — your Zero Trust team domain, of the form
+- `CF_ACCESS_TEAM_DOMAIN` - your Zero Trust team domain, of the form
   `<team>.cloudflareaccess.com` (no scheme, no trailing slash).
-- `CF_ACCESS_AUD` — the Access application's "Application Audience (AUD)
+- `CF_ACCESS_AUD` - the Access application's "Application Audience (AUD)
   Tag", shown on its overview page. This binds the check to _this_
   application specifically; without it, a valid Access session for any
   other application in your team would also pass.
-- `CF_ACCESS_ALLOWED_EMAIL` — the one email address allowed through. This
+- `CF_ACCESS_ALLOWED_EMAIL` - the one email address allowed through. This
   is enforced in the Worker, independently of the Access policy itself.
 
 ## 4. Workers Builds
@@ -154,7 +154,7 @@ still runs the Worker build and deploy, which do not touch Gradle.
 the remote D1 migration always runs immediately before the new code that
 depends on it, in that order, on every build. **(verify whether Workers
 Builds automatically picks up `.node-version` and runs `npm ci` rather than
-`npm install` — check the build's Node-version and install-command settings
+`npm install` - check the build's Node-version and install-command settings
 if a build behaves differently from a local `npm run build`.)**
 
 ## 5. Secrets
@@ -187,12 +187,12 @@ npm run set-password -- --print-only   # same, but prints the hash instead of up
 npm run gen-data-key -- --put  # mints a random AES-GCM-256 key, uploads it as DATA_KEY
 ```
 
-`SESSION_SECRET` is just any long random string —
+`SESSION_SECRET` is just any long random string -
 `openssl rand -base64 32` or equivalent, piped into
 `wrangler secret put SESSION_SECRET`.
 
 For local development, put the same names into a gitignored `worker/.dev.vars`
 file (`NAME=value` per line) instead of using Worker secrets, and set
-`DEV_MODE=true` there — that relaxes only the Cloudflare Access check
+`DEV_MODE=true` there - that relaxes only the Cloudflare Access check
 (there is no Access in front of `wrangler dev`); the password session is
 still required.

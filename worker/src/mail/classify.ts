@@ -132,7 +132,7 @@ const OTP_DIGITS = /\b\d{4,8}\b/g;
 /**
 Gmail's own confirmation code is longer than a typical portal OTP; the
 exact length was not independently re-verified this session (see
-.local/planb-research.md §1-2), so this is deliberately a wider net than
+.local/planb-research.md section 1-2), so this is deliberately a wider net than
 the OTP pattern rather than a single fixed length.
 */
 const FORWARD_VERIFY_DIGITS = /\b\d{6,12}\b/g;
@@ -143,7 +143,7 @@ The only host a `forward_verify` link may point at.
 
 The exact host Gmail's forwarding-confirmation link uses, not `*.google.com`:
 that wider rule also admitted Google's own open redirector
-(`https://www.google.com/url?q=…`), which would have put a link on the Mail
+(`https://www.google.com/url?q=...`), which would have put a link on the Mail
 page that bounces the owner anywhere the message chose.
 */
 const GMAIL_FORWARD_VERIFY_HOST = "mail-settings.google.com";
@@ -207,8 +207,8 @@ const NEAR_VERIFICATION_MAX_DISTANCE = 60;
 
 /** A digit run that reads as the duration in "expire(s) within N minutes", not a code. */
 const FOLLOWED_BY_MINUTES = /^[\s-]*minutes?\b/i;
-/** A bare 4-digit run right after "Copyright"/"©" reads as a year, not a code. */
-const YEAR_CONTEXT = /(?:copyright|©)\s*$/i;
+/** A bare 4-digit run right after "Copyright"/the copyright sign reads as a year, not a code. */
+const YEAR_CONTEXT = /(?:copyright|\u{A9})\s*$/iu;
 /**
 A digit run immediately glued to a hyphen is a segment of a formatted
 phone number.
@@ -361,7 +361,7 @@ Whether `candidate` is safe to hand to the admin UI as a clickable link.
 The extracted text is untrusted -- it came out of an email body -- so this
 is not merely a sanity check on the regex above. `URL_PATTERN` only
 requires an `http(s)://` prefix, which is not enough on its own: a message
-could embed `https://attacker.example/…` right next to the real
+could embed `https://attacker.example/...` right next to the real
 confirmation code, and without this check that link would be sealed,
 returned by the API, and rendered as a real `<a href>` in `MailView.vue`.
 Restricting the scheme (`https:` only, blocking `javascript:`, `data:` and

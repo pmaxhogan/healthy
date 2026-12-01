@@ -20,13 +20,13 @@ worker/                 The Cloudflare project (own package.json; the root is an
     hc/                 Health Connect: wire format, device tokens, the sealed store (store/), rollups
                         (rollup/), dedupe and artefact rules, coverage, and the HcIngestRunner Durable Object
   ui/                   The Vue 3 admin SPA, built by Vite into worker/dist/ and served by the Worker
-  shared/               Types both sides import — the only bridge between src/ and ui/
+  shared/               Types both sides import - the only bridge between src/ and ui/
   migrations/           D1 schema, applied in order by wrangler d1 migrations
   data/epic-brands.json A slimmed, committed, public index of Epic FHIR endpoints
   scripts/              Setup and maintenance CLIs (set-password, gen-data-key, set-health-system-secret, slim-brands)
-  test/unit/**          vitest, plain Node — pure logic, no Worker runtime
+  test/unit/**          vitest, plain Node - pure logic, no Worker runtime
   test/integration/**   vitest, real workerd + D1 + Durable Objects
-  test/spa/**           vitest, happy-dom — Vue component and helper tests
+  test/spa/**           vitest, happy-dom - Vue component and helper tests
   test/fixtures/epic/** Synthetic FHIR responses used by the unit and integration suites
   test/fixtures/hc/**   phone-batches.json: the wire contract with the Android app (see below)
   wrangler.jsonc        Worker config; the vite, vitest, tsconfig, knip and eslint configs sit beside it
@@ -47,7 +47,7 @@ single `package-lock.json`), the lefthook and Prettier config, and the docs; eve
 script there fans into `worker/`.
 
 `eslint` enforces that `worker/src/**` never imports from `worker/ui/**` and vice
-versa — anything both sides need belongs in `worker/shared/`.
+versa - anything both sides need belongs in `worker/shared/`.
 
 `android/` is a separate toolchain: JDK 21 and the Android SDK (platform 37.2), the
 committed Gradle wrapper, and nothing from npm. **`npm run check` does not run
@@ -64,16 +64,21 @@ time a commit reaches `main` it has passed here (a direct push through the
 hook, a pull request through its required checks), so the deploy only builds.
 It runs, in order:
 
-1. **`lint`** — `eslint .` (typescript-eslint strict + stylistic, plus
+1. **`check:ascii`** - `scripts/check-ascii.mjs` fails on any non-ASCII
+   character in a tracked text file (em and en dashes, smart quotes, arrows,
+   ellipses). Write `-`, `...` and `->`; runtime text that needs a real glyph
+   uses a `\uXXXX` escape. The script's allowlist names the few places where
+   Unicode is the content (the SPA, its tests, generated data, vendored jq).
+2. **`lint`** - `eslint .` (typescript-eslint strict + stylistic, plus
    unicorn, import-x, sonarjs, security, promise, and vue/vitest plugins),
    then `prettier --check .`.
-2. **`typecheck`** — regenerates `worker/worker-configuration.d.ts` via `wrangler
+3. **`typecheck`** - regenerates `worker/worker-configuration.d.ts` via `wrangler
 types` first (it is gitignored and always derived, never hand-edited),
    then `tsc` against the worker, test, and node project configs, plus
    `vue-tsc` for the SPA.
-3. **`knip`** — flags unused files, exports, and dependencies.
-4. **`test`** — the full vitest run (see below).
-5. **`build`** — `vite build` plus a second `vite build` for the sandboxed tool
+4. **`knip`** - flags unused files, exports, and dependencies.
+5. **`test`** - the full vitest run (see below).
+6. **`build`** - `vite build` plus a second `vite build` for the sandboxed tool
    page, producing the `dist/` the Worker serves as assets.
 
 `npm run fix` runs the mechanical half of this (`eslint --fix` and
@@ -87,7 +92,7 @@ Installed automatically by `npm ci`'s `prepare` script
 - **pre-commit** (parallel, staged files only): `eslint`, `prettier
 --check`, `gitleaks git --pre-commit --staged --redact --no-banner`, and
   the unit test suite. None of it runs Gradle.
-- **pre-push**: the full `npm run check` — the same thing CI runs, so a
+- **pre-push**: the full `npm run check` - the same thing CI runs, so a
   push that passes locally is a push CI will agree with.
 
 ## Installing gitleaks
@@ -107,12 +112,12 @@ pre-commit already caught on the tip.
 
 Three separate vitest projects, configured in `worker/vitest.config.ts`:
 
-- **`unit`** (`npm run test:unit`) — plain Node, `worker/test/unit/**`. Pure logic
+- **`unit`** (`npm run test:unit`) - plain Node, `worker/test/unit/**`. Pure logic
   with no Worker runtime: mapping, the diff engine, fingerprints, the
   policy filter, crypto round-trips, retry/backoff, token state machines,
   Trello dedupe logic, log redaction, CSRF/session helpers, the brands
   slimmer.
-- **`integration`** (`npm run test:integration`) — real `workerd`, real D1,
+- **`integration`** (`npm run test:integration`) - real `workerd`, real D1,
   real Durable Objects via `@cloudflare/vitest-plugin`, driven from
   the actual `worker/wrangler.jsonc`, so schema and binding changes are exercised
   the same way production would see them: migrations applying cleanly, the
@@ -120,7 +125,7 @@ Three separate vitest projects, configured in `worker/vitest.config.ts`:
   calendar sync end-to-end against fixture FHIR data and an in-memory
   Google mock (ghosting included), and MCP tool calls through the real
   Durable Object with policy denials and audit rows.
-- **`spa`** (`npm run test:spa`) — happy-dom, `worker/test/spa/**`. Vue component
+- **`spa`** (`npm run test:spa`) - happy-dom, `worker/test/spa/**`. Vue component
   and helper tests against a DOM but no Worker runtime: the fake `fetch`
   in `worker/test/spa/helpers.ts` answers 404 for any path a test did not
   declare, so an unexpected request fails loudly. `npm run test` runs all
@@ -202,14 +207,14 @@ The full walkthrough is in [setup-android.md](setup-android.md#local-end-to-end-
 
 ## Fixtures policy
 
-`worker/test/fixtures/epic/**` holds small JSON files — Encounter bundle pages, a
+`worker/test/fixtures/epic/**` holds small JSON files - Encounter bundle pages, a
 `metadata` capability statement, `smart-configuration`, a token response,
 and a few `OperationOutcome` warning bodies. Some are hand-written to
 isolate one behaviour; others come from `worker/scripts/record-fixtures.ts`, which
 drives a real sandbox OAuth flow against one of Epic's published synthetic
 test patients (e.g. `fhircamila`), runs every registered search against the
 real `EhrAdapter`/`FhirClient` code, and writes the scrubbed responses
-out as fixtures (`worker/scripts/lib/scrub-fixture.ts` does the scrubbing) —
+out as fixtures (`worker/scripts/lib/scrub-fixture.ts` does the scrubbing) -
 recording is itself a smoke test of that code against a live server.
 **Never point it at a production app registration, and never a real patient
 record in any form**, per the privacy rule in [CLAUDE.md](../CLAUDE.md).
@@ -265,7 +270,7 @@ A merge made with the workflow's token does not start push-triggered workflows, 
 `.github/workflows/brands.yml` runs `worker/scripts/slim-brands.mjs` weekly
 (Mondays 09:17 UTC), which downloads Epic's public "User-access Brands"
 bundle from open.epic.com (tens of megabytes) and slims it down to
-`worker/data/epic-brands.json` — just each brand's name, portal URL, and R4 FHIR
+`worker/data/epic-brands.json` - just each brand's name, portal URL, and R4 FHIR
 base URL. It commits the result back to `main` only when the content
 actually changed, so an unchanged week produces no commit. This file is
 public, non-personal data (Epic's own published directory) and is

@@ -142,7 +142,7 @@ export const SMART_BASE_SCOPES: readonly string[] = ["openid", "fhirUser", "offl
 /**
 `Authorization: Basic base64(urlencode(id):urlencode(secret))`.
 
-The percent-encoding is required by RFC 6749 §2.3.1 and it matters in
+The percent-encoding is required by RFC 6749 section 2.3.1 and it matters in
 practice: Epic client secrets are generated from a large alphabet and a secret
 containing `:`, `&`, `+` or `/` authenticates only if both halves are
 form-urlencoded before they are joined and base64'd.

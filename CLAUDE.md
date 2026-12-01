@@ -1,4 +1,4 @@
-# Healthy — notes for agents and contributors
+# Healthy - notes for agents and contributors
 
 A single-user Cloudflare Worker that syncs medical appointments to Google
 Calendar and serves the same record read-only over MCP, plus an Android companion
@@ -114,20 +114,20 @@ That means none of:
 - device serials, wireless-debugging addresses, or the package names of the apps
   on anyone's phone
 
-Cloudflare **binding** ids in `worker/wrangler.jsonc` — the D1 database id, the KV
-namespace id, the account id — are allowed. They are not credentials.
+Cloudflare **binding** ids in `worker/wrangler.jsonc` - the D1 database id, the KV
+namespace id, the account id - are allowed. They are not credentials.
 
 Consequences for how code is written:
 
 - No configuration value above has a default in source. If the code needs it, it
   reads it from a Worker secret or the D1 `settings` table.
 - Test fixtures are synthetic (Epic's sandbox patients), never real.
-- Cron comments do not translate schedules into local time — that would leak the
+- Cron comments do not translate schedules into local time - that would leak the
   timezone. Schedules are UTC and described as UTC.
 - Logs carry an explicit field allowlist. Never a token, a bearer header, an
   email, clinical content, or a health system name.
 
-## Develop and validate locally before pushing — always
+## Develop and validate locally before pushing - always
 
 **Every change is made working locally first. Nothing is pushed to find out
 whether it works.** A push to `main` deploys to production through Workers
@@ -138,8 +138,8 @@ sign-in attempts.
 1. Run the stack locally: `npm run dev:worker` (the Worker on port 8787) and
    `npm run dev` (the admin UI, which proxies `/api`, `/auth` and `/oauth` to
    that Worker). Apply migrations with `npm run migrate:local`.
-2. Exercise the change end to end there — the real flow, not only the unit
-   tests — until it works completely.
+2. Exercise the change end to end there - the real flow, not only the unit
+   tests - until it works completely.
 3. For code that talks to a third party (Epic, a patient portal, Google,
    Trello), drive it from a local harness against the real service and save
    every page or response it receives under the gitignored `.local/` directory
@@ -174,7 +174,7 @@ for `android/` unchanged:
 
 Paginate every upstream read to the end and cache every page, however unlikely
 a large result looks (more than 100 appointments in a month, medications,
-conditions, allergies — it does not matter). No `MAX_*` ceiling on what is
+conditions, allergies - it does not matter). No `MAX_*` ceiling on what is
 fetched, parsed or stored, and no silent truncation anywhere. An MCP tool
 returns everything the caller asked for, even if that is megabytes of JSON; a
 `limit` is only ever applied when the caller passes one, and the response says
@@ -200,7 +200,7 @@ tool without recording it here.
 
 In a medical app "provider" naturally means a clinician (doctor, nurse, NP).
 Do not use it for a connected organisation. Call that a **health system**
-(`healthSystem`, `health_system_id`, …) in new code, docs and UI text; a
+(`healthSystem`, `health_system_id`, ...) in new code, docs and UI text; a
 clinician is a **practitioner**. The codebase was migrated in migration 0010; the
 only `provider`s left are the OAuth sense (`@cloudflare/workers-oauth-provider`),
 FHIR's `serviceProvider`, the frozen `providers.*` AAD strings, and a patient
@@ -211,7 +211,7 @@ portal's own JSON field names for the clinician.
 - **Worker secrets** (`wrangler secret put`): the full list is in the README's
   setup table. `npm run set-password` rotates `PASSWORD_HASH`;
   `npm run gen-data-key -- --put` mints `DATA_KEY`.
-- **Local development**: `worker/.dev.vars` — gitignored, never committed.
+- **Local development**: `worker/.dev.vars` - gitignored, never committed.
 - **D1**: per-organisation FHIR client secrets, encrypted with `DATA_KEY` before
   they are written. One per health system, rotated independently, so they are not
   Worker secrets.
@@ -222,7 +222,7 @@ portal's own JSON field names for the clinician.
 ## Before you finish
 
 ```sh
-npm run check   # lint, typecheck, knip, test, build -- the whole gate
+npm run check   # ascii, lint, typecheck, knip, test, build -- the whole gate
 npm run fix     # eslint --fix + prettier --write
 ```
 
@@ -231,6 +231,10 @@ definition of "done".
 
 Also worth knowing:
 
+- Tracked text is ASCII: `scripts/check-ascii.mjs` (first step of `npm run check`) fails on
+  em and en dashes, smart quotes, arrows and ellipses. Runtime text that needs a real glyph
+  is a `\uXXXX` escape in `worker/src` and `worker/shared`; its allowlist covers only the
+  SPA, its tests, generated data and vendored jq.
 - The pre-commit hook runs eslint and Prettier on staged files, the unit suite,
   and `gitleaks git --pre-commit --staged`. gitleaks must be on PATH.
 - Integration tests run in real workerd against real D1 and Durable Objects,
@@ -241,7 +245,7 @@ Also worth knowing:
 - `worker/src/**` must not import `worker/ui/**`, and `worker/ui/**` must not
   import `worker/src/**`; shared code goes in `worker/shared/`. eslint enforces this.
 - `agents` and `@modelcontextprotocol/sdk` are pinned to exact versions on
-  purpose — their APIs churn between releases. Check the pinned version's own
+  purpose - their APIs churn between releases. Check the pinned version's own
   types before writing against them. `.github/dependabot.yml` tells Dependabot to
   ignore their minor and patch bumps, and never to propose `jq-wasm` at all; keep
   it that way.

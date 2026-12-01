@@ -69,7 +69,7 @@ export interface ConnectionDto {
 
 export interface GoogleAccountDto {
   status: ConnectionStatus | "not_connected";
-  /** Primary calendar id doubles as the account label; masked for display (e.g. "p…n@gmail.com"). */
+  /** Primary calendar id doubles as the account label; masked for display (e.g. "p...n@gmail.com"). */
   accountLabel: string | null;
   accessExpiresAt: string | null;
   lastRefreshAt: string | null;
@@ -887,7 +887,7 @@ The answer to minting or rotating a device's token.
 
 `token` and `pairing` appear in this response and nowhere else, ever: only the
 token's digest is stored. `pairing` is exactly the text the QR code encodes,
-a JSON object `{"v":1,"url":"https://…","deviceId":"…","token":"…"}`.
+a JSON object `{"v":1,"url":"https://...","deviceId":"...","token":"..."}`.
 */
 export interface PairedDeviceDto {
   device: DeviceDto;

@@ -182,7 +182,7 @@ class BatcherTest {
 
     @Test
     fun `utf8 length matches the real encoding`() {
-        for (text in listOf("", "abc", "é", "日本語", "a😀b")) {
+        for (text in listOf("", "abc", "\u00e9", "\u65e5\u672c\u8a9e", "a\uD83D\uDE00b")) {
             assertEquals(text, text.toByteArray(Charsets.UTF_8).size, utf8Length(text))
         }
     }

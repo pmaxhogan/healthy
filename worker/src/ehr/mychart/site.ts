@@ -13,7 +13,7 @@ known portal rather than the whole internet.
     every `*.co.uk` host (`cookie-jar.ts`).
 
 The heuristic: the registrable domain is the last two labels, except under a
-known second-level suffix (`co.uk`, `com.au`, …), where it is the last three.
+known second-level suffix (`co.uk`, `com.au`, ...), where it is the last three.
 That is wrong for exotic suffixes a real list would know about, and it is
 wrong in the **conservative** direction for the two callers above: it can
 treat two genuinely different sites as one only when they share their last
@@ -101,7 +101,7 @@ front of one (`example.co.uk`, `a.example.test`).
 The cookie jar uses it to refuse a `Domain=` attribute that names a suffix: a
 response from `a.b.example.co.uk` may legally set `Domain=example.co.uk`, but
 `Domain=co.uk` would make the jar send that cookie to every sibling host under
-it. RFC 6265 §5.3 step 5.
+it. RFC 6265 section 5.3 step 5.
 
 What it does not know is a suffix outside `SECOND_LEVEL_SUFFIXES` -- a real
 public-suffix list knows hundreds, including ones like `github.io` that look

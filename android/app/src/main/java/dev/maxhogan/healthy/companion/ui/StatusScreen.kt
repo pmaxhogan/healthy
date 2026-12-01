@@ -165,7 +165,7 @@ private fun PairingCard(pairing: PairingState, onPair: () -> Unit, onUnpair: () 
     var confirmUnpair by remember { mutableStateOf(false) }
     Section("Server") {
         when (pairing) {
-            PairingState.Loading -> Text("Checking…")
+            PairingState.Loading -> Text("Checking\u2026")
             PairingState.NotPaired -> {
                 Text("Not paired. Nothing is uploaded until this phone is paired with a server.")
                 Button(onClick = onPair) { Text("Pair") }

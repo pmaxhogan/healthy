@@ -8,7 +8,7 @@ dist/
 worker-configuration.d.ts
 *.tsbuildinfo
 
-# Secrets / local config — NEVER commit
+# Secrets / local config - NEVER commit
 .dev.vars
 .dev.vars.*
 .env

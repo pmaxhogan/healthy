@@ -202,7 +202,7 @@ fun PairingScreen(pairingStore: PairingStore, scope: CoroutineScope, onDone: () 
                             if (saved) onDone() else saveFailed = true
                         }
                     },
-                ) { Text(if (saving) "Pairing…" else "Pair") }
+                ) { Text(if (saving) "Pairing\u2026" else "Pair") }
             },
             dismissButton = { TextButton(onClick = { candidate = null }) { Text("Cancel") } },
         )

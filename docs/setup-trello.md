@@ -10,8 +10,8 @@ this page is just getting the credentials and list ids in place.
 
 Use an existing board or create a new one, with (at least) two lists:
 
-- One list new reconnect cards open in — this is `TRELLO_MUST_LIST_ID`.
-- One list resolved cards move to — this is `TRELLO_DONE_LIST_ID`.
+- One list new reconnect cards open in - this is `TRELLO_MUST_LIST_ID`.
+- One list resolved cards move to - this is `TRELLO_DONE_LIST_ID`.
 
 They can be two lists on a board you already use, or a dedicated board just
 for this. Nothing about the app cares which.
@@ -20,7 +20,7 @@ for this. Nothing about the app cares which.
 
 1. Get an API key at <https://trello.com/power-ups/admin> (create a
    Power-Up if prompted, or use the classic key page at
-   <https://trello.com/app-key>) — this is `TRELLO_KEY`.
+   <https://trello.com/app-key>) - this is `TRELLO_KEY`.
 2. From the same page, generate a **token** authorising that key against
    your account with read/write access. This is `TRELLO_TOKEN`. Trello
    walks you through an authorisation page; approve it and copy the token
@@ -28,7 +28,7 @@ for this. Nothing about the app cares which.
 
 ## 3. The two list ids
 
-**(verify against Trello's current UI — this has moved before.)** The
+**(verify against Trello's current UI - this has moved before.)** The
 simplest reliable way to get a list's id is the REST API itself, using the
 key and token from the previous step:
 
@@ -55,7 +55,7 @@ In the admin UI, open **Alerts** and click **Send test card**. This opens a
 real, disposable card on the "must" list titled `Healthy test card
 <timestamp>`, confirming the key, token and list id are all correct without
 waiting for a real connection to fail. The UI shows an **Archive test
-card** button once it is created — use it to clean up, or archive the card
+card** button once it is created - use it to clean up, or archive the card
 from Trello directly.
 
 If the test card fails to create, the most common causes are a stale token

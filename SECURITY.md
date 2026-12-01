@@ -29,7 +29,7 @@ Three treatments, and every column is in exactly one of them:
   instead of text, used for the bulk Health Connect payloads, which are
   gzip-compressed JSON; it is not padded.
 - **Blinded**: a keyed HMAC-SHA256 under a key derived from `DATA_KEY` with HKDF
-  (info `healthy/blind/v1`) — never the AES key itself. Deterministic, so the
+  (info `healthy/blind/v1`) - never the AES key itself. Deterministic, so the
   column is still a primary key, an index and an exact match, but a snapshot
   reader cannot compute or confirm one without the key. Every input includes the
   health system's row id, so the same upstream id at two organisations blinds to
@@ -129,7 +129,7 @@ listed rather than left to be inferred:
   dropped by 0009.
 - **`mcp_audit`, `run_log`**: that a tool ran, by which client, how many rows
   came back (and, for a `jq` call, the program's SHA-256, length and item
-  counts — never its text), and each sync run's counts and error codes. The owner's activity
+  counts - never its text), and each sync run's counts and error codes. The owner's activity
   times and clinical counts (for example a tool's `result_count`) are visible
   here; that is accepted.
 - **`mcp_sync_requests`**: for each health system and each of three kinds of
@@ -245,9 +245,9 @@ until their column is next written, which re-seals them.
 ## Controls
 
 **Two-factor admin gate.** Every administrative route requires _both_ a valid
-Cloudflare Access JWT — verified in the Worker against the team's signing keys,
+Cloudflare Access JWT - verified in the Worker against the team's signing keys,
 checking issuer, `aud`, expiry and the email claim, rather than trusting a
-request header — _and_ a password-derived session. Access alone is not treated as
+request header - _and_ a password-derived session. Access alone is not treated as
 sufficient, so an Access misconfiguration is not by itself a breach. Sessions are
 HMAC-signed cookies, `SameSite=Lax`, `Secure`, `HttpOnly`. State-changing
 `/api` calls additionally require a custom header and a same-origin `Origin`
@@ -261,8 +261,8 @@ phone, `/ingest/health-connect` (Access treats that entry as the path and
 everything beneath it; see below). The MCP paths are protected instead by the
 OAuth provider, which issues short-lived access tokens against a consent grant
 the owner approved from behind the full gate; the phone's path is protected by
-its own device token (next). Anything else that can change state — including the
-consent page itself and every OAuth callback — stays behind Access and the
+its own device token (next). Anything else that can change state - including the
+consent page itself and every OAuth callback - stays behind Access and the
 password. The Worker does not rely on the Access policy for that: it verifies the
 Access JWT itself on every path behind the owner gate (all but the public
 pages, the MCP and OAuth-provider paths, and the phone's one route), so a bypass
@@ -402,8 +402,8 @@ server-side filter before serialisation, which applies the deny-list (by tool,
 resource type, field path, or health system) held in the `mcp_policy` table. Filtering
 happens on the server, never in the client or the prompt, and applies equally to
 normalised output and to raw FHIR passthrough. Tests assert that denied data does
-not appear in a response. A field rule can reach any depth — keys inside arrays of
-objects, arrays inside arrays, every FHIR `value[x]` variant — and a named path
+not appear in a response. A field rule can reach any depth - keys inside arrays of
+objects, arrays inside arrays, every FHIR `value[x]` variant - and a named path
 segment that meets an array is applied to every element, so a path written
 without `[]` cannot silently match nothing. Redaction removes the key; it never
 leaves a placeholder a model could read as data or a `jq` program could select. A
@@ -413,8 +413,8 @@ shapes; a rule that could match nothing is refused at write time. A field rule's
 warning names its path, never its tool or health system scope.
 
 `raw: true` is the FHIR resource minus the policy, and that includes every name
-a resource copies from another one. Every `Reference` anywhere in a raw resource
-— nested, in arrays, in extensions, in contained resources — is judged by the
+a resource copies from another one. Every `Reference` anywhere in a raw resource -
+nested, in arrays, in extensions, in contained resources - is judged by the
 type it points at (from `reference`, relative, absolute or `#contained`, or
 from `type`): its `display` and `identifier` are removed when that type is
 denied, when it is the patient (or a related person) and a rule hides the
@@ -422,9 +422,9 @@ patient's name, or when it is a clinician (`Practitioner`, `PractitionerRole`,
 `Person`) and those are denied or a rule hides a clinician's name or a field one
 is rendered into. A reference whose type cannot be read fails closed: removed
 whenever any person type is restricted. The normalised strings rendered from
-those references (`requester`, `author`, `practitioners[].name`, …), and what
+those references (`requester`, `author`, `practitioners[].name`, ...), and what
 was read from a withheld resource itself (a clinician's specialty, a denied
-Location's address), go with them — judged by the raw reference behind the item, or, where there is none,
+Location's address), go with them - judged by the raw reference behind the item, or, where there is none,
 by every type the field may point at. `contained[]` resources are filtered as
 resources of their own type. A resource's narrative (`text`, rendered HTML no
 path can reach into) is dropped whenever the policy withholds anything from
@@ -453,7 +453,7 @@ can now make this Worker execute code of its choosing. What limits it:
 - _It sees only released data._ It runs after the exposure policy, on the
   filtered items, so it cannot reach a denied field, resource type or health
   system. A jq error message can quote a value, and that message is returned to
-  the caller (a model cannot fix a filter otherwise) — but only a value from
+  the caller (a model cannot fix a filter otherwise) - but only a value from
   that same policy-filtered input. It is never logged.
 - _It has no capabilities._ Real jq 1.8.2 compiled to wasm (jq-wasm, vendored
   under `worker/src/mcp/jq/vendor/`), with no `eval` and no run-time wasm
@@ -463,7 +463,7 @@ can now make this Worker execute code of its choosing. What limits it:
 - _It is bounded in time and memory, per call._ The wasm is instrumented
   (`worker/scripts/build-jq-wasm.mjs`) to burn one unit of fuel per function entry and
   loop iteration and trap when it runs out; the budget is 100 million units
-  plus 100 per input byte, capped at 2³¹−1 (a few seconds of CPU). Its linear
+  plus 100 per input byte, capped at 2^3^1-1 (a few seconds of CPU). Its linear
   memory is capped at 64 MiB, so an allocation bomb fails that call with
   `jq_out_of_memory` instead of taking the isolate's 128 MB with it. Each call
   gets a fresh instance, discarded afterwards, so a trapped run leaves no state
@@ -471,17 +471,17 @@ can now make this Worker execute code of its choosing. What limits it:
   once is run over them a piece at a time on that one instance (docs/mcp.md);
   the bounds do not multiply: the memory cap is the instance's, and the fuel is
   still one budget for the call (the same 100 million units plus 100 per input
-  byte, counted across the pieces), with the 2³¹−1 cap then applying to each
+  byte, counted across the pieces), with the 2^3^1-1 cap then applying to each
   piece, since parsing alone would otherwise exhaust it near 250 MB of items.
   Because fuel makes the engine interruptible, no static pattern-matching
-  of "dangerous" programs is attempted — that would be both incomplete and
+  of "dangerous" programs is attempted - that would be both incomplete and
   wrong about legitimate uses such as `limit(3; repeat(.))`. The program itself
   is capped at 4096 characters. The Worker's own CPU limit remains the last
   backstop. None of these bounds truncates data: a program that exceeds one
   fails with an explicit error, and the same call without `jq` returns
   everything.
 - _It is audited without its text._ The audit row keeps the program's SHA-256,
-  its length and the item counts in and out — not the program, which can name
+  its length and the item counts in and out - not the program, which can name
   what the caller was looking for.
 
 <a id="mcp-sync-tool"></a>**Read-only, with two tools that act.** Every MCP tool but two is annotated
@@ -588,18 +588,18 @@ log line per health system is an id, the kind and two stable codes.
 
 **The "Try a tool" panel runs in a sandboxed, opaque-origin iframe.** The admin
 UI's `/connectors` page lets the owner call a real MCP tool from the browser
-(`worker/src/mcp/admin-call.ts` connects a real `McpServer` — the real zod schemas,
-the real exposure policy, the real audit wrapper — to the SDK's own in-memory
+(`worker/src/mcp/admin-call.ts` connects a real `McpServer` - the real zod schemas,
+the real exposure policy, the real audit wrapper - to the SDK's own in-memory
 transport, and every call is audited as `admin-console`, never bypassing the
 choke point above). The tool's JSON argument editor and result viewer need
 CodeMirror 6, and CodeMirror needs to inject styles at runtime with no CSP
-nonce of its own to carry — which the app's main CSP, deliberately, has no
+nonce of its own to carry - which the app's main CSP, deliberately, has no
 exception for. Rather than loosen `style-src` app-wide, that editor and viewer
 are served as a second, self-contained page (`worker/shared/mcp-sandbox.ts`'s
 `MCP_SANDBOX_PATH`, `/tool-sandbox`) with its own, narrower CSP
 (`sandboxContentSecurityPolicy`, `worker/src/auth/security-headers.ts`) and
 embedded by `worker/ui/components/McpToolTester.vue` in
-`<iframe sandbox="allow-scripts">` — deliberately without `allow-same-origin`,
+`<iframe sandbox="allow-scripts">` - deliberately without `allow-same-origin`,
 which gives the loaded document an opaque origin: no cookies, no session
 storage, and `default-src`/`connect-src`/`img-src`/`font-src` all `'none'`
 mean it could not call `/api` even if it had a session to call with. The one
@@ -613,7 +613,7 @@ The parent does the authenticated `/api/mcp/tools/*` calls and hands the tool
 schema, request and result to the frame with `postMessage`; the frame never
 touches the network. Both directions validate the message's shape at runtime
 (`isSandboxInboundMessage`/`isSandboxOutboundMessage`) and the parent checks
-`event.source` against the iframe's own `contentWindow` — `event.origin` is
+`event.source` against the iframe's own `contentWindow` - `event.origin` is
 the literal string `"null"` for an opaque origin and cannot be used as an
 identity check. The frame's own page is built by a _second_, separate Vite
 config (`worker/vite.sandbox.config.ts`) that inlines its script and stylesheet
@@ -621,7 +621,7 @@ directly into the HTML with no `/assets/*` files of its own: a module script
 loaded via `<script src>` is always fetched CORS-mode with credentials
 "same-origin", and against this page's opaque origin that fetch is genuinely
 cross-origin, so no cookie is sent and `ownerGate` answers with the login page
-instead of the script — a failure with no console line and no failed network
+instead of the script - a failure with no console line and no failed network
 entry, found only by comparing a working standalone load against a silently
 blank embedded one. Inlining makes the top-level navigation (which, unlike a
 subresource fetch, always carries credentials) the only request the page ever
@@ -712,24 +712,24 @@ guarantee is two parts, and it is worth being precise about which is which:
 - _Enforced_ by the redactor: keys that name a credential (`token`, `secret`,
   `password`, `authorization`, `cookie`, `refresh`, `verifier`, `api_key`,
   `private`, `email`), keys that name a host, a domain or an origin (`domain`,
-  `hostname`, `origin` anywhere in the name, and `host` as an exact key — a
+  `hostname`, `origin` anywhere in the name, and `host` as an exact key - a
   sending domain names a health system, and "ghosted" contains "host", which is
   why that one is exact), the exact keys `code` and `state`, and keys naming a
   patient or FHIR identifier are replaced wholesale. The corollary of `code`
   being dropped: every stable error code this project logs travels as
   `errorCode`, never as `code`. By shape, it strips
   `Bearer`/`Basic` credentials, the value of a credential-bearing query
-  parameter (`?code=`, `access_token=`, `token=`…), anything address-shaped, and
-  any long opaque run — 32 or more characters of base64url, dots included, which
-  is what a JWT (`a.b.c`) and a `ya29.`-prefixed Google token look like — whether
+  parameter (`?code=`, `access_token=`, `token=`...), anything address-shaped, and
+  any long opaque run - 32 or more characters of base64url, dots included, which
+  is what a JWT (`a.b.c`) and a `ya29.`-prefixed Google token look like - whether
   it is the whole value or embedded in a sentence. `/` and `:` end a run, so a
   request path and a URL's host stay readable while a credential inside one does
   not. Nesting deeper than six levels
   is dropped, so a resource handed to the logger by mistake cannot be serialised.
 - _Convention_, not enforcement: callers pass counts, ids of this app's own
   rows, durations, HTTP statuses and stable error codes, and nothing else. This
-  is not an allowlist — an unrecognised key with an innocuous-looking value is
-  written as given — so clinical content, practitioner names, addresses and
+  is not an allowlist - an unrecognised key with an innocuous-looking value is
+  written as given - so clinical content, practitioner names, addresses and
   organisation identities must not be handed to the logger at all. Reviews check
   new log calls against that rule.
 
@@ -742,7 +742,7 @@ logs a body).
 `worker/test/unit/lib/log.test.ts` pins every rule above, including a JWT, a `ya29.`
 token, a callback URL carrying `?code=`, and a 24-character Epic patient id under
 a key that shape alone would not catch. The MCP audit trail records _that_ a tool
-ran, by whom, against which health systems, and how many rows came back — never the
+ran, by whom, against which health systems, and how many rows came back - never the
 rows.
 
 **Dependency updates merge themselves under a rule, and only as strongly as the
@@ -877,7 +877,7 @@ Please do **not** open a public issue.
 
 Report privately through GitHub's
 [private vulnerability reporting](https://docs.github.com/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
-on this repository (Security → Report a vulnerability), which opens a draft
+on this repository (Security -> Report a vulnerability), which opens a draft
 advisory only the maintainer can see.
 
 Please include what you found, how to reproduce it, and what an attacker could

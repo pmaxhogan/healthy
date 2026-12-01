@@ -5,7 +5,7 @@ through its **Certified FHIR API**. Like Epic it is two jobs: registering an
 application with ModMed (once, for your whole deployment), and then connecting
 individual practices to it from the admin UI.
 
-ModMed's own documentation is the authority and the process changes over time —
+ModMed's own documentation is the authority and the process changes over time -
 this page is only the shape of it, as it stood when this was written.
 
 This is not the same thing as the ModMed **patient portal** connection described
@@ -26,7 +26,7 @@ Create an account in ModMed's FHIR vendor dashboard and register a new app:
 - **Scopes:** `openid`, `fhirUser`, `offline_access`, `launch/patient`, and
   every `patient/<Resource>.rs` scope the form offers. The Worker asks for all
   of them, and ModMed refuses the whole sign-in over a scope the app is not
-  registered for — it does not quietly drop it, the way Epic does.
+  registered for - it does not quietly drop it, the way Epic does.
 
 The app is reviewed by ModMed before it works; until then the dashboard shows it
 as disabled. There is no sandbox and no test patient: the first sign-in is a
@@ -49,7 +49,7 @@ ModMed publishes the list as a public FHIR `Endpoint` bundle, linked from its
 practice's base usually starts with the same subdomain as its patient portal.
 
 ModMed also runs a base that belongs to no practice. It answers discovery like
-any other, so the admin UI will accept it — and then its sign-in page rejects
+any other, so the admin UI will accept it - and then its sign-in page rejects
 every patient's username and password, because it has no practice to look the
 patient up in. If the sign-in says "Invalid username or password" for
 credentials that work on the practice's portal, this is why.

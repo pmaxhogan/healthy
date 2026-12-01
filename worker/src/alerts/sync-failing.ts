@@ -58,7 +58,7 @@ const MAX_NAME_LENGTH = 80;
 const MAX_CODE_LENGTH = 80;
 
 function clamp(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return text.length > max ? `${text.slice(0, max - 1)}\u{2026}` : text;
 }
 
 function formatOccurredAt(occurredAt: Date): string {
@@ -128,7 +128,7 @@ export function buildSyncFailingCard(input: BuildSyncFailingCardInput): SyncFail
   const steps = [
     `1. Open ${input.pageUrl} (sign in with Cloudflare Access, then the Healthy password) to see where it stands now.`,
     adviceFor(input),
-    `3. Done — this card completes itself on the next run that works.`,
+    `3. Done - this card completes itself on the next run that works.`,
   ].join("\n");
 
   return { title, description: clamp(`${why}\n\n${steps}`, MAX_DESCRIPTION_LENGTH) };

@@ -20,7 +20,7 @@ the caller follows two rules:
     whose `max_end_ms` reaches into H (the chunk store keeps `max_end_ms`
     for exactly this kind of range read).
  2. After a chunk changes, rebuild the row of every hour in
-    `hrHoursTouched(recordsBefore ∪ recordsAfter)`, not only the chunk's own
+    `hrHoursTouched(recordsBefore union recordsAfter)`, not only the chunk's own
     hour -- that list is where the spill went.
 
 A caller that passes only chunk H's records still gets a correct row for

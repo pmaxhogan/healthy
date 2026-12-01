@@ -54,7 +54,7 @@ function buildSyntheticBundle() {
           resourceType: "Endpoint",
           id: "endpoint-b",
           status: "active",
-          // Same base URL as endpoint-a, just with a trailing slash — must
+          // Same base URL as endpoint-a, just with a trailing slash - must
           // normalize and dedupe against Org A's record.
           address: "https://riverside.example.com/api/FHIR/R4/",
         },

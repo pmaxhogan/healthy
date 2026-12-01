@@ -96,8 +96,8 @@ class BuildContractTest {
     fun formatsTimestampsInTheGivenZone() {
         assertEquals("1970-01-02", Format.date(86_400_000L, ZoneOffset.UTC))
         assertEquals("1970-01-01", Format.date(86_400_000L, ZoneOffset.ofHours(-1)))
-        assertEquals("—", Format.date(null))
-        assertEquals("—", Format.dateTime(null))
+        assertEquals("\u2014", Format.date(null))
+        assertEquals("\u2014", Format.dateTime(null))
         assertEquals("healthy.example", Format.host("https://healthy.example:8443"))
     }
 }

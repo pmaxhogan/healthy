@@ -93,7 +93,7 @@ sealed interface PairingState {
 enum class SyncActivity { IDLE, SYNCING, BACKFILLING }
 
 /**
- * @property errorCode a stable machine code (`unauthorized`, `network`, `rate_limited`, …),
+ * @property errorCode a stable machine code (`unauthorized`, `network`, `rate_limited`, ...),
  *   never a message that could carry record content
  * @property atMs epoch ms of the failure
  * @property consecutiveFailures how many syncs in a row have failed, this one included
@@ -128,7 +128,7 @@ enum class BackfillPhase { NOT_STARTED, RUNNING, PAUSED, COMPLETE }
 /**
  * One line of the coverage table.
  *
- * @property type wire type name (`HeartRate`, `SleepSession`, …)
+ * @property type wire type name (`HeartRate`, `SleepSession`, ...)
  * @property firstMs epoch ms of the earliest record uploaded for this type, or null for none
  * @property lastMs epoch ms of the latest record uploaded for this type, or null for none
  * @property uploaded records of this type the server has accepted

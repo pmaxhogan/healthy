@@ -74,7 +74,7 @@ describe("MailView: pending Gmail verification", () => {
 
   it("never renders a link for an unsafe pendingUrl, even if one somehow reached the DTO", async () => {
     // Defense in depth: worker/src/mail/classify.ts should never produce anything
-    // but a real https://…google.com link, but this view does not trust that
+    // but a real https://...google.com link, but this view does not trust that
     // alone -- it re-checks the scheme itself before ever writing an <a href>.
     install({
       inbox: [

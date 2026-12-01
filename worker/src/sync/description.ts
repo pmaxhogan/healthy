@@ -7,7 +7,7 @@ above it:
 ```text
 <whatever the owner typed -- kept verbatim>
 -------
-Synced by Healthy · do not edit below the line
+Synced by Healthy \u{B7} do not edit below the line
 <the appointment details>
 ```
 
@@ -37,7 +37,7 @@ every hour for ever.
 The block is appended after whatever is there, which stays above the new line.
 
 **The legacy format.** Before the rule line existed, the description was the
-appointment details followed by a last line reading "Synced by Healthy · do
+appointment details followed by a last line reading "Synced by Healthy \u{B7} do
 not edit" (and, on a ghost, a "No longer on the health system's schedule" line
 after that). All of that was Healthy's, so it is replaced wholesale rather than
 kept above the new line -- keeping it would show every detail twice. Anything
@@ -74,9 +74,9 @@ read as settled, so it is rewritten once.
 /** The line that separates the owner's text from Healthy's. Exactly this. */
 const RULE = "-------";
 /** The line right below the rule. Quoted in tests; do not reword lightly. */
-const HEADER = "Synced by Healthy · do not edit below the line";
+const HEADER = "Synced by Healthy \u{B7} do not edit below the line";
 /** The last line of the pre-rule format, recognised only to migrate it. */
-const LEGACY_FOOTER = "Synced by Healthy · do not edit";
+const LEGACY_FOOTER = "Synced by Healthy \u{B7} do not edit";
 /** How a ghost's description says the appointment went away. */
 export const VANISHED_PREFIX = "No longer on the health system's schedule as of ";
 
@@ -92,8 +92,8 @@ const ENTITIES: ReadonlyMap<string, string> = new Map([
   ["&quot;", '"'],
   ["&#39;", "'"],
   ["&#x27;", "'"],
-  ["&middot;", "·"],
-  ["&mdash;", "—"],
+  ["&middot;", "\u{B7}"],
+  ["&mdash;", "\u{2014}"],
   // Last, so "&amp;lt;" decodes to "&lt;" and not to "<".
   ["&amp;", "&"],
 ]);

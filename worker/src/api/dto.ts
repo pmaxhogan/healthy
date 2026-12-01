@@ -220,7 +220,7 @@ export function toHealthSystemDto(input: HealthSystemProjection): HealthSystemDt
 // ---------------------------------------------------------------------------
 
 /**
-Mask an account label for display: `p…n@gmail.com`.
+Mask an account label for display: `p`, a U+2026 ellipsis, `n@gmail.com`.
 
 The owner needs to recognise *which* Google account is connected; nothing else
 about the address is useful in the UI, and the label is read back out of an
@@ -234,8 +234,8 @@ export function maskAccountLabel(label: string | null): string | null {
   const local = at === -1 ? label : label.slice(0, at);
   const domain = at === -1 ? "" : label.slice(at);
   return local.length <= 2
-    ? `${local.slice(0, 1)}…${domain}`
-    : `${local.slice(0, 1)}…${local.slice(-1)}${domain}`;
+    ? `${local.slice(0, 1)}\u{2026}${domain}`
+    : `${local.slice(0, 1)}\u{2026}${local.slice(-1)}${domain}`;
 }
 
 /** What `toGoogleAccountDto` needs; the sealed columns are never passed in. */

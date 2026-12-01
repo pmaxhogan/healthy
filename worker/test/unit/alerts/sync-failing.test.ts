@@ -40,7 +40,7 @@ describe("buildSyncFailingCard", () => {
     expect(description).toContain(PAGE_URL);
     expect(description).toMatch(/1\. Open/u);
     expect(description).toMatch(/2\. Nothing needs/u);
-    expect(description).toMatch(/3\. Done — this card completes itself/u);
+    expect(description).toMatch(/3\. Done - this card completes itself/u);
     expect(description.length).toBeLessThanOrEqual(900);
   });
 

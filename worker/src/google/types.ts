@@ -34,7 +34,7 @@ export interface CalendarSummary {
   backgroundColor: string | null;
 }
 
-/** One entry of the live event colour palette (`colors.get` → `event`). */
+/** One entry of the live event colour palette (`colors.get` -> `event`). */
 export interface ColorOption {
   /** The `colorId` to send on an event. */
   id: string;

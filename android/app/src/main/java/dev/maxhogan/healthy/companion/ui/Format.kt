@@ -78,5 +78,5 @@ object Format {
         PairingError.BAD_TOKEN -> "The pairing code's token is not valid for this device."
     }
 
-    private const val NONE = "—"
+    private const val NONE = "\u2014"
 }

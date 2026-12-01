@@ -3,7 +3,7 @@
 Healthy exposes the aggregated record over the Model Context Protocol,
 Streamable HTTP, at `/mcp`. It is OAuth-protected, every tool but one is
 read-only (`readOnlyHint`), and every call passes through one server-side
-filter before anything is serialised — see [SECURITY.md](../SECURITY.md) for
+filter before anything is serialised - see [SECURITY.md](../SECURITY.md) for
 why that design exists. The two tools that act are `sync_health_systems`,
 which asks the server to sync sooner than its schedule (described under
 [Asking for a sync](#asking-for-a-sync-sync_health_systems)), and
@@ -23,10 +23,10 @@ The server registers (in `worker/src/mcp/tools/index.ts`): `get_health_summary`,
 `get_coverage`, `get_service_requests`. Most accept an optional
 `health_systems[]` filter and an optional `raw` flag that additionally returns
 the underlying FHIR resource (filtered by the same policy as the normalised
-one). Eleven more read a paired phone's Health Connect data — `hc_coverage`,
+one). Eleven more read a paired phone's Health Connect data - `hc_coverage`,
 `hc_sync_status`, `hc_records`, `hc_aggregate`, `hr_series`, `hr_events`,
 `sleep_sessions`, `exercise_sessions`, `blood_pressure`, `daily_summary`,
-`data_quality` — and are described under
+`data_quality` - and are described under
 [Health Connect](#health-connect-the-paired-phone) below. One more,
 `google_health_daily`, reads the wearable metrics Health Connect never
 receives (SpO2, VO2 max and the rest) from Google Health; see
@@ -36,10 +36,10 @@ The admin UI's MCP page (`/connectors`) lists the live catalogue.
 Every answer is the same envelope:
 `{ items, total, matched, coverage, warnings, truncated, generatedAt }` (plus `raw` when
 asked for). `total` is how many items the exposure policy let through;
-`matched` is the output count — how many values `jq` emitted (below), before
+`matched` is the output count - how many values `jq` emitted (below), before
 `limit`; without `jq`, the number of items `limit` applies to (`total`, or
 `groups` after `get_conditions`' `collapse`). `truncated` is true only when a
-caller-supplied `limit` cut something — or, on the Health Connect tools alone,
+caller-supplied `limit` cut something - or, on the Health Connect tools alone,
 when their soft byte budget did, in which case a `cursor` says where to
 continue.
 
@@ -65,7 +65,7 @@ history. For example, on `get_lab_results`:
   reshapes `items` would leave it misaligned.
 - **Output.** The filter runs on the items array; every value it emits becomes
   one element of `items`, even a single one. A stream such as
-  `.[] | select(...) | {...}` therefore puts one match per `items` element —
+  `.[] | select(...) | {...}` therefore puts one match per `items` element -
   the usual thing to want. Wrapping it in `[...]` instead (`[.[] | select(...)]`)
   produces one output, itself an array, so `items` ends up with that one array
   as its single element (`[[...]]`), not the flat list; use the unwrapped form.
@@ -74,19 +74,19 @@ history. For example, on `get_lab_results`:
 - **Dates.** Every date the tools return is an ISO-8601 string, so plain
   string comparison (`>=`, `<`) orders them correctly.
 - **Honesty.** A compile or runtime error is a tool error, `jq_error`, whose
-  `detail` is jq's own message — never an empty result. When a non-empty input
+  `detail` is jq's own message - never an empty result. When a non-empty input
   produces no outputs, or only `null` ones, the answer carries the warning
   `jq_result_empty`, so the model re-checks its filter before concluding the
   data is not there.
 - **Cost bounds** (on the program, never on the data): the program may be at
   most 4096 characters; it runs with a step budget (`jq_budget_exceeded` when
-  it runs out — in practice only a filter that never terminates, like
+  it runs out - in practice only a filter that never terminates, like
   `[repeat(1)]`) and a 64 MiB memory ceiling (`jq_out_of_memory`); nothing is
   ever truncated. See [SECURITY.md](../SECURITY.md#jq-cost-bounds).
 - **Large answers.** jq's parsed form of JSON is six to ten times its text, so
   64 MiB holds roughly 6 MB of items at once, and a few hundred exercise
   sessions with GPS routes are several times that. A program that starts with
-  `.[] |` — the form above — does not need the array: it is run over the items
+  `.[] |` - the form above - does not need the array: it is run over the items
   a piece at a time (about 2 MiB of JSON each, never splitting an item) and its
   outputs are concatenated, so it has no such limit and
   `.[] | [.start, .end]` over any number of records of any size returns one
@@ -104,9 +104,9 @@ history. For example, on `get_lab_results`:
   anywhere after the pipe (they read the input stream, stop the whole run, or
   write to the stream an error is read from) send it the other way, as does
   anything that does not start `.[] |`.
-  A program that needs the whole array — `length`, `sort_by(...)`,
+  A program that needs the whole array - `length`, `sort_by(...)`,
   `group_by(...)`, `map(...)`, `[.[] | ...]`, `first(.[] | ...)`,
-  `.[] as $x | ...` — is run once over all of it, exactly as before, and has to
+  `.[] as $x | ...` - is run once over all of it, exactly as before, and has to
   fit: past the ceiling it fails `jq_out_of_memory`, whose `detail` says to
   project with `.[] | ...` and count or sort the small result, to narrow the
   call, or (on `hc_records`) to leave the large field out with `fields`. A
@@ -121,12 +121,12 @@ history. For example, on `get_lab_results`:
 **Engine.** jq-wasm (jq 1.8.2 built with Emscripten), vendored under
 `worker/src/mcp/jq/vendor/` by `worker/scripts/build-jq-wasm.mjs`, which adds fuel
 metering and the memory ceiling with Binaryen. It was chosen over a jaq
-(Rust) wasm build — no wasm32 toolchain on the build machine, and a
-not-quite-jq dialect — and over pure-JavaScript interpreters, which cannot be
+(Rust) wasm build - no wasm32 toolchain on the build machine, and a
+not-quite-jq dialect - and over pure-JavaScript interpreters, which cannot be
 interrupted once a synchronous loop starts. Measured in Node 26 on synthetic
 lab items: 1.04 MB wasm (361 KB gzipped); a fresh instance per call costs
-~0.5–1 ms; a call takes ~1 ms on 4 KB of input, ~8 ms on 470 KB and
-~40–60 ms on 2.3 MB; metering adds ~10–15%.
+~0.5-1 ms; a call takes ~1 ms on 4 KB of input, ~8 ms on 470 KB and
+~40-60 ms on 2.3 MB; metering adds ~10-15%.
 
 ### Date windows: `from` and `to`
 
@@ -145,7 +145,7 @@ The tools that take a window compare it against one date field of each item
   a local day, pass instants with their offset
   (`from: "2026-01-31T00:00:00+HH:MM"`).
 - **Only ISO-8601 is accepted** (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or a
-  date-time with optional seconds, fraction and `Z`/`±HH:MM`). Anything else is
+  date-time with optional seconds, fraction and `Z`/`+/-HH:MM`). Anything else is
   a schema error, never a guess.
 - **Items are compared as instants.** An item's own date is parsed as written;
   a date-only item date (`2025-10-01`) is midnight UTC of that day.
@@ -223,7 +223,7 @@ The answer is the usual envelope with one row per health system:
 {
   "kind": "sync_request",
   "healthSystem": "Example Health",
-  "healthSystemId": "…",
+  "healthSystemId": "...",
   "sync": "full",
   "outcome": "refused",
   "code": "cooldown",
@@ -294,7 +294,7 @@ The answer is one row:
 {
   "kind": "message_refresh",
   "healthSystem": "Example Health",
-  "healthSystemId": "…",
+  "healthSystemId": "...",
   "outcome": "refreshed",
   "code": "refreshed",
   "changed": 1,
@@ -341,7 +341,7 @@ they are on nearly every search.
 
 `get_sync_status` is the detail behind all of it, and it has many rows: one
 `kind: "health_system"` row per health system, then one `kind:
-"resource_sync"` row **per resource type per health system** — a couple of
+"resource_sync"` row **per resource type per health system** - a couple of
 dozen per health system. A `resource_sync` row is:
 
 | Field                            | Meaning                                                                                |
@@ -354,23 +354,23 @@ dozen per health system. A `resource_sync` row is:
 | `lastErrorCode`, `lastError`     | The last attempt's error code, and `{code, meaning, severity}` for it (or null)        |
 | `warnings`                       | Every code the health system reported last time, as `{code, count, meaning, severity}` |
 
-Filter it with `jq` rather than reading every row — the tool's own `jq`
+Filter it with `jq` rather than reading every row - the tool's own `jq`
 description has examples: only the rows that are not `ok`/`unsupported`, only
 rows with a non-`info` warning, and one line per health system.
 
 **`unsupported`** means the health system's FHIR server does not offer that
 resource type to patient apps (its CapabilityStatement leaves it out), so it
 is never searched. It is harmless and is never reported as a gap. Specimen is
-the common one. No tool returns specimens — lab results come from Observation
-and DiagnosticReport — so an unsupported Specimen takes nothing away from any
+the common one. No tool returns specimens - lab results come from Observation
+and DiagnosticReport - so an unsupported Specimen takes nothing away from any
 tool.
 
 #### What the codes mean
 
 Severity is what a code means for someone reading the cache, not Epic's own
-Fatal/Warning/Information label: `info` — expected, everything that could be
-returned was; `warning` — something was left out or deferred; `error` — the
-type (or that attempt) could not be read; `unknown` — no documented meaning,
+Fatal/Warning/Information label: `info` - expected, everything that could be
+returned was; `warning` - something was left out or deferred; `error` - the
+type (or that attempt) could not be read; `unknown` - no documented meaning,
 reported as such rather than guessed. The table lives in
 `worker/src/sync/sync-state-codes.ts`. Epic's free-text `diagnostics` is never
 stored or shown: it can echo the search's parameters.
@@ -396,10 +396,10 @@ from payers, other providers or other FHIR servers.
 | `4134`                                                                                         | warning  | The record is restricted (break-the-glass); some data may be withheld.                                                                       | Epic table                                       |
 | `4135`                                                                                         | warning  | The daily document-download cap was reached; the rest are fetched another day.                                                               | Epic table                                       |
 | `59101`                                                                                        | warning  | A parameter value (e.g. a category) was not recognised; that part may have returned nothing.                                                 | Epic table                                       |
-| `4100`, `4102`–`4104`, `4110`–`4112`, `4115`, `59102`, `59108`, `59111`                        | error    | The request was invalid or the resource could not be built; nothing was returned for it.                                                     | Epic table                                       |
+| `4100`, `4102`-`4104`, `4110`-`4112`, `4115`, `59102`, `59108`, `59111`                        | error    | The request was invalid or the resource could not be built; nothing was returned for it.                                                     | Epic table                                       |
 | `4118`                                                                                         | error    | The health system refused this app access to this data.                                                                                      | Epic table                                       |
 | `4130`, `4131`                                                                                 | error    | Break-the-glass security withheld the data.                                                                                                  | Epic table                                       |
-| `59001`, `59205`                                                                               | unknown  | Seen from Epic; not in Epic's published table and no text was captured.                                                                      | —                                                |
+| `59001`, `59205`                                                                               | unknown  | Seen from Epic; not in Epic's published table and no text was captured.                                                                      | -                                                |
 | `category_rejected:<cat>`                                                                      | warning  | That category of a category-split search was refused while the others succeeded (coverage `partial`).                                        | This server                                      |
 | `unsupported`                                                                                  | info     | The health system does not offer the type (above).                                                                                           | This server                                      |
 | `upstream_error[:<epic>]`, `upstream_auth`, `upstream_unavailable`, `needs_reauth`, `internal` | error    | The attempt failed; with an Epic suffix, the suffix's meaning applies.                                                                       | This server (`worker/src/lib/errors.ts`)         |
@@ -420,8 +420,8 @@ like the FHIR cache, and `get_appointments` merges those with the cached
 Encounters:
 
 - **One visit, one item.** A portal visit and an Encounter for the same
-  health system are the same appointment when their CSNs match, or — when either
-  side has no CSN — when their starts are within five minutes and both name the
+  health system are the same appointment when their CSNs match, or - when either
+  side has no CSN - when their starts are within five minutes and both name the
   same practitioner (the calendar sync's own dedupe rule). A shared start time
   alone is not enough: a cancelled Encounter would otherwise absorb a different,
   live visit at the same time. The answer then carries the FHIR item, with any
@@ -432,12 +432,12 @@ Encounters:
   (`start`, `end`, `status`, `visitType`, `practitioner`, `department`,
   `location`, `telehealth`, `csn`, `health_system`) but no `encounterId`, since
   there is no Encounter behind it. Its `status` is the portal's own word
-  (`scheduled`, `confirmed`, `canceled`, …); a future visit the portal has
+  (`scheduled`, `confirmed`, `canceled`, ...); a future visit the portal has
   stopped listing is reported as `canceled`, mirroring the grey "Cancelled"
   event on the calendar.
 - **What only the portal knows.** Read each hourly pass with the session it
-  already holds — the upcoming list itself, plus one read-only GET of each
-  visit's details page — and stored sealed with the visit. Each field is
+  already holds - the upcoming list itself, plus one read-only GET of each
+  visit's details page - and stored sealed with the visit. Each field is
   _absent_ when unknown (a FHIR-only visit, or a copy stored before it was
   read) and `null` when the portal says it does not apply to that visit:
   - `confirmed`: `true`/`false`; `null` when there is nothing to confirm.
@@ -451,7 +451,7 @@ Encounters:
     (`enrolled: null` when the list is offered but its state could not be
     read); `null` when the visit offers none.
   - `directions`: the department's directions, with the health system's
-    boilerplate removed — a paragraph two different departments' directions
+    boilerplate removed - a paragraph two different departments' directions
     both carry is the health system's, not the department's. Only applied
     once the health system has stored at least three visits with directions,
     across at least two practitioners and two departments; below that nothing
@@ -463,7 +463,7 @@ Encounters:
   portal when the portal lists it first-hand.
 
 - **Window and order.** With no arguments the window is "from now", with no
-  upper bound, soonest first — every upcoming visit the portal lists is
+  upper bound, soonest first - every upcoming visit the portal lists is
   returned, up to `limit` (default 50). `includePast: true` or an explicit
   `from` widens the window into the past, and the answer is then newest
   first. `to`, `health_systems` and `limit` apply to portal items exactly as to
@@ -482,22 +482,22 @@ Encounters:
   booked at _other_ health systems the account shares records with, so the
   same visit can arrive from two health systems. Two sightings from different
   health systems are one visit when their starts are within five minutes and they
-  share a CSN, or name the same practitioner, or — when no practitioner
-  disagrees — the same department or location (all compared after
+  share a CSN, or name the same practitioner, or - when no practitioner
+  disagrees - the same department or location (all compared after
   normalising case, punctuation, word order and credentials). Time alone
   never merges two visits, so two different appointments at the same time
   are both kept. The copy that answers is, in order: a FHIR Encounter; a
   portal copy that does not say it is another organisation's; one that does;
   a portal copy not refreshed for two days (its portal is failing). Nothing
   is ever dropped for being second-hand: when the owning organisation has no
-  copy — not connected, or failing — the second-hand one is kept, marked
+  copy - not connected, or failing - the second-hand one is kept, marked
   `firstParty: false` and `via: <health_system id>` (the portal it was seen in).
   Every other item carries `firstParty: true`. Whether a visit is
   second-hand is read from the portal's own markers, which no captured
   payload has shown yet; without one a visit counts as first-hand. The
   calendar sync applies the same rule, so such a visit gets one event; a
   second-hand event already on the calendar when the owner's copy turns up
-  is deleted — not ghosted, since the visit is not cancelled.
+  is deleted - not ghosted, since the visit is not cancelled.
 
 `get_health_summary`'s appointments section uses the same merge: the five
 appointments nearest to now, upcoming ones first (soonest first), then the
@@ -507,8 +507,8 @@ latest past ones.
 
 Each hourly portal pass, after the upcoming visits and with the same session
 (never a sign-in of its own), reads every conversation in every Message
-Center folder — conversations, appointments, automated letters and notices,
-archive, bookmarked — of every organisation the portal shows, every page, and
+Center folder - conversations, appointments, automated letters and notices,
+archive, bookmarked - of every organisation the portal shows, every page, and
 every message in each conversation, older pages included. It never opens a
 conversation the way the portal's own page does (that marks it read), and
 stores each message in `portal_messages`: the body as plain text (the portal's
@@ -536,8 +536,8 @@ that ends mid-pass leaves the rest for the next run.
   portal's own unread flags, read without marking anything read; absent for
   messages stored before the flag was kept), `attachmentCount`,
   `hasAttachments`, `practitioners[]` (the care team), `participants[]`
-  (everyone who wrote in it: `role` — `patient`, `proxy`, `practitioner` or
-  `system` — and `name`), `lastMessage` (`id`, `sent`, `direction`, `from`,
+  (everyone who wrote in it: `role` - `patient`, `proxy`, `practitioner` or
+  `system` - and `name`), `lastMessage` (`id`, `sent`, `direction`, `from`,
   and `preview`: the newest message's first 160 characters, whitespace
   collapsed, with `previewTruncated`), and the health system tags. `total` is
   the conversations; the envelope's `messages` is how many messages they hold.
@@ -546,14 +546,14 @@ that ends mid-pass leaves the rest for the next run.
   message's full text contains the given text, ignoring case and spacing.
 - **`get_message_thread`: one conversation, every message in full**
   (`kind: "message_thread_detail"`): the same conversation fields and
-  `messages[]`, oldest first — `id`, `sent`, `direction` (`from_patient` /
+  `messages[]`, oldest first - `id`, `sent`, `direction` (`from_patient` /
   `to_patient`), `from`, `unread`, `body` (plain text), `attachments[]`
-  (`name`, `extension`, `id`, `status` — `stored`, `failed` with `errorCode`,
-  `waiting_until_read` or `not_fetched` — and, once stored, `contentType` and
+  (`name`, `extension`, `id`, `status` - `stored`, `failed` with `errorCode`,
+  `waiting_until_read` or `not_fetched` - and, once stored, `contentType` and
   `size`), and `noLongerListed` where it applies.
 - **`get_message_attachment`: one attached file**, by the `id` a message's
   `attachments[]` reported (`kind: "message_attachment"`): its metadata and
-  status, and its content where it can be shown — a text file (plain text,
+  status, and its content where it can be shown - a text file (plain text,
   HTML, RTF, converted exactly as `get_document_text` converts them) as `text`;
   an image a model can view (PNG, JPEG, GIF, WebP) as an MCP image content
   block beside the JSON, only when the policy releases the item's `image`
@@ -564,7 +564,7 @@ that ends mid-pass leaves the rest for the next run.
 - **One message, one item, across organisations.** Each portal also shows the
   conversations of the other organisations the chart is linked to, so one
   message can be stored twice. Two copies are one message only when they carry
-  the same content — the same delivery instant to the second, the same author
+  the same content - the same delivery instant to the second, the same author
   role, the same text; time alone never merges two messages. The copy that
   answers is the one whose own organisation the conversation belongs to
   (`firstParty: true`); a second-hand copy is kept, with `firstParty: false`,
@@ -587,7 +587,7 @@ that ends mid-pass leaves the rest for the next run.
   like any reference, one message at a time: a clinician's name goes
   wherever the owner withholds clinicians' names (a denied Practitioner type,
   a `Practitioner.name` rule, a rule on an Encounter's `practitioners`), the
-  patient's wherever the patient's name is withheld — and hiding one never
+  patient's wherever the patient's name is withheld - and hiding one never
   takes the other with it. The policy then runs over the conversation items
   too, so a rule on their own fields (`lastMessage.preview`,
   `messages[].body`, `participants`) reaches them. `search` matches only what
@@ -605,33 +605,33 @@ that ends mid-pass leaves the rest for the next run.
 An Epic record re-mints a diagnosis as a new Condition at every visit it is
 coded at ("encounter diagnosis", tagged with both the FHIR
 `encounter-diagnosis` category and Epic's own `visit-diagnosis`), next to the
-handful of problem-list entries — so the raw list is mostly the same few
+handful of problem-list entries - so the raw list is mostly the same few
 conditions again and again, and most of those rows carry no clinical status.
 `get_conditions` keeps every row (no arguments still returns all of them) and
 makes the useful view one argument away:
 
-- **`category`** — a list; a row is kept when it is in any of them:
+- **`category`** - a list; a row is kept when it is in any of them:
   `problem-list-item`, `encounter-diagnosis`, `health-concern`. The display
   strings (`"Problem List Item"`, `"Encounter Diagnosis"`, `"Health Concern"`)
   and Epic's `"Visit Diagnosis"` are accepted and mapped; anything else is
   refused. Matched against the category codes, displays and text of the raw
   resource and the normalized `category`, compared as slugs.
-- **`status`** — the clinical status (`active`, `resolved`, …, compared as a
+- **`status`** - the clinical status (`active`, `resolved`, ..., compared as a
   slug), or `unknown` for exactly the rows that have none. A status filter
   that leaves out rows with no status says how many:
   `status_filter_excluded_unknown:<n>`. It runs after the exposure policy, so
   a hidden `clinicalStatus` reads as unknown rather than being filtered on.
-- **`collapse: true`** — one item per condition (`kind: "condition_group"`).
+- **`collapse: true`** - one item per condition (`kind: "condition_group"`).
   Identity is the health system plus the row's first ICD-10 code, else its
   first SNOMED code, else its text (lower-cased, whitespace collapsed); a row
   with none of those is a group of its own. ICD-10 comes first because a
   problem-list entry and its visits' copies reliably share it, while which
-  coding a health system sends _first_ differs between them — so every row's
+  coding a health system sends _first_ differs between them - so every row's
   normalized `code` carries all its codings as `code.codings`. A group has the
   representative row's `code`, `clinicalStatus`, `verificationStatus` and
   `abatement` (the problem-list row when there is one, else the latest row
   with a status), `categories` (the union, as codes), `onProblemList`,
-  `firstSeen` / `lastSeen` (the earliest and latest onset or recorded date —
+  `firstSeen` / `lastSeen` (the earliest and latest onset or recorded date -
   every cached encounter diagnosis carries a recorded date, so the visit's own
   date is not read separately), `occurrences`, `ids` (the Condition ids) and
   `encounterIds` (each visit named, once). Groups are newest `lastSeen` first.
@@ -1251,16 +1251,16 @@ unit test fails if the tool emits one that is not.
 
 A single settings toggle, **MCP enabled**, is a kill switch: when it is off,
 every tool call answers `mcp_disabled` immediately, without reading
-anything. It does not revoke any grant — turning it back on resumes exactly
+anything. It does not revoke any grant - turning it back on resumes exactly
 where it left off.
 
 ## Connecting a client (claude.ai)
 
-1. In claude.ai: **Customize → Connectors → + → Add custom connector**. Give it a
+1. In claude.ai: **Customize -> Connectors -> + -> Add custom connector**. Give it a
    name and the server URL, `https://<your-host>/mcp` (no trailing slash).
    Click **Continue**.
 2. The **Authentication** screen that follows auto-detects "Register
-   automatically (DCR)" — leave the Advanced settings empty. Click **Add**,
+   automatically (DCR)" - leave the Advanced settings empty. Click **Add**,
    then **Connect**.
 3. claude.ai registers itself as an OAuth client via Dynamic Client
    Registration (`POST /oauth/register`, which bypasses Access, like the
@@ -1276,7 +1276,7 @@ where it left off.
    appointments, conditions, medications, results and documents from every
    connected health system, subject to your exposure policy. **Approve**.
 6. claude.ai is redirected back with an authorization code, exchanges it at
-   `/oauth/token`, and can now call tools at `/mcp` with a bearer token —
+   `/oauth/token`, and can now call tools at `/mcp` with a bearer token -
    this is the same flow Claude Code or any other MCP client speaking
    OAuth 2.1 (PKCE required, no implicit flow) would use.
 
@@ -1299,8 +1299,8 @@ tool answers with everything it can reach. Rules only ever remove; nothing
 in this system can be used to grant _more_ than a tool would otherwise
 return, except "show a withheld field", below.
 
-Manage rules from the admin UI's **MCP → Exposure policy** section
-(`/connectors` — it moved off `/mcp` because `/mcp` is the transport, not a
+Manage rules from the admin UI's **MCP -> Exposure policy** section
+(`/connectors` - it moved off `/mcp` because `/mcp` is the transport, not a
 page). There are four kinds:
 
 | Kind            | What it names                            | Effect                                                                                                            |
@@ -1308,7 +1308,7 @@ page). There are four kinds:
 | `tool`          | a tool name, e.g. `get_lab_results`      | That tool answers `policy_denied` and reads nothing at all.                                                       |
 | `resource`      | a FHIR resource type, e.g. `Observation` | Every item of that type disappears from every tool, the raw projection, and the summary's counts and sections.    |
 | `health_system` | a health system                          | That health system disappears everywhere, `list_health_systems` included, and is never even queried.              |
-| `field`         | a scope and one or more field paths      | Each path is removed from every item the scope reaches — the normalised item and the raw FHIR resource behind it. |
+| `field`         | a scope and one or more field paths      | Each path is removed from every item the scope reaches - the normalised item and the raw FHIR resource behind it. |
 
 Every rule has an on/off switch: a rule switched off is kept, listed, and
 enforces nothing until it is switched back on.
@@ -1317,7 +1317,7 @@ enforces nothing until it is switched back on.
 
 A field rule is built, not typed:
 
-1. **Scope.** Every tool, one tool, or one resource type — and, optionally,
+1. **Scope.** Every tool, one tool, or one resource type - and, optionally,
    one health system. With one tool you can also narrow to that tool's items
    of one type (the summary carries several).
 2. **Fields.** An expandable tree of the real structure of those answers: the
@@ -1326,15 +1326,15 @@ A field rule is built, not typed:
    search box that matches names and descriptions. Arrays are marked "list":
    a field picked under one is removed from _every_ element. Fields present in
    your own cached data carry a dot; fields your data has that the model does
-   not know are added and marked "not modelled" (names only are read — never
+   not know are added and marked "not modelled" (names only are read - never
    values). Tick as many fields as you like: they become one rule. A path the
    tree does not show can be typed under **Type a path instead**, with
    autocomplete from the tree.
-3. **Preview.** Before saving, the draft runs — in one request — over the
+3. **Preview.** Before saving, the draft runs - in one request - over the
    real answer of every tool its scope reaches. The preview lists only the
-   tools it changes, each with its count ("get_appointments — 7 of 106 items
+   tools it changes, each with its count ("get_appointments - 7 of 106 items
    change"), and shows the first item it changes in the chosen tool before
-   and after — removed keys struck through — for the item and the raw FHIR.
+   and after - removed keys struck through - for the item and the raw FHIR.
    When it changes nothing anywhere, it says so and why (the field is not in
    your cached data, or the scope does not reach it) instead. The preview is
    the live check too: a draft that would be refused on save is refused here,
@@ -1343,8 +1343,8 @@ A field rule is built, not typed:
    `get_document_text` is only previewed when a rule names it, on a made-up
    item, rather than spend a metered document request.
 
-The rule list reads each rule as a sentence — "Hide participants → name in
-get_appointments at all health systems" — grouped by what it applies to,
+The rule list reads each rule as a sentence - "Hide participants -> name in
+get_appointments at all health systems" - grouped by what it applies to,
 with the tools it changes, the switch, edit and delete.
 
 ### Field paths
@@ -1352,14 +1352,14 @@ with the tools it changes, the switch, edit and delete.
 A path names a key below the root of one answer item (or one raw resource),
 one segment per level:
 
-| Path                               | Meaning                                                                   |
-| ---------------------------------- | ------------------------------------------------------------------------- |
-| `location.address.lines`           | nested objects                                                            |
-| `participants[].name`              | `[]`: the `name` of every element of `participants`                       |
-| `code.coding[].display`            | a raw FHIR coding's display text, in every coding                         |
-| `component[].referenceRange[].low` | arrays inside arrays: the low bound of every range of every component     |
-| `value[x]`                         | `[x]`: every FHIR choice-type variant — `valueQuantity`, `valueString`, … |
-| `components[]`                     | a path _ending_ in `[]` removes every element, leaving `"components": []` |
+| Path                               | Meaning                                                                     |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `location.address.lines`           | nested objects                                                              |
+| `participants[].name`              | `[]`: the `name` of every element of `participants`                         |
+| `code.coding[].display`            | a raw FHIR coding's display text, in every coding                           |
+| `component[].referenceRange[].low` | arrays inside arrays: the low bound of every range of every component       |
+| `value[x]`                         | `[x]`: every FHIR choice-type variant - `valueQuantity`, `valueString`, ... |
+| `components[]`                     | a path _ending_ in `[]` removes every element, leaving `"components": []`   |
 
 `participants.[].name` is the same path, and so is `participants.name`: a
 named segment that meets an array steps into every element whether or not the
@@ -1381,7 +1381,7 @@ resource (a location's address on an Encounter), the raw resource holds only
 the reference, and there is nothing to translate.
 
 **Refused, with a reason.** A path that matches nothing in any shape the
-rule's scope reaches — in either vocabulary — is refused with `400
+rule's scope reaches - in either vocabulary - is refused with `400
 bad_request` and a sentence saying where it stopped, what was there, and a
 suggestion for a near miss (`there is no "nmae" under participants[] (there:
 name, role). Did you mean "name"?`). So is a tool that does not exist, a
@@ -1397,11 +1397,11 @@ select. The answer's `warnings` say what went instead:
 ### Names inside references, and narratives
 
 A FHIR resource names other resources in passing: every `Reference` carries a
-`display`, the referenced resource's name, wherever it sits — `subject`,
+`display`, the referenced resource's name, wherever it sits - `subject`,
 `performer[]`, `resultsInterpreter[]`, `participant[].individual`, inside an
 extension or a contained resource. No path rule could list them all, so the
 policy judges each reference by the type it points at, taken from its
-`reference` (`Practitioner/…`, an absolute URL, `#id` for a contained
+`reference` (`Practitioner/...`, an absolute URL, `#id` for a contained
 resource) or its `type`. A reference's `display` and `identifier` are removed,
 anywhere in the resource, when that type is:
 
@@ -1412,17 +1412,17 @@ anywhere in the resource, when that type is:
   denied, a hide rule reaches its `name`, or a hide rule reaches a field a
   clinician's name is rendered into (`practitioners[].name`, the appointment
   view's `practitioner`, a `requester`, an `author`, `performers[].name`,
-  `participants[].name` — in either vocabulary).
+  `participants[].name` - in either vocabulary).
 
-A reference whose type cannot be read (a bare `{ "display": … }`, a
+A reference whose type cannot be read (a bare `{ "display": ... }`, a
 `urn:uuid:`, a `#id` with no contained match) is removed whenever any person
-type is restricted — it fails closed — and so is an annotation's
+type is restricted - it fails closed - and so is an annotation's
 `authorString`. A coding's `display` (a code's text) is never touched. The
 normalised strings rendered from these references (`practitioners[].name`,
-`requester`, `author`, `payor`, …) go too, and so does what was read from a
+`requester`, `author`, `payor`, ...) go too, and so does what was read from a
 withheld resource itself (a clinician's `specialty`, a denied Location's
-address): judged by the raw reference they were read from, or — where no raw
-resource is behind the item, as for a portal visit — by every type that field
+address): judged by the raw reference they were read from, or - where no raw
+resource is behind the item, as for a portal visit - by every type that field
 may point at (for a portal visit's clinician, a practitioner). A
 restriction applies at the health systems the triggering rule is scoped to,
 in every resource type. A rule on a person's own `name` (`Patient.name`,
@@ -1461,9 +1461,9 @@ so the model is told a field exists rather than left to assume it is empty.
 A tool deny short-circuits everything first; then health system and
 resource-type denies drop whole items; then field rules; then the
 sensitive-by-default stripping; then the caller's `jq`; then `limit`. Every
-warning the policy produces is stable and free of values —
+warning the policy produces is stable and free of values -
 `policy_tool_denied:<tool>`, `policy_resource_denied:<Type>`,
-`policy_health_system_denied` (deliberately without the id — the deny-list
+`policy_health_system_denied` (deliberately without the id - the deny-list
 itself is not for a third-party model to see, which is also why a field
 rule's warning never names its tool or health system scope),
 `policy_field_removed:<Type or *>.<path>`, `sensitive_withheld:<Type.field>`.
@@ -1472,7 +1472,7 @@ rule's warning never names its tool or health system scope),
 
 `GET /api/mcp/policy` lists the rules; `POST` adds one (`{ ruleType, target }`,
 or for a field rule `{ ruleType: "field", field: { effect, tool, resourceType,
-healthSystemId, paths } }` — a legacy `ResourceType.path` `target` is still
+healthSystemId, paths } }` - a legacy `ResourceType.path` `target` is still
 accepted and converted); `PATCH /api/mcp/policy/:id` switches, edits or
 re-notes one; `DELETE` removes one. `GET /api/mcp/policy/schema` is the field
 tree; `POST /api/mcp/policy/structure` (key names of one tool's real answer)
@@ -1484,11 +1484,11 @@ one `ResourceType.path` string are converted by the migration.
 
 Every tool call writes exactly one row to `mcp_audit`: the tool, the
 calling client and grant id, which health system ids it touched, how many items
-came back, whether it succeeded, and how long it took — never the content
+came back, whether it succeeded, and how long it took - never the content
 of the answer. A call with a `jq` program also records the program's SHA-256
-and length and how many items went into it and came out — not its text,
+and length and how many items went into it and came out - not its text,
 because a filter can name what the caller was looking for
-(`select(.code | test("…"))`). View it in the admin UI's MCP page (`/connectors`), or `GET
+(`select(.code | test("..."))`). View it in the admin UI's MCP page (`/connectors`), or `GET
 /api/mcp/audit?limit=`. Rows older than 365 days are pruned automatically
 (by the daily cron, and probabilistically on a small fraction of tool
 calls, so an idle deployment does not accumulate them indefinitely either).

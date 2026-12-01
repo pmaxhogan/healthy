@@ -33,8 +33,8 @@ writes it, and fails when the checked-in copy is out of date. Regenerate it with
 diff, commit it, and run `npm run check`, whose `phone-contract` test runs every batch
 in it through the Worker's validator.
 
-You will also need [gitleaks](https://github.com/gitleaks/gitleaks) on your PATH
-— the pre-commit hook scans staged changes with it.
+You will also need [gitleaks](https://github.com/gitleaks/gitleaks) on your PATH -
+the pre-commit hook scans staged changes with it.
 
 ## The one hard rule: no personal data
 
@@ -59,15 +59,15 @@ gitignored and must stay that way.
 ## Style
 
 - TypeScript strict, and the lint config is not advisory. If a rule is genuinely
-  wrong for a case, disable it narrowly **with a comment saying why** — that
+  wrong for a case, disable it narrowly **with a comment saying why** - that
   convention is enforced by review, not by tooling.
 - Tests: pure logic goes in `worker/test/unit/` (fast, Node); anything touching D1, a
   Durable Object, or the Worker's request path goes in `worker/test/integration/`,
   which runs in real workerd.
 - No logging of tokens, patient data, or health system names. Structured JSON logs
   with explicit fields only.
-- Commits are Conventional Commits (`feat:`, `fix:`, `chore:` …).
+- Commits are Conventional Commits (`feat:`, `fix:`, `chore:` ...).
 
 ## Reporting a security issue
 
-Please don't open a public issue — see [SECURITY.md](SECURITY.md).
+Please don't open a public issue - see [SECURITY.md](SECURITY.md).

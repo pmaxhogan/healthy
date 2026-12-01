@@ -15,7 +15,7 @@ const VERIFIER_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0
 
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/** RFC 4648 §5 base64url, no padding. Hand-rolled to avoid `btoa`/`Buffer`. */
+/** RFC 4648 section 5 base64url, no padding. Hand-rolled to avoid `btoa`/`Buffer`. */
 export function base64UrlEncode(bytes: Uint8Array): string {
   let out = "";
   for (let index = 0; index < bytes.length; index += 3) {
@@ -34,7 +34,7 @@ export function base64UrlEncode(bytes: Uint8Array): string {
 /** A cryptographically random PKCE code verifier. Default 64 characters. */
 export function randomVerifier(length = 64): string {
   if (length < 43 || length > 128) {
-    throw new RangeError("a PKCE verifier must be 43..128 characters (RFC 7636 §4.1)");
+    throw new RangeError("a PKCE verifier must be 43..128 characters (RFC 7636 \u{A7}4.1)");
   }
   const bytes = crypto.getRandomValues(new Uint8Array(length));
   let out = "";
@@ -42,7 +42,7 @@ export function randomVerifier(length = 64): string {
   return out;
 }
 
-/** `BASE64URL(SHA256(ASCII(verifier)))` -- the S256 challenge of RFC 7636 §4.2. */
+/** `BASE64URL(SHA256(ASCII(verifier)))` -- the S256 challenge of RFC 7636 section 4.2. */
 export async function challengeS256(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return base64UrlEncode(new Uint8Array(digest));

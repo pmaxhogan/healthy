@@ -106,11 +106,11 @@ export function matchesChoice(choice: string, key: string): boolean {
 }
 
 /**
-How a path reads in a sentence: `participants → name`, `code → coding → display`.
+How a path reads in a sentence: `participants -> name`, `code -> coding -> display`.
 
-Array markers are dropped: "hide participants → name" already means every
+Array markers are dropped: "hide participants -> name" already means every
 participant, and that is how the owner thinks of it.
 */
 export function humanPath(segments: readonly string[]): string {
-  return segments.filter((segment) => segment !== ARRAY_SEGMENT).join(" → ");
+  return segments.filter((segment) => segment !== ARRAY_SEGMENT).join(" \u{2192} ");
 }

@@ -34,7 +34,7 @@ describe("domainMatches: public suffixes", () => {
   it("refuses a Domain that names a public suffix, however well it matches the host", () => {
     // `a.b.example.co.uk` really does end in `.co.uk`, so the suffix rule alone
     // used to accept this -- and the jar would then have sent that cookie to every
-    // unrelated host under the suffix. RFC 6265 §5.3 step 5.
+    // unrelated host under the suffix. RFC 6265 section 5.3 step 5.
     expect(domainMatches("a.b.example.co.uk", "co.uk")).toBe(false);
     expect(domainMatches("portal.example.test", "test")).toBe(false);
   });

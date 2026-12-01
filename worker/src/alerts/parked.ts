@@ -37,7 +37,7 @@ const MAX_NAME_LENGTH = 80;
 const MAX_CODES_LENGTH = 160;
 
 function clamp(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return text.length > max ? `${text.slice(0, max - 1)}\u{2026}` : text;
 }
 
 function formatOccurredAt(occurredAt: Date): string {
@@ -55,7 +55,7 @@ export function buildParkedCard(input: BuildParkedCardInput): ParkedCard {
   const steps = [
     `1. Open ${input.phoneUrl} (sign in with Cloudflare Access, then the Healthy password).`,
     `2. Find the phone, read what is set aside and why, and press "Retry" once the cause is fixed.`,
-    `3. Done — this card completes itself when nothing from the phone is waiting any more.`,
+    `3. Done - this card completes itself when nothing from the phone is waiting any more.`,
   ].join("\n");
 
   return { title, description: clamp(`${why}\n\n${steps}`, MAX_DESCRIPTION_LENGTH) };

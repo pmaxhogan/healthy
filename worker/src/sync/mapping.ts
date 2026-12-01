@@ -16,7 +16,7 @@ offset is a 50-minute event -- which is what the owner's afternoon actually
 costs.
 
 **The description carries no clock.** `model.description` is Healthy's half of
-the event description -- a `-------` rule, a fixed "Synced by Healthy · do not
+the event description -- a `-------` rule, a fixed "Synced by Healthy \u{B7} do not
 edit below the line" header, then the details (see `description.ts`, which
 also owns keeping the owner's own text above the rule) -- and nothing in it
 changes from run to run. An unchanged event is never patched (that is what the
@@ -75,7 +75,7 @@ Only these two, and deliberately not a hyphen, comma or dash: those appear
 inside real values ("Follow-up Visit", "COVID-19 Test") and splitting on them
 would mangle the very data the title exists to show.
 */
-const SPLIT_SEPARATORS: ReadonlySet<string> = new Set(["·", "|"]);
+const SPLIT_SEPARATORS: ReadonlySet<string> = new Set(["\u{B7}", "|"]);
 
 /**
 Characters that may be trimmed from either end of a title or a segment.
@@ -88,11 +88,11 @@ const TRIM_CHARS: ReadonlySet<string> = new Set([
   " ",
   "\t",
   "\n",
-  "·",
+  "\u{B7}",
   "|",
   "-",
-  "–",
-  "—",
+  "\u{2013}",
+  "\u{2014}",
   ",",
   ";",
   ":",
@@ -293,7 +293,7 @@ function locationText(
   portalUrl: string | null,
 ): string | undefined {
   if (view.telehealth) {
-    return portalUrl === null ? "Video visit" : `Video visit · ${portalUrl}`;
+    return portalUrl === null ? "Video visit" : `Video visit \u{B7} ${portalUrl}`;
   }
   const parts = [view.location?.name, addressText(view.location?.address)].filter(
     (part): part is string => part !== undefined && part !== "",
@@ -327,8 +327,8 @@ function trimEdges(value: string): string {
 /**
 Collapse what an empty placeholder left behind.
 
-`{visitType} · {practitioner}` with no practitioner renders as
-"Office Visit · ", and a title that ends in a separator looks like a bug. The
+`{visitType} \u{B7} {practitioner}` with no practitioner renders as
+"Office Visit \u{B7} ", and a title that ends in a separator looks like a bug. The
 string is split on its separators, empty segments are dropped along with the
 separator that introduced them, and what is left is rejoined -- so two adjacent
 empty values collapse to nothing rather than to a row of dots.
@@ -467,12 +467,12 @@ function descriptionBody(
     view.org ?? healthSystem.displayName,
     view.department,
     view.location?.name,
-    joinInline([addressText(view.location?.address), view.location?.phone], " · "),
+    joinInline([addressText(view.location?.address), view.location?.phone], " \u{B7} "),
   ]);
   const who = joinLines([
-    joinInline([view.practitioner, view.specialty], " — "),
+    joinInline([view.practitioner, view.specialty], " \u{2014} "),
     linkedVisitLine(
-      joinInline([view.visitType, view.status], " · "),
+      joinInline([view.visitType, view.status], " \u{B7} "),
       linkTargetFor(healthSystem, view.detailCsn),
     ),
   ]);

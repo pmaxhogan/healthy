@@ -14,7 +14,7 @@ it has no business holding the owner's address for its own sake. But the UI does
 need to show which Google account is connected, or a re-consent into the wrong
 account is invisible. So the primary calendar's id is read from the calendar
 scopes the grant already includes, sealed into `google_account.email_enc`, and
-masked (`p…n@gmail.com`) on the way to the UI. It is never logged.
+masked (`p...n@gmail.com`) on the way to the UI. It is never logged.
 
 **Google Health rides on the same grant.** `/oauth/google/start?health=1` asks
 for the calendar scopes plus the Google Health read scopes, and Google's

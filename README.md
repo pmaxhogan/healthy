@@ -5,8 +5,8 @@ from their patient portals and does two things with it: keeps their upcoming
 appointments in sync on their own Google Calendar, and serves the whole
 aggregated record to an AI assistant over MCP: read-only, apart from one tool
 that lets the assistant ask for a sync sooner than the schedule. It talks to health
-systems the same way MyChart's own app does — patient-facing SMART on FHIR,
-authorised by the account owner — so it can only ever read what that person
+systems the same way MyChart's own app does - patient-facing SMART on FHIR,
+authorised by the account owner - so it can only ever read what that person
 has already consented to share about themselves. A small Android companion
 app adds a second kind of source: the person's own Health Connect data
 (heart rate, sleep, steps, blood pressure and the rest), pushed from their
@@ -25,16 +25,16 @@ are largely in place; hardening and the first real deployment are ongoing.
 - **Appointment sync.** Polls each connected health system hourly for
   upcoming and recently-past encounters and projects them onto a Google
   Calendar, titled and described from a configurable template. Events are
-  created, patched when details change, and — when an appointment is
-  cancelled or simply vanishes from the portal — turned into a greyed-out
+  created, patched when details change, and - when an appointment is
+  cancelled or simply vanishes from the portal - turned into a greyed-out
   "Cancelled:" ghost rather than deleted, so the calendar keeps its history.
-  The one thing the sync deletes is a duplicate — a second copy of a visit
-  another, better source already has an event for — because that visit is not
+  The one thing the sync deletes is a duplicate - a second copy of a visit
+  another, better source already has an event for - because that visit is not
   cancelled and must appear exactly once.
 - **MCP, read-only but for one tool.** Serves the aggregated record over MCP (Streamable HTTP)
   with its own OAuth flow, so an assistant such as Claude can answer
   questions about medications, labs, conditions, and appointments across
-  every connected health system — without ever being handed a credential.
+  every connected health system - without ever being handed a credential.
   A server-side deny-list can withhold whole tools, resource types,
   health systems, phones, or individual fields before anything is serialised.
   It covers a phone's Health Connect data the same way: a rule can name a
@@ -74,7 +74,7 @@ are largely in place; hardening and the first real deployment are ongoing.
   record sealed, with sealed rollups for fast queries, so an assistant can
   answer from the cloud copy with the phone off, through its own set of MCP
   tools (heart-rate series, sleep, exercise, blood pressure, daily summaries,
-  data-quality flags — see [docs/mcp.md](docs/mcp.md)). Each phone has its own
+  data-quality flags - see [docs/mcp.md](docs/mcp.md)). Each phone has its own
   revocable token, paired by scanning a QR code (or pasting the same pairing
   code) from the admin UI's **Phone** page. An upload the Worker accepted but
   cannot apply is never deleted: it is set aside, the Phone page shows it with
@@ -134,12 +134,12 @@ are largely in place; hardening and the first real deployment are ongoing.
         --> HcIngestRunner (Durable Object, alarm-driven)
         --> sealed hour chunks + sealed rollups (D1) --> MCP tools
 
-  Storage:  D1 "healthy"      — health_systems, connections, FHIR cache, audit, run log, settings,
+  Storage:  D1 "healthy" - health_systems, connections, FHIR cache, audit, run log, settings,
                                 devices and the sealed Health Connect store
-            Workers KV "OAUTH_KV" — MCP OAuth client registrations and grants
-  Cron:     hourly  "7 * * * *"   — token keepalive, then an Encounter-only appointment sync
-            4 hours "23 2,6,10,14,18,22 * * *" — full-scope FHIR refresh that repopulates the MCP cache
-            10 min  "*/10 * * * *" — patient-portal session keepalive (never signs in);
+            Workers KV "OAUTH_KV" - MCP OAuth client registrations and grants
+  Cron:     hourly  "7 * * * *" - token keepalive, then an Encounter-only appointment sync
+            4 hours "23 2,6,10,14,18,22 * * *" - full-scope FHIR refresh that repopulates the MCP cache
+            10 min  "*/10 * * * *" - patient-portal session keepalive (never signs in);
                                      also wakes the Health Connect ingest runners
 ```
 
@@ -148,7 +148,7 @@ Cloudflare Access, pass a password gate, and are handled by a Hono app that
 serves the admin API and the built SPA. `@cloudflare/workers-oauth-provider`
 sits in front of the same Worker and owns the MCP-facing OAuth surface
 (`/mcp*`, `/oauth/token`, `/oauth/register`, `/.well-known/*`), so an AI
-client — which cannot complete an interactive Access login — never has to.
+client - which cannot complete an interactive Access login - never has to.
 The MCP server itself lives in a SQLite-backed Durable Object.
 
 The phone's upload is the one other machine-facing route. `POST
@@ -168,12 +168,12 @@ device, and read nothing back. See [SECURITY.md](SECURITY.md).
   start to appear while a backfill is still arriving. A request cannot do that
   work itself: a backfill batch touches more rows than one request may. A batch
   that cannot be applied is parked, not deleted: the phone has already moved
-  past it, so the queued copy is the only one. No new Worker secret is needed
-  — a device's token lives in D1 as a hash, and its data is sealed with the
+  past it, so the queued copy is the only one. No new Worker secret is needed -
+  a device's token lives in D1 as a hash, and its data is sealed with the
   existing `DATA_KEY`.
 - **Long work.** A calendar sync fits in the request's `waitUntil`. A full
-  refresh of a large record does not — `waitUntil` is cancelled about thirty
-  seconds after the response — so the manual refresh button queues the work on
+  refresh of a large record does not - `waitUntil` is cancelled about thirty
+  seconds after the response - so the manual refresh button queues the work on
   a per-health system Durable Object whose alarm does one bounded chunk per
   invocation and re-arms until the record is walked. The nightly refresh runs
   straight through, because a cron invocation has the wall clock for it. A sync
@@ -227,7 +227,7 @@ npm ci
 ### 2. Cloudflare resources
 
 Create the D1 database, the KV namespace, and a custom domain, and wire up
-Cloudflare Access — the full walkthrough, including the exact paths that must
+Cloudflare Access - the full walkthrough, including the exact paths that must
 bypass Access, is in **[docs/setup-cloudflare.md](docs/setup-cloudflare.md)**.
 
 ### 3. Secrets
@@ -241,7 +241,7 @@ development (one `NAME=value` line each).
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `CF_ACCESS_TEAM_DOMAIN`   | Your Access team domain (`<team>.cloudflareaccess.com`). [setup-cloudflare.md](docs/setup-cloudflare.md)         |
 | `CF_ACCESS_AUD`           | The Access application's Audience (AUD) tag. [setup-cloudflare.md](docs/setup-cloudflare.md)                     |
-| `CF_ACCESS_ALLOWED_EMAIL` | The one identity allowed through — checked in the Worker, not just Access.                                       |
+| `CF_ACCESS_ALLOWED_EMAIL` | The one identity allowed through - checked in the Worker, not just Access.                                       |
 | `PASSWORD_HASH`           | `npm run set-password` (prompts for a password, uploads the hash).                                               |
 | `SESSION_SECRET`          | Any long random string, e.g. `openssl rand -base64 32`.                                                          |
 | `DATA_KEY`                | `npm run gen-data-key -- --put` (mints and uploads the AES-GCM key).                                             |
@@ -275,8 +275,8 @@ A patient-portal login, where one is configured, is stored the same way and for
 the same reasons: sealed in D1 per organisation, never a Worker secret, and
 never readable back out of the admin UI. The portal is a scrape rather than an
 API, so the row also holds the mount the login page was discovered at, a
-sealed cookie jar — which carries the "trust this device" cookie, and is
-therefore treated as being exactly as sensitive as the password — and,
+sealed cookie jar - which carries the "trust this device" cookie, and is
+therefore treated as being exactly as sensitive as the password - and,
 optionally, an address to email a verification code to, for the rare
 deployment whose own login flow will not say. `npm run
 set-portal-credentials -- --health-system <id> --remote` is the no-browser
@@ -311,7 +311,7 @@ npm run deploy   # runs the remote migration, then wrangler deploy
 ```
 
 Or connect the repository to **Cloudflare Workers Builds** with build
-command `npm run build` and deploy command `npm run deploy` — see
+command `npm run build` and deploy command `npm run deploy` - see
 [docs/setup-cloudflare.md](docs/setup-cloudflare.md).
 
 Then, in the admin UI: add your health systems and connect each one
@@ -349,53 +349,53 @@ For a health system that also has a patient portal, the **Health systems** page
 shows a **Patient portal** card under that health system: a portal login URL
 (prefilled when one is already known), a username, a password and, optionally,
 an email address to send verification codes to when it differs from the login
-and the domain those codes arrive from — most deployments never need either of
+and the domain those codes arrive from - most deployments never need either of
 those last two.
 
 **Saving takes two clicks, on purpose.** **Save** probes the URL without
-sending anything and reports where the portal actually is — a login URL often
-redirects, sometimes to a different host — and **Confirm and save** stores the
+sending anything and reports where the portal actually is - a login URL often
+redirects, sometimes to a different host - and **Confirm and save** stores the
 login against _that_ origin. It is the origin your portal password is sent to
 on every later sign-in, so it is worth reading before you agree to it. (A
 redirect that leaves the site you pasted, or leaves https, is refused outright
 rather than confirmed.) Changing only the password against a portal already
 stored needs no second click.
 
-Then **Sign in now** — the card polls while the sign-in is in progress and
+Then **Sign in now** - the card polls while the sign-in is in progress and
 shows what it is waiting on.
 
 If the portal asks for an emailed verification code, that code has to reach
 this Worker, not just your inbox: set up the one-time Gmail forwarding filter
 on the **Mail** page first ([docs/mail.md](docs/mail.md)) so the code arrives
 and the sign-in can pick it up on its own. Add the sending domain to the
-allowlist there — the shipped list is Gmail's own confirmation sender and
-nothing else — and the first code the portal accepts binds that sender to this
+allowlist there - the shipped list is Gmail's own confirmation sender and
+nothing else - and the first code the portal accepts binds that sender to this
 account, so nobody else's message can ever be claimed as its code. Once a session is established, the
 hourly sync picks up that health system's upcoming portal visits the same way it
 does FHIR encounters.
 
 ## Documentation
 
-- **[docs/setup-epic.md](docs/setup-epic.md)** — registering the app on
+- **[docs/setup-epic.md](docs/setup-epic.md)** - registering the app on
   fhir.epic.com, and connecting a health system.
-- **[docs/setup-google.md](docs/setup-google.md)** — the GCP project, OAuth
+- **[docs/setup-google.md](docs/setup-google.md)** - the GCP project, OAuth
   consent screen, calendar scopes, and the optional Google Health scopes.
-- **[docs/setup-cloudflare.md](docs/setup-cloudflare.md)** — D1/KV/DO,
+- **[docs/setup-cloudflare.md](docs/setup-cloudflare.md)** - D1/KV/DO,
   custom domain, Access apps, Workers Builds.
-- **[docs/setup-trello.md](docs/setup-trello.md)** — the board, key/token,
+- **[docs/setup-trello.md](docs/setup-trello.md)** - the board, key/token,
   and list ids the alert flow needs.
-- **[docs/setup-android.md](docs/setup-android.md)** — the Android companion
+- **[docs/setup-android.md](docs/setup-android.md)** - the Android companion
   app: installing it with Obtainium, pairing, Health Connect permissions,
   backfill, building and releasing it.
-- **[docs/mcp.md](docs/mcp.md)** — connecting a claude.ai connector, the
+- **[docs/mcp.md](docs/mcp.md)** - connecting a claude.ai connector, the
   consent flow, and the exposure policy's deny-list syntax.
-- **[docs/operations.md](docs/operations.md)** — cron cadence, backoff,
+- **[docs/operations.md](docs/operations.md)** - cron cadence, backoff,
   alerts, re-auth, ghost events, the phone and Health Connect (including
   uploads set aside and how to retry them), rotating secrets, wiping data.
-- **[docs/development.md](docs/development.md)** — repo layout, `npm run
+- **[docs/development.md](docs/development.md)** - repo layout, `npm run
 check`, tests (including the Android unit tests and the phone-to-Worker contract
   fixture), fixtures, and the dependency-update pipeline.
-- **[SECURITY.md](SECURITY.md)** — the threat model.
+- **[SECURITY.md](SECURITY.md)** - the threat model.
 
 ## Development
 

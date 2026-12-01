@@ -115,7 +115,7 @@ export function previewOf(body: string): { preview: string; previewTruncated: bo
   const kept: string[] = [];
   for (const { segment } of GRAPHEMES.segment(flat)) {
     if (kept.length === PREVIEW_CHARS) {
-      return { preview: `${kept.join("").trimEnd()}…`, previewTruncated: true };
+      return { preview: `${kept.join("").trimEnd()}\u{2026}`, previewTruncated: true };
     }
     kept.push(segment);
   }

@@ -28,7 +28,7 @@ export interface ParsedMail {
   Gmail filter's "Forward it to" rewrites that to Gmail's own relay
   address while leaving this header alone; the header is the address the
   sender allowlist has to match, or every Gmail-forwarded MyChart code
-  would be rejected. See .local/planb-research.md §1.
+  would be rejected. See .local/planb-research.md section 1.
   */
   from: string;
   subject: string;

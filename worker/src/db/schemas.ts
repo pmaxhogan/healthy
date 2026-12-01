@@ -103,7 +103,7 @@ their callers decide what that means.
 export const SETTING_DEFAULTS: Settings = {
   timezone: null,
   calendar_id: "primary",
-  default_title_template: "{visitType} · {practitioner}",
+  default_title_template: "{visitType} \u{B7} {practitioner}",
   default_color_id: null,
   ghost_color_id: "8",
   window_past_days: 90,
@@ -252,7 +252,7 @@ strip the field that decides how to sign in.
 
 The two origins are checked as **https URLs**, not merely as non-empty
 strings. They are what the sign-in rebuilds a credential-bearing URL from, so
-a stored `http://…` (or a stored anything-else) would put the owner's portal
+a stored `http://...` (or a stored anything-else) would put the owner's portal
 password on the wire in cleartext. A row that fails this makes the sign-in
 fail closed -- see `portalAccounts.getEndpoint`.
 */

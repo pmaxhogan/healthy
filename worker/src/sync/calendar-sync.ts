@@ -1,7 +1,7 @@
 /**
 The hourly appointment sync.
 
-One pass, per health system, isolated: `Encounter?patient=…&date=ge…` -> resolve the
+One pass, per health system, isolated: `Encounter?patient=...&date=ge...` -> resolve the
 references -> map to calendar events -> diff against `calendar_events` and
 Google -> insert, patch, ghost or restore. A health system that fails is recorded on
 the run summary and the run carries on with the next one, because one

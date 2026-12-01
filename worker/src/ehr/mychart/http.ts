@@ -192,7 +192,7 @@ async function readAnswer(
     : { contentType, body: await response.text(), bytes: undefined };
 }
 
-/** Redirects that turn the next hop into a GET and drop the body (RFC 9110 §15.4). */
+/** Redirects that turn the next hop into a GET and drop the body (RFC 9110 section 15.4). */
 const DOWNGRADE_TO_GET = new Set([301, 302, 303]);
 const KEEPS_METHOD = new Set([307, 308]);
 

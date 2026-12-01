@@ -42,7 +42,7 @@ describe("effectiveSignIn", () => {
   it("reports nothing for an account row that is newer but not failed", () => {
     // A routine cookie-jar save (or any other write) bumps `updatedAt` without
     // meaning "we just signed in" -- only `needs_reauth` is a synthesized
-    // "failed"; `active` shows no phase line of its own (it has "Last ok …").
+    // "failed"; `active` shows no phase line of its own (it has "Last ok ...").
     const dto = portalAccount({
       state: "active",
       lastErrorCode: null,

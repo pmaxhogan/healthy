@@ -12,7 +12,7 @@ Redaction is defensive and applied to every field on every line:
     deliberately, and a substring match would eat them. The corollary: a field whose
     value is a row state (`active`/`ghost`) has to be called something else --
     `eventState`, not `state`.
-  - keys naming a patient or FHIR identifier (`/(patient|fhir)…id/`) are replaced
+  - keys naming a patient or FHIR identifier (`/(patient|fhir)...id/`) are replaced
     with "[redacted]". A 24-character Epic patient id is well under the opaque
     threshold, so shape alone would never catch it. The rule over-matches
     (`fhirCacheRowId` goes too) and that is the direction to err in.
@@ -24,7 +24,7 @@ Redaction is defensive and applied to every field on every line:
     it and the sync's ghost counters are legitimate fields.
   - string values containing "Bearer <x>" or "Basic <x>" lose the credential
   - the value of a credential-bearing query parameter (`?code=`, `&access_token=`,
-    `token=`, `state=`…) is replaced, wherever it appears inside a longer string
+    `token=`, `state=`...) is replaced, wherever it appears inside a longer string
   - any whitespace-delimited token containing an "@" becomes "[email]"
   - a long opaque string becomes "[opaque:<len>]", both as a whole value and
     embedded in a longer one: >= 32 characters of base64url (the shape of a
@@ -232,7 +232,7 @@ Emit one redacted JSON line without a `Logger`.
 
 For the error handlers that run where no request-scoped logger is reachable --
 `app.onError`, the `/api` handler, the OAuth handler. Before this existed they
-each called `console.error("event", { … })` directly, which produced neither the
+each called `console.error("event", { ... })` directly, which produced neither the
 one-JSON-object-per-line shape nor any redaction: a non-`AppError` message can
 quote an upstream body, a URL or a time-zone name.
 */

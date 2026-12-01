@@ -5,7 +5,7 @@ The account label is the thing to be careful with. There is exactly one string
 in this app that names the owner -- the primary calendar's id, which is their
 email address -- and it lives in `google_account.email_enc`. It is read here so
 the UI can show *which* account is connected, and it is masked
-(`p…n@gmail.com`) before it is serialised. The plaintext never reaches a
+(`p...n@gmail.com`) before it is serialised. The plaintext never reaches a
 response body and, per CLAUDE.md, never reaches a log line at all.
 
 The two pickers (`/calendars`, `/colors`) go through the sync engine's calendar

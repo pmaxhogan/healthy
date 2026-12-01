@@ -7,24 +7,24 @@ rules, no public-suffix list, no SameSite (nothing here is a browser
 navigation). What it does need to get right is the handful of rules that are
 security-relevant or that break a login when they are wrong:
 
- - **Domain rejection (§5.3 step 6).** A `Domain=` attribute that does not
+ - **Domain rejection (section 5.3 step 6).** A `Domain=` attribute that does not
    domain-match the host that sent it is refused. Without this, one redirect
    hop through a vanity host could plant a cookie that this jar would then
    send to a different host -- the jar would become the confused deputy.
- - **Public-suffix rejection (§5.3 step 5).** A `Domain=` that names a public
+ - **Public-suffix rejection (section 5.3 step 5).** A `Domain=` that names a public
    suffix is refused too. `a.b.example.co.uk` domain-matches `co.uk`, so the
    rule above alone would let a response set a cookie for every `*.co.uk`
    host. `site.ts` holds the small eTLD+1 heuristic that answers it -- not a
    real public-suffix list, which a Worker has no room for, and this jar only
    ever talks to one known portal.
- - **Host-only vs domain cookies (§5.3 step 7).** No `Domain` attribute means
+ - **Host-only vs domain cookies (section 5.3 step 7).** No `Domain` attribute means
    the cookie goes back only to that exact host.
- - **Default path (§5.1.4).** The directory of the request path, not "/".
+ - **Default path (section 5.1.4).** The directory of the request path, not "/".
    A deployment mounted under a prefix sets cookies scoped to that prefix.
  - **`Secure`.** Never sent over plain http, whatever the jar holds.
- - **`Max-Age` beats `Expires` (§5.3 step 3)**, and a non-positive `Max-Age`
+ - **`Max-Age` beats `Expires` (section 5.3 step 3)**, and a non-positive `Max-Age`
    deletes the cookie immediately.
- - **Send order (§5.4).** Longer paths first, then oldest first. Some
+ - **Send order (section 5.4).** Longer paths first, then oldest first. Some
    applications read the first of two same-named cookies.
 
 **Session cookies are persisted.** A cookie with no expiry is, by the letter
@@ -53,7 +53,7 @@ export interface StoredCookie {
   hostOnly: boolean;
   /** Unix seconds, or null for a session cookie. */
   expiresAt: number | null;
-  /** Unix seconds. Only used to order the header (§5.4). */
+  /** Unix seconds. Only used to order the header (section 5.4). */
   createdAt: number;
 }
 
@@ -93,14 +93,14 @@ function splitAttributes(header: string): string[] {
 function parseNameValue(pair: string): { name: string; value: string } | null {
   const separator = pair.indexOf("=");
   // A cookie with no "=" is not a cookie; a cookie with an empty name is not
-  // either (RFC 6265 §5.2 step 2).
+  // either (RFC 6265 section 5.2 step 2).
   return separator <= 0
     ? null
     : { name: pair.slice(0, separator).trim(), value: pair.slice(separator + 1).trim() };
 }
 
 /**
-§5.1.3 plus §5.3 step 5: a domain must be a label-boundary suffix of the host,
+section 5.1.3 plus section 5.3 step 5: a domain must be a label-boundary suffix of the host,
 and must not be a public suffix.
 
 The public-suffix half is the one RFC 6265 rule this module's header always
@@ -116,7 +116,7 @@ export function domainMatches(host: string, domain: string): boolean {
   return !isIpv4 && !isPublicSuffix(domain);
 }
 
-/** §5.1.4. `/a/b` matches request paths `/a/b`, `/a/b/c`, and `/a/b?x` only. */
+/** section 5.1.4. `/a/b` matches request paths `/a/b`, `/a/b/c`, and `/a/b?x` only. */
 export function pathMatches(requestPath: string, cookiePath: string): boolean {
   if (requestPath === cookiePath) return true;
   // Either the cookie path already ends in a slash, or the request path's next
@@ -125,7 +125,7 @@ export function pathMatches(requestPath: string, cookiePath: string): boolean {
   return onBoundary && requestPath.startsWith(cookiePath);
 }
 
-/** §5.1.4: the default path is the *directory* of the request path. */
+/** section 5.1.4: the default path is the *directory* of the request path. */
 export function defaultPath(requestPath: string): string {
   if (!requestPath.startsWith("/")) return "/";
   const lastSlash = requestPath.lastIndexOf("/");
@@ -136,7 +136,7 @@ function expiryOf(
   attributes: readonly { name: string; value: string }[],
   now: number,
 ): number | null {
-  // §5.3 step 3: Max-Age wins over Expires wherever both are present.
+  // section 5.3 step 3: Max-Age wins over Expires wherever both are present.
   const maxAge = attributes.find((a) => a.name === "max-age");
   if (maxAge !== undefined) {
     const seconds = Number(maxAge.value);
@@ -146,7 +146,7 @@ function expiryOf(
   const expires = attributes.find((a) => a.name === "expires");
   if (expires === undefined) return null;
   const ms = Date.parse(expires.value);
-  // An unparseable Expires is ignored, which leaves a session cookie (§5.2.1).
+  // An unparseable Expires is ignored, which leaves a session cookie (section 5.2.1).
   return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
 }
 
@@ -202,7 +202,7 @@ export class CookieJar {
     return jar;
   }
 
-  /** Keyed by `name\u0000domain\u0000path`, which is the uniqueness rule in §5.3. */
+  /** Keyed by `name\u0000domain\u0000path`, which is the uniqueness rule in section 5.3. */
   private readonly cookies = new Map<string, StoredCookie>();
   /** See `CookieJarState.extras`. Private so nothing can iterate it by accident. */
   private readonly extras = new Map<string, string>();
@@ -234,7 +234,7 @@ export class CookieJar {
 
   private put(cookie: StoredCookie): void {
     const key = keyOf(cookie);
-    // §5.3 step 11: a replacement keeps the original creation time, which is
+    // section 5.3 step 11: a replacement keeps the original creation time, which is
     // what keeps the send order stable as a session cookie is refreshed.
     const existing = this.cookies.get(key);
     this.cookies.set(key, existing ? { ...cookie, createdAt: existing.createdAt } : cookie);
@@ -345,7 +345,7 @@ export class CookieJar {
 
     const host = requestUrl.hostname.toLowerCase();
     const domainAttribute = attributes.find((a) => a.name === "domain")?.value ?? "";
-    // §5.3 step 5-6: strip the leading dot, then refuse a domain that is not a
+    // section 5.3 step 5-6: strip the leading dot, then refuse a domain that is not a
     // suffix of the host that sent it.
     const domain = domainAttribute.replace(/^\./u, "").toLowerCase();
     if (domain !== "" && !domainMatches(host, domain)) return false;
@@ -364,7 +364,7 @@ export class CookieJar {
       createdAt: this.now(),
     };
 
-    // A past expiry is a deletion, not a cookie (§5.3 step 11).
+    // A past expiry is a deletion, not a cookie (section 5.3 step 11).
     if (expiresAt !== null && expiresAt <= this.now()) {
       this.cookies.delete(keyOf(cookie));
       return false;
@@ -382,7 +382,7 @@ export class CookieJar {
   getCookieHeader(url: string): string | null {
     const matching = this.matching(url);
     if (matching.length === 0) return null;
-    // §5.4 step 2: longer paths first, then oldest first.
+    // section 5.4 step 2: longer paths first, then oldest first.
     matching.sort((a, b) => b.path.length - a.path.length || a.createdAt - b.createdAt);
     return matching.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
   }

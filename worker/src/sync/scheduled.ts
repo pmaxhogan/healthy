@@ -4,14 +4,14 @@ Cron dispatch.
 Three expressions, all UTC (a comment translating any into local time would
 disclose where the owner lives, which this repository must not do):
 
-  - `7 * * * *`  — hourly. Token keepalive for every connection including
+  - `7 * * * *` - hourly. Token keepalive for every connection including
     Google, then the Encounter-only calendar sync. The keepalive runs first on
     purpose: if a grant has died, the sync's own token calls would each discover
     it separately, and the alert is more useful before the sync than during it.
     Then the Google Health metrics (`google-health-sync.ts`), when the
     owner's Google grant includes them. Last, the alert sweep (`sweepReconnectAlerts`): anything left waiting for
     the owner that has no alert yet gets one.
-  - `23 2,6,10,14,18,22 * * *` — every four hours. The full-scope refresh of
+  - `23 2,6,10,14,18,22 * * *` - every four hours. The full-scope refresh of
     the MCP's read cache, then a calendar sync, because the refresh has just
     filled the cache the sync's reference resolution reads from and will
     therefore make almost no upstream requests. Expired cache rows and stale OAuth states are pruned at the end.
