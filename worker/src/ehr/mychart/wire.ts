@@ -143,6 +143,31 @@ export const PATHS = {
   asked for the same way, and a failure is recorded per attachment.
   */
   documentDetails: "api/documents/viewer/GetDocumentDetailsLegacy",
+  /**
+  [confirmed from capture] Every referral, in one call, JSON body `{}`. See
+  `worker/src/ehr/mychart/referrals.ts`.
+  */
+  referralList: "api/referrals/listReferrals",
+  /** [confirmed from capture] One referral's details, by the list's `internalId` token. */
+  referralDetails: "api/referrals/getReferralDetails",
+  /**
+  [confirmed from capture] The "health upkeep" page's data: upcoming orders with
+  their instructions, and preventive-care topics. See `orders.ts`.
+  */
+  healthUpkeep: "api/health-upkeep/GetHealthUpkeepData",
+  /** [confirmed from capture] The letters list, each with its `viewed` flag. See `documents.ts`. */
+  lettersList: "api/letters/GetLettersList",
+  /** [confirmed from capture] My Documents: scanned and uploaded documents, each with `new`. */
+  otherDocuments: "api/documents/viewer/LoadOtherDocuments",
+  /** [confirmed from capture] Which organisations' results the chart shows, and which is local. */
+  resultsCommunity: "api/test-results/GetCommunityInfo",
+  /** [confirmed from capture] The test results list, paged per organisation. */
+  resultsList: "api/test-results/GetList",
+  /**
+  [confirmed from capture] One result's details, where its scans are named.
+  Only ever called for a result the portal already marks read: see `documents.ts`.
+  */
+  resultDetails: "api/test-results/GetDetails",
 } as const;
 
 /** Form field names. */

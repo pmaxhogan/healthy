@@ -36,6 +36,13 @@ export const MCP_INSTRUCTIONS =
   "conversation with every message in full, and get_message_attachment one " +
   "attached file (text, or an image). get_documents holds clinical documents such as visit " +
   "notes, not messages. " +
+  "Three of the portal's own pages have tools of their own: get_referrals " +
+  "(status, valid-from/through dates, services), get_portal_orders (upcoming " +
+  "tests and procedures with their instructions and due dates) and " +
+  "get_portal_documents (letters, My Documents and test-result scans, metadata " +
+  "only). The portal shows no insurance authorization status on a referral: " +
+  "authorization paperwork arrives as a get_portal_documents document whose " +
+  "`docType` names it. " +
   "A paired phone's Health Connect data (steps, heart rate, sleep, workouts, " +
   "blood pressure, weight) is a separate source with its own tools: start " +
   "with hc_coverage, then daily_summary, hc_aggregate, hr_series, hr_events, " +

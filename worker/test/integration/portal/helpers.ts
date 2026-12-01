@@ -19,10 +19,15 @@ import { AppError } from "../../../src/lib/errors.ts";
 
 import type { Ctx } from "../../../src/db/client.ts";
 import type {
+  DetailPlan,
+  PageLoad,
   MessageGapReason,
   PortalAdapter,
   PortalAdapterDeps,
   PortalClient,
+  PortalDocumentsLoad,
+  PortalOrder,
+  PortalReferral,
   PortalThread,
   PortalVisit,
   PortalVisitStatus,
@@ -46,6 +51,13 @@ sender is then learned) passes `otpSenderDomain: null`.
 */
 export const OTP_SENDER_DOMAIN = "mail.example.test";
 const OTP_SENDER = `no-reply@${OTP_SENDER_DOMAIN}`;
+
+/** What the fake portal's list pages answer. */
+export interface FakePages {
+  referrals: PageLoad<PortalReferral> | AppError;
+  orders: PageLoad<PortalOrder> | AppError;
+  documents: PortalDocumentsLoad | AppError;
+}
 
 /** What the fake portal will do, and what it recorded. All of it mutable. */
 export interface FakePortal {
@@ -79,7 +91,14 @@ export interface FakePortal {
   directions, no instructions.
   */
   details: Map<string, AppError | VisitDetails>;
+  /**
+  What the three list pages answer with; an `AppError` is thrown instead. Null
+  (the default) is a client without those pages at all, as ModMed's is.
+  */
+  pages: FakePages | null;
   calls: {
+    /** The list pages read, in order, with the pace each details plan carried. */
+    pages: { page: string; pace: number | null }[];
     /** `csn`s whose details page was asked for, in order. */
     visitDetails: string[];
     loadMessages: number;
@@ -133,7 +152,9 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
     messagesError: null,
     files: new Map(),
     details: new Map(),
+    pages: null,
     calls: {
+      pages: [],
       loadMessages: 0,
       attachments: [],
       visitDetails: [],
@@ -148,8 +169,27 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
     ...overrides,
   };
 
+  /** One list page's answer, recorded. */
+  function page<T>(name: keyof FakePages, plan?: DetailPlan): Promise<T> {
+    state.calls.pages.push({ page: name, pace: plan?.pace ?? null });
+    const answer: unknown = state.pages === null ? undefined : Reflect.get(state.pages, name);
+    return answer instanceof AppError
+      ? Promise.reject(answer)
+      : Promise.resolve(structuredClone(answer) as T);
+  }
+
+  function pageLoaders(): Partial<PortalClient> {
+    if (state.pages === null) return {};
+    return {
+      loadReferrals: (plan) => page("referrals", plan),
+      loadUpcomingOrders: () => page("orders"),
+      loadPortalDocuments: (plan) => page("documents", plan),
+    };
+  }
+
   function client(jar: PortalClient["jar"]): PortalClient {
     return {
+      ...pageLoaders(),
       jar,
       login: () => {
         state.calls.logins += 1;

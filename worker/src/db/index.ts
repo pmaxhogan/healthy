@@ -34,6 +34,7 @@ import { makeOAuthStatesRepo } from "./repos/oauth-states.ts";
 import { makePortalAccountsRepo } from "./repos/portal-accounts.ts";
 import { makePortalMessageAttachmentsRepo } from "./repos/portal-message-attachments.ts";
 import { makePortalMessagesRepo } from "./repos/portal-messages.ts";
+import { makePortalPagesRepo } from "./repos/portal-pages.ts";
 import { makePortalVisitsRepo } from "./repos/portal-visits.ts";
 import { makeRunLogRepo } from "./repos/run-log.ts";
 import { makeSyncFailuresRepo } from "./repos/sync-failures.ts";
@@ -65,6 +66,7 @@ export function makeRepos(ctx: Ctx) {
     portalVisits: makePortalVisitsRepo(ctx),
     portalMessages: makePortalMessagesRepo(ctx),
     portalMessageAttachments: makePortalMessageAttachmentsRepo(ctx),
+    portalPages: makePortalPagesRepo(ctx),
     mailInbox: makeMailInboxRepo(ctx),
     devices: makeDevicesRepo(ctx),
     hcIngestQueue: makeHcIngestQueueRepo(ctx),

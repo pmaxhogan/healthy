@@ -38,9 +38,12 @@ import { AppError } from "../../lib/errors.ts";
 import { base64Utf8 } from "../adapter.ts";
 
 import { isLoginPage } from "./discovery.ts";
+import { loadPortalDocuments } from "./documents.ts";
 import { bodyMentions, findAntiforgeryField, formFields, inputFields } from "./html.ts";
 import { isOpenIdHandoff, mountedUrl, normaliseMount, pathOf, portalFetch } from "./http.ts";
 import { loadMessageCenter } from "./messages.ts";
+import { loadUpcomingOrders } from "./orders.ts";
+import { loadReferrals } from "./referrals.ts";
 import { parseVisitDetails } from "./visit-details.ts";
 import { parsePast, parseUpcoming } from "./visits.ts";
 import {
@@ -70,8 +73,12 @@ import {
 import type { Logger } from "../../lib/log.ts";
 import type { CookieJar } from "./cookie-jar.ts";
 import type { PortalEndpoint } from "./discovery.ts";
+import type { PortalDocumentsLoad } from "./documents.ts";
 import type { PortalHttpDeps, PortalResponse } from "./http.ts";
 import type { AttachmentHandle, PortalMessagesResult } from "./messages.ts";
+import type { PortalOrder } from "./orders.ts";
+import type { DetailPlan, PageLoad, PagePost } from "./pages.ts";
+import type { PortalReferral } from "./referrals.ts";
 import type { VisitDetails } from "./visit-details.ts";
 import type { PortalVisit } from "./visits.ts";
 import type { UsernameField } from "./wire.ts";
@@ -169,6 +176,20 @@ export interface PortalClient {
   details that name no download, and `portal_session_expired` on a login page.
   */
   loadMessageAttachment(handle: AttachmentHandle): Promise<PortalAttachmentFile>;
+  /**
+  Every referral, with the details of those `plan` does not already know
+  (`referrals.ts`). List calls and per-referral details only; nothing is marked
+  read. Optional: a vendor whose portal has no such page leaves it out, and the
+  sync records the page as unsupported.
+  */
+  readonly loadReferrals?: (plan?: DetailPlan) => Promise<PageLoad<PortalReferral>>;
+  /** Every upcoming order with its instructions, in one call (`orders.ts`). Optional, as above. */
+  readonly loadUpcomingOrders?: () => Promise<PageLoad<PortalOrder>>;
+  /**
+  Letters, My Documents and test-result scans: metadata and fetch handles only,
+  never a document's content (`documents.ts`). Optional, as above.
+  */
+  readonly loadPortalDocuments?: (plan?: DetailPlan) => Promise<PortalDocumentsLoad>;
   /** A cheap authenticated GET. False means the session is gone, not that it failed. */
   isSessionAlive(): Promise<boolean>;
   /** The live jar, for the caller to seal after any call. */
@@ -416,7 +437,16 @@ function sendCodeAccepted(response: PortalResponse): boolean {
   return flags.get("success") !== false && flags.get("Success") !== false;
 }
 
-export function createMyChartClient(deps: PortalClientDeps): PortalClient {
+/** The MyChart client: every list page is there, so the optional methods are not. */
+export type MyChartClient = PortalClient &
+  Required<Pick<PortalClient, "loadReferrals" | "loadUpcomingOrders" | "loadPortalDocuments">>;
+
+/** A list page's `PageNonce`: 32 hex characters, made up per request as the page's script does. */
+function pageNonce(): string {
+  return crypto.randomUUID().replaceAll("-", "");
+}
+
+export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
   const { endpoint, jar, logger } = deps;
   const http: PortalHttpDeps = {
     fetchImpl: deps.fetchImpl,
@@ -913,6 +943,42 @@ export function createMyChartClient(deps: PortalClientDeps): PortalClient {
     return result;
   };
 
+  /**
+  The list pages' POST: the same JSON API, guard and token as the Message
+  Center's (the token page is read once per client and shared).
+  */
+  const pagePost: PagePost = async (path, label, body) => {
+    const token = messageCenterToken ?? (await messageToken());
+    return messageCenterJson(token, path, label, body);
+  };
+
+  const logPage = (event: string, load: PageLoad<unknown>): void => {
+    logger.info(event, {
+      items: load.items.length,
+      complete: load.complete,
+      gaps: load.gaps.length,
+      requests: load.requests,
+    });
+  };
+
+  const referrals = async (plan?: DetailPlan): Promise<PageLoad<PortalReferral>> => {
+    const load = await loadReferrals(pagePost, plan);
+    logPage("portal.referrals", load);
+    return load;
+  };
+
+  const upcomingOrders = async (): Promise<PageLoad<PortalOrder>> => {
+    const load = await loadUpcomingOrders(pagePost, pageNonce);
+    logPage("portal.orders", load);
+    return load;
+  };
+
+  const portalDocuments = async (plan?: DetailPlan): Promise<PortalDocumentsLoad> => {
+    const load = await loadPortalDocuments(pagePost, pageNonce, plan);
+    logPage("portal.documents", load);
+    return load;
+  };
+
   const loadMessageAttachment = async (handle: AttachmentHandle): Promise<PortalAttachmentFile> => {
     const token = messageCenterToken ?? (await messageToken());
     const details = await messageCenterJson(token, PATHS.documentDetails, "DocumentDetails", {
@@ -995,6 +1061,9 @@ export function createMyChartClient(deps: PortalClientDeps): PortalClient {
     loadVisitDetails,
     loadMessages,
     loadMessageAttachment,
+    loadReferrals: referrals,
+    loadUpcomingOrders: upcomingOrders,
+    loadPortalDocuments: portalDocuments,
     isSessionAlive,
     jar,
   };

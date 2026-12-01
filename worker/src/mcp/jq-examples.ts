@@ -118,6 +118,18 @@ export const JQ_EXAMPLES = {
     ".[] | {code, status, occurrence, requester, reasons}",
     '.[] | select(.status == "active") | {code, occurrence}',
   ],
+  get_referrals: [
+    ".[] | {referralNumber, status, validFrom, validThrough, referredTo, services}",
+    '.[] | select(.status == "open") | {specialty, validThrough, authorizationVisible}',
+  ],
+  get_portal_orders: [
+    ".[] | {name, status, orderedAt, latestDate, orderedBy}",
+    ".[] | select(.instructions != null) | {name, instructions}",
+  ],
+  get_portal_documents: [
+    ".[] | {kind, docType, title, date, unread}",
+    '.[] | select(.docType != null and (.docType | test("auth"; "i"))) | {docType, date, unread}',
+  ],
   hc_coverage: [
     ".[] | {type, availability, recordCount, firstAt, lastAt, origins}",
     ".[] | select(.lastRecordFrom != null) | {type, lastAt, lastSyncAt, lastRecordFrom}",

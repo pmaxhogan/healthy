@@ -331,6 +331,10 @@ export function createCustomOidcClient(deps: CustomOidcClientDeps): PortalClient
     // whole job is to leave that session behind.
     loadMessages: () => classic.loadMessages(),
     loadMessageAttachment: (handle) => classic.loadMessageAttachment(handle),
+    // The list pages, likewise: classic-session JSON behind the same bridge.
+    loadReferrals: (plan) => classic.loadReferrals(plan),
+    loadUpcomingOrders: () => classic.loadUpcomingOrders(),
+    loadPortalDocuments: (plan) => classic.loadPortalDocuments(plan),
     isSessionAlive: (): Promise<boolean> => classic.isSessionAlive(),
     jar,
   };

@@ -85,6 +85,15 @@ ever names the clinician the visit is with.
 */
 const VIEW_CLINICIAN_TARGETS = ["Practitioner", "PractitionerRole"] as const;
 
+/** The two sides of a portal referral, and the raw element each one's name is judged by. */
+const PORTAL_SIDES: readonly { field: string; raw: readonly string[] }[] = [
+  { field: "referredBy", raw: ["requester"] },
+  { field: "referredTo", raw: ["performer", ARRAY_SEGMENT] },
+];
+
+/** What a portal referral says about the place on each side: all of it a Location's. */
+const PORTAL_PLACE_FIELDS: readonly string[] = ["department", "departmentSpecialty", "facility"];
+
 /**
 Every normalized field rendered from a Reference, by resource type. A test
 pins it against the normalizers, so a new `refs.display` call without an
@@ -157,6 +166,36 @@ export const REFERENCE_FIELDS: ReadonlyMap<string, readonly ReferenceField[]> = 
     [
       { normalized: ["requester"], raw: ["requester"], targets: ACTOR_TARGETS, name: true },
       { normalized: ["performer"], raw: ["performer"], targets: ACTOR_TARGETS, name: true },
+      // The patient portal's referrals and upcoming orders
+      // (`worker/src/mcp/portal-page-items.ts`). No FHIR resource is behind them;
+      // the tool hands the filter a synthetic source whose `requester`,
+      // `performer[]` and `locationReference[]` carry only the type each name is.
+      ...PORTAL_SIDES.flatMap((side): ReferenceField[] => [
+        {
+          normalized: [side.field, "name"],
+          raw: side.raw,
+          targets: VIEW_CLINICIAN_TARGETS,
+          name: true,
+        },
+        { normalized: [side.field, "specialty"], raw: side.raw, targets: VIEW_CLINICIAN_TARGETS },
+        ...PORTAL_PLACE_FIELDS.map((field): ReferenceField => ({
+          normalized: [side.field, field],
+          raw: ["locationReference", ARRAY_SEGMENT],
+          targets: ["Location"],
+        })),
+      ]),
+      {
+        normalized: ["orderedBy"],
+        raw: ["requester"],
+        targets: VIEW_CLINICIAN_TARGETS,
+        name: true,
+      },
+      // Another organisation's order: its name goes when Organization is denied.
+      {
+        normalized: ["organization"],
+        raw: ["performer", ARRAY_SEGMENT],
+        targets: ["Organization"],
+      },
     ],
   ],
   [
@@ -179,6 +218,8 @@ export const REFERENCE_FIELDS: ReadonlyMap<string, readonly ReferenceField[]> = 
         targets: ACTOR_TARGETS,
         name: true,
       },
+      // A portal letter's department (`worker/src/mcp/portal-page-items.ts`): a place.
+      { normalized: ["department"], raw: ["custodian"], targets: ["Location"] },
     ],
   ],
   [

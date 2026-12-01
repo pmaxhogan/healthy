@@ -28,6 +28,7 @@ import {
   fakeDeps,
   fakeState,
 } from "./helpers.ts";
+import { document, order, record, referral } from "./portal-page-fixtures.ts";
 
 import type { PortalMessageRecord } from "../../../src/mcp/deps.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -298,12 +299,20 @@ function byName(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+/** One of each portal page's items, for those tools' examples. */
+const REFERRALS = [record("rfl-1", referral())];
+const ORDERS = [record("ord-1", order())];
+const DOCUMENTS = [record("doc-1", document())];
+
 beforeAll(async () => {
   const state = fakeState({
     pools: new Map([
       [HEALTH_SYSTEM_A, everything()],
       [HEALTH_SYSTEM_B, {}],
     ]),
+    portalReferrals: new Map([[HEALTH_SYSTEM_A, REFERRALS]]),
+    portalOrders: new Map([[HEALTH_SYSTEM_A, ORDERS]]),
+    portalDocuments: new Map([[HEALTH_SYSTEM_A, DOCUMENTS]]),
     portalMessages: new Map([
       [
         HEALTH_SYSTEM_A,

@@ -24,6 +24,11 @@ import type {
   McpMessageRefreshEntry,
   McpSyncRequestEntry,
 } from "../../../src/db/rows.ts";
+import type {
+  PortalDocument,
+  PortalOrder,
+  PortalReferral,
+} from "../../../src/ehr/mychart/index.ts";
 import type { Logger } from "../../../src/lib/log.ts";
 import type {
   GoogleHealthState,
@@ -37,6 +42,8 @@ import type {
   ItemStamps,
   PortalMessageRecord,
   PortalMessageSyncEntry,
+  PortalPageRecord,
+  PortalPageSyncEntry,
   PortalVisitRecord,
   HealthSystemInfo,
   SyncActivity,
@@ -399,6 +406,12 @@ export interface FakeState {
   attachmentContent: Map<string, Uint8Array>;
   /** How each health system's last Message Center read went. */
   messageSync: PortalMessageSyncEntry[];
+  /** What the portal pass stored of each health system's list pages. */
+  portalReferrals: Map<string, PortalPageRecord<PortalReferral>[]>;
+  portalOrders: Map<string, PortalPageRecord<PortalOrder>[]>;
+  portalDocuments: Map<string, PortalPageRecord<PortalDocument>[]>;
+  /** How each health system's last read of each list page went. */
+  pageSync: PortalPageSyncEntry[];
   counts: CacheCount[];
   syncStatus: SyncStatusEntry[];
   /** The change log, oldest first. Empty unless a test adds some. */
@@ -434,6 +447,10 @@ export interface FakeOverrides {
   portalVisits?: Map<string, PortalVisitRecord[]>;
   portalMessages?: Map<string, PortalMessageRecord[]>;
   messageSync?: PortalMessageSyncEntry[];
+  portalReferrals?: Map<string, PortalPageRecord<PortalReferral>[]>;
+  portalOrders?: Map<string, PortalPageRecord<PortalOrder>[]>;
+  portalDocuments?: Map<string, PortalPageRecord<PortalDocument>[]>;
+  pageSync?: PortalPageSyncEntry[];
   document?: DocumentTextResult;
   hc?: FakeHc;
   googleHealth?: FakeGoogleHealth;
@@ -476,6 +493,10 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
     portalMessages: overrides.portalMessages ?? new Map(),
     attachmentContent: new Map(),
     messageSync: overrides.messageSync ?? [],
+    portalReferrals: overrides.portalReferrals ?? new Map(),
+    portalOrders: overrides.portalOrders ?? new Map(),
+    portalDocuments: overrides.portalDocuments ?? new Map(),
+    pageSync: overrides.pageSync ?? [],
     counts,
     syncStatus: [
       {
@@ -582,6 +603,12 @@ export function fakeDeps(state: FakeState): ToolDeps {
       Promise.resolve(state.portalMessages.get(healthSystemId) ?? []),
     portalMessageSync: () => Promise.resolve(state.messageSync),
     syncHealth: () => Promise.resolve(state.syncHealth),
+    portalReferrals: (healthSystemId) =>
+      Promise.resolve(state.portalReferrals.get(healthSystemId) ?? []),
+    portalOrders: (healthSystemId) => Promise.resolve(state.portalOrders.get(healthSystemId) ?? []),
+    portalDocuments: (healthSystemId) =>
+      Promise.resolve(state.portalDocuments.get(healthSystemId) ?? []),
+    portalPageSync: () => Promise.resolve(state.pageSync),
     portalAttachmentContent: (healthSystemId, attachmentId) =>
       Promise.resolve(state.attachmentContent.get(`${healthSystemId}:${attachmentId}`) ?? null),
     counts: () => Promise.resolve(state.counts),

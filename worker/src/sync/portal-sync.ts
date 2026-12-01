@@ -71,7 +71,9 @@ Every visit this pass reads is also written to `portal_visits`, with the same
 "missing only if still ahead" rule, because that table -- not the calendar -- is
 what `get_appointments` serves upcoming visits from. The same session then reads
 the portal's secure messages into `portal_messages` (`syncMessages`), which is
-what `get_messages` serves.
+what `get_messages` serves, and last its referrals, upcoming orders and
+documents (`portal-pages-sync.ts`), which `get_referrals`, `get_portal_orders`
+and `get_portal_documents` serve.
 
 Log lines carry health system ids, counts and stable codes. Never a visit, a
 practitioner, a CSN, a code or a byte of portal markup -- the CSN is an upstream
@@ -106,6 +108,7 @@ import {
   portalKeyPrefix,
   portalVisitView,
 } from "./portal-mapping.ts";
+import { syncPortalPages } from "./portal-pages-sync.ts";
 import {
   OTP_WAIT_SECONDS,
   OWNER_RESERVED_ATTEMPTS,
@@ -332,6 +335,8 @@ async function loadPortalVisits(
   await recordVisits(input, healthSystemId, visits);
   const read = await syncMessages(input, healthSystemId, session, { countFailure: true });
   if (read.ok) input.state.summary.portalMessages += read.messages;
+  // Referrals, orders and documents last: each page isolated, none can fail the visits.
+  await syncPortalPages(input, healthSystemId, session);
   return visits;
 }
 

@@ -178,6 +178,7 @@ describe("reposFor", () => {
         "portalAccounts",
         "portalMessageAttachments",
         "portalMessages",
+        "portalPages",
         "portalVisits",
         "healthSystems",
         "runLog",

@@ -54,7 +54,9 @@ import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { CachedResource } from "../db/repos/fhir-cache.ts";
 import type { StoredAttachment } from "../db/repos/portal-message-attachments.ts";
+import type { StoredPageItem } from "../db/repos/portal-pages.ts";
 import type { ConnectionRow, HealthSystemRow, PortalAccountRow } from "../db/rows.ts";
+import type { PortalDocument, PortalOrder, PortalReferral } from "../ehr/mychart/index.ts";
 import type { Env } from "../env.ts";
 import type { HcSyncState } from "../hc/wire.ts";
 import type { Logger } from "../lib/log.ts";
@@ -73,6 +75,8 @@ import type {
   MessageAttachmentFile,
   PortalMessageRecord,
   PortalMessageSyncEntry,
+  PortalPageRecord,
+  PortalPageSyncEntry,
   PortalVisitRecord,
   HealthSystemInfo,
   SyncActivity,
@@ -142,6 +146,7 @@ interface CallCache {
   messageSync: Promise<PortalMessageSyncEntry[]> | null;
   syncHealth: Promise<SyncHealth> | null;
   tracking: Promise<ChangeTrackingEntry[]> | null;
+  pageSync: Promise<PortalPageSyncEntry[]> | null;
   timezone: Promise<string> | null;
   /** Health Connect reads, by reader name and arguments. */
   hc: Map<string, Promise<unknown>>;
@@ -167,6 +172,7 @@ function emptyCache(): CallCache {
     messageSync: null,
     syncHealth: null,
     tracking: null,
+    pageSync: null,
     timezone: null,
     hc: new Map(),
   };
@@ -237,6 +243,17 @@ async function loadReferencePool(repos: Repos, healthSystemId: string): Promise<
     REFERENCE_TYPES.map((resourceType) => repos.fhirCache.listByType(healthSystemId, resourceType)),
   );
   return groups.flat().map((row) => row.resource);
+}
+
+/** Stored list-page rows as the tools read them. */
+function pageRecords<P>(rows: readonly StoredPageItem<P>[]): PortalPageRecord<P>[] {
+  return rows.map((row) => ({
+    id: row.key,
+    item: row.payload,
+    missing: row.missing,
+    firstParty: row.firstParty,
+    changedAt: row.fetchedAt,
+  }));
 }
 
 /** One health system's stored portal visits, projected to what the tools read. */
@@ -708,6 +725,21 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
     syncHealth(): Promise<SyncHealth> {
       cache.syncHealth ??= loadSyncHealth(repos);
       return cache.syncHealth;
+    async portalReferrals(healthSystemId: string): Promise<PortalPageRecord<PortalReferral>[]> {
+      return pageRecords(await repos.portalPages.listReferrals(healthSystemId));
+    },
+
+    async portalOrders(healthSystemId: string): Promise<PortalPageRecord<PortalOrder>[]> {
+      return pageRecords(await repos.portalPages.listOrders(healthSystemId));
+    },
+
+    async portalDocuments(healthSystemId: string): Promise<PortalPageRecord<PortalDocument>[]> {
+      return pageRecords(await repos.portalPages.listDocuments(healthSystemId));
+    },
+
+    portalPageSync(): Promise<PortalPageSyncEntry[]> {
+      cache.pageSync ??= repos.portalPages.listSync();
+      return cache.pageSync;
     },
 
     counts(): Promise<CacheCount[]> {

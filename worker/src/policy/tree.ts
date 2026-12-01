@@ -569,6 +569,31 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     name: ["string", "The sender's name"],
   },
   "N.PractitionerName": { name: ["string", "The clinician's name"] },
+  "N.ReferralParty": {
+    name: ["string", "The clinician's name"],
+    specialty: ["string", "The clinician's specialty"],
+    department: ["string", "The department"],
+    departmentSpecialty: ["string", "The department's specialty"],
+    facility: ["string", "The facility"],
+  },
+  "N.ReferralService": {
+    code: ["string", "The service's code, usually a CPT, when the portal gives one"],
+    description: ["string", "What the service is"],
+  },
+  "N.ReferralAuthorization": {
+    count: ["integer", "How many authorizations the portal lists on the referral"],
+  },
+  "N.StandingInfo": {
+    interval: ["string", "How often it repeats, as the portal words it"],
+    occurrences: ["string", "Occurrences left"],
+    originalOccurrences: ["string", "Occurrences ordered"],
+    lastOccurrence: ["string", "The date of the last occurrence"],
+  },
+  "N.ScannedResult": {
+    name: ["string", "The test result's name"],
+    date: ["string", "When the result is dated"],
+    type: ["string", "LAB, IMAGING, PROCEDURE, ..."],
+  },
   "N.GhHeartRateZone": {
     zone: ["string", "light, moderate, vigorous or peak"],
     minBpm: ["number", "The zone's lower bound, beats per minute"],
@@ -1647,6 +1672,95 @@ const MESSAGE_ATTACHMENT = {
 
 const MESSAGE_ATTACHMENT_SHAPE = "view:MessageAttachment";
 
+/**
+The patient portal's own pages (`worker/src/mcp/portal-page-items.ts`). No FHIR
+resource is behind them, so each view is the whole of its shape, under FHIR's
+name for what it is: a referral and an upcoming order are ServiceRequests, a
+letter or document DocumentReferences.
+*/
+const PORTAL_ITEM = {
+  source: ["string", "Always portal"],
+  firstParty: ["boolean", "False when another organisation's item, shown by this portal"],
+  via: ["string", "The health system whose portal showed it second-hand"],
+  noLongerListed: ["boolean", "True when the portal stopped listing it"],
+  ...TAGS,
+} as const;
+
+/** One referral (`get_referrals`). */
+const PORTAL_REFERRAL = {
+  resourceType: ["string", "Always ServiceRequest"],
+  kind: ["string", "Always portal_referral"],
+  id: ["string", "The referral's id here"],
+  referralNumber: ["string", "The health system's referral number"],
+  status: ["string", "open, closed, code_<n> or unknown"],
+  statusCode: ["string", "The portal's numeric status"],
+  statusText: ["string", "The portal's own word for the status"],
+  createdOn: ["string", "When the referral was made"],
+  validFrom: ["string", "First day the referral is valid"],
+  validThrough: ["string", "Last day the referral is valid"],
+  referredBy: ["N.ReferralParty", "Who referred, and from where"],
+  referredTo: ["N.ReferralParty", "Who or where to"],
+  specialty: ["string", "The specialty the referral is for"],
+  networkStatus: ["string", "The portal's network status"],
+  services: ["N.ReferralService[]", "The services referred for"],
+  detailsRead: ["boolean", "False until the referral's details were read"],
+  authorizationVisible: ["boolean", "Whether the portal shows authorizations on referrals"],
+  authorization: ["N.ReferralAuthorization", "Null when the portal shows none"],
+  ...PORTAL_ITEM,
+} as const;
+
+const PORTAL_REFERRAL_SHAPE = "view:PortalReferral";
+
+/** One upcoming order (`get_portal_orders`). */
+const PORTAL_ORDER = {
+  resourceType: ["string", "Always ServiceRequest"],
+  kind: ["string", "Always portal_order"],
+  id: ["string", "The order's id here"],
+  name: ["string", "What is ordered"],
+  status: ["string", "upcoming or no_longer_listed"],
+  orderedAt: ["string", "When it was ordered"],
+  earliestDate: ["string", "The earliest date it may be done"],
+  latestDate: ["string", "The date it is due by"],
+  softLatestDate: ["string", "A softer due date, when the portal gives one"],
+  anytime: ["boolean", "True when it can be done any time"],
+  approximate: ["boolean", "True when the dates are an approximate target"],
+  standing: ["boolean", "True for a repeating order"],
+  standingInfo: ["N.StandingInfo", "How a repeating order repeats"],
+  instructions: ["string", "The order's instructions, as plain text"],
+  comments: ["string[]", "Comments on the order"],
+  category: ["string", "Lab, Procedure, Other, ..."],
+  orderedBy: ["string", "The clinician who authorized it"],
+  lastDone: ["string", "When a repeating order was last done"],
+  pastCompletions: ["integer", "How many times it has been done"],
+  organization: ["string", "The organisation another organisation's order came from"],
+  ...PORTAL_ITEM,
+} as const;
+
+const PORTAL_ORDER_SHAPE = "view:PortalOrder";
+
+/** One letter, document or result scan (`get_portal_documents`). */
+const PORTAL_DOCUMENT = {
+  resourceType: ["string", "Always DocumentReference"],
+  kind: ["string", "letter, document or result_scan"],
+  id: ["string", "The document's id here"],
+  docType: ["string", "My Documents' own type label"],
+  title: ["string", "A letter's reason, a document's description, a scan's result name"],
+  date: ["string", "The document's date (a scan's result date)"],
+  unread: ["boolean", "The portal's own unread flag"],
+  contentType: ["string", "The file's content type"],
+  fileExtension: ["string", "The file's type, as the portal names it"],
+  author: ["string", "A letter's author"],
+  department: ["string", "A letter's department"],
+  result: ["N.ScannedResult", "The test result a scan belongs to"],
+  downloadOnly: ["boolean", "The portal offers it only as a download"],
+  previewOnly: ["boolean", "The portal offers it only as a preview"],
+  signaturePending: ["boolean", "The portal is waiting for a signature on it"],
+  fetchable: ["boolean", "Whether the portal serves the file"],
+  ...PORTAL_ITEM,
+} as const;
+
+const PORTAL_DOCUMENT_SHAPE = "view:PortalDocument";
+
 const THREAD_SUMMARY_SHAPE = "view:MessageThread";
 const THREAD_DETAIL_SHAPE = "view:MessageThreadDetail";
 
@@ -2361,6 +2475,27 @@ const SHAPES: readonly ShapeDef[] = [
     fields: MESSAGE_ATTACHMENT,
   },
   {
+    id: PORTAL_REFERRAL_SHAPE,
+    label: "Portal referral",
+    resourceType: "ServiceRequest",
+    vocabulary: "normalized",
+    fields: PORTAL_REFERRAL,
+  },
+  {
+    id: PORTAL_ORDER_SHAPE,
+    label: "Portal upcoming order",
+    resourceType: "ServiceRequest",
+    vocabulary: "normalized",
+    fields: PORTAL_ORDER,
+  },
+  {
+    id: PORTAL_DOCUMENT_SHAPE,
+    label: "Portal letter, document or result scan",
+    resourceType: "DocumentReference",
+    vocabulary: "normalized",
+    fields: PORTAL_DOCUMENT,
+  },
+  {
     id: "summary:count",
     label: "Summary count row",
     resourceType: null,
@@ -2512,6 +2647,9 @@ const TOOL_SHAPES = {
   get_devices: collectionShapes("Device"),
   get_coverage: collectionShapes("Coverage"),
   get_service_requests: collectionShapes("ServiceRequest"),
+  get_referrals: [PORTAL_REFERRAL_SHAPE],
+  get_portal_orders: [PORTAL_ORDER_SHAPE],
+  get_portal_documents: [PORTAL_DOCUMENT_SHAPE],
   hc_coverage: ["hc:coverage"],
   hc_sync_status: ["hc:device", "hc:type_sync"],
   hc_records: ["hc:record"],

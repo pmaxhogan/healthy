@@ -39,6 +39,10 @@ export const TOOL_NAMES = [
   "get_devices",
   "get_coverage",
   "get_service_requests",
+  // Three of the patient portal's own pages, read by the hourly portal pass.
+  "get_referrals",
+  "get_portal_orders",
+  "get_portal_documents",
   // The paired phone's Health Connect data: a source of its own, beside the
   // health systems. Names as the tool specification fixed them.
   "hc_coverage",

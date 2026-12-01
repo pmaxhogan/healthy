@@ -167,6 +167,21 @@ export const TOOL_CATALOG: readonly McpToolInfoDto[] = [
     resourceTypes: ["ServiceRequest"],
   },
   {
+    name: "get_referrals",
+    description: "Referrals as the patient portal lists them: status, dates, services.",
+    resourceTypes: ["ServiceRequest"],
+  },
+  {
+    name: "get_portal_orders",
+    description: "Upcoming orders the patient portal lists, with their instructions.",
+    resourceTypes: ["ServiceRequest"],
+  },
+  {
+    name: "get_portal_documents",
+    description: "The patient portal's letters, My Documents and result scans (metadata).",
+    resourceTypes: ["DocumentReference"],
+  },
+  {
     name: "get_health_summary",
     description: "Counts and the most recent items per category, across every health system.",
     resourceTypes: [],

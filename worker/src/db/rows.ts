@@ -492,6 +492,21 @@ export interface PortalMessageSyncRow {
   gaps_json: string;
 }
 
+/** The patient-portal list pages kept by migration 0025. */
+export type PortalPage = "referrals" | "orders" | "documents";
+
+/** `portal_page_sync` (migration 0025). */
+export interface PortalPageSyncRow {
+  health_system_id: string;
+  page: PortalPage;
+  last_attempt_at: number;
+  last_ok_at: number | null;
+  last_error_code: string | null;
+  complete: 0 | 1;
+  count: number;
+  gaps_json: string;
+}
+
 /** `google_health_sync`: one metric's bookkeeping (migration 0022). */
 export interface GoogleHealthSyncRow {
   data_type: string;

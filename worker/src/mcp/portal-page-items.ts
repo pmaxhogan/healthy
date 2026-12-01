@@ -1,0 +1,398 @@
+/**
+The patient portal's referrals, upcoming orders and documents as MCP items,
+with honest coverage.
+
+The portal pass stores what each health system's portal lists on those pages
+(`worker/src/db/repos/portal-pages.ts`). This module turns the stored rows into
+the items the three tools hand the exposure policy, and their `coverage` into
+the same vocabulary every other tool uses.
+
+### Policy
+
+A referral and an upcoming order are tagged `resourceType: "ServiceRequest"`
+(FHIR's name for both), and a document `"DocumentReference"`, so a `resource`
+rule on those types removes the portal's copies with the FHIR ones, and a field
+rule on them reaches these items too. The names in an item are judged as the
+people and places they are (`worker/src/policy/references.ts`): a referring or
+ordering clinician's name wherever the owner withholds clinicians' names, a
+department or facility wherever Location is withheld, another organisation's
+name wherever Organization is. The judging uses a synthetic FHIR-shaped
+`source` per item that names only those roles; it is never returned, and there
+is no raw resource behind a portal item, so `raw` is not offered.
+
+### Coverage
+
+One entry per selected health system, from the page's own sync row
+(`portal_page_sync`), with `resourceType` naming the page (`portal_referrals`,
+`portal_orders`, `portal_documents`): `never` before the first read, `failed`
+with its code, `partial` when the list could not be proven whole, `stale` past
+six hours (the pass is hourly), `ok` otherwise. A health system with no portal,
+or a portal with no such page, is `unsupported` -- not a gap. Every gap the last
+read recorded is also a warning,
+`portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever the
+status: a standing limit (`unread_not_opened`) is visible without being an error.
+*/
+
+import { referralStatusWord } from "../ehr/mychart/index.ts";
+import { toIso } from "../lib/time.ts";
+import { isHealthSystemDenied } from "../policy/rules.ts";
+
+import { withinWindow } from "./collect.ts";
+
+import type { TaggedItem } from "./collect.ts";
+import type { CoverageEntry, CoverageStatus } from "./coverage.ts";
+import type {
+  HealthSystemInfo,
+  PortalPageName,
+  PortalPageRecord,
+  PortalPageSyncEntry,
+  ToolDeps,
+} from "./deps.ts";
+import type {
+  PortalDocument,
+  PortalOrder,
+  PortalReferral,
+  ReferralParty,
+} from "../ehr/mychart/index.ts";
+import type { RawEntry } from "../policy/filter.ts";
+import type { PolicyRules } from "../policy/rules.ts";
+
+/** What the sync row says when the portal has no such page (`portal-pages.ts`). */
+const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
+
+/** The pass is hourly; six hours is the slack visits and messages get too. */
+const PAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
+
+/** The resource type each page's items carry: FHIR's name for what they are. */
+const PAGE_RESOURCE_TYPE = {
+  referrals: "ServiceRequest",
+  orders: "ServiceRequest",
+  documents: "DocumentReference",
+} as const satisfies Record<PortalPageName, string>;
+
+/** The resource type one page's items carry. */
+function resourceTypeOf(page: PortalPageName): string {
+  switch (page) {
+    case "referrals":
+    case "orders": {
+      return PAGE_RESOURCE_TYPE.referrals;
+    }
+    case "documents": {
+      return PAGE_RESOURCE_TYPE.documents;
+    }
+  }
+}
+
+/** What `coverage` calls one page. */
+function coverageTypeOf(page: PortalPageName): string {
+  return `portal_${page}`;
+}
+
+/** The content type a portal file extension stands for, where it is a known one. */
+const CONTENT_TYPES = new Map([
+  ["PDF", "application/pdf"],
+  ["TIF", "image/tiff"],
+  ["TIFF", "image/tiff"],
+  ["HTML", "text/html"],
+  ["HTM", "text/html"],
+  ["RTF", "application/rtf"],
+  ["TXT", "text/plain"],
+  ["JPG", "image/jpeg"],
+  ["JPEG", "image/jpeg"],
+  ["PNG", "image/png"],
+]);
+
+export interface PageFilters {
+  from?: string | undefined;
+  to?: string | undefined;
+}
+
+export interface PageItems {
+  items: TaggedItem[];
+  /** For the policy's judging only. Index-aligned with `items`; never returned. */
+  sources: RawEntry[];
+  healthSystemIds: string[];
+}
+
+interface Built {
+  item: TaggedItem;
+  source: RawEntry;
+  /** What `from`/`to` and the order go by. */
+  date: string | undefined;
+}
+
+function tags(healthSystem: HealthSystemInfo): { healthSystem: string; healthSystemId: string } {
+  return { healthSystem: healthSystem.displayName, healthSystemId: healthSystem.id };
+}
+
+function bookkeeping<P>(
+  healthSystem: HealthSystemInfo,
+  record: PortalPageRecord<P>,
+): Record<string, unknown> {
+  return {
+    source: "portal",
+    firstParty: record.firstParty,
+    ...(!record.firstParty && { via: healthSystem.id }),
+    ...(record.missing && { noLongerListed: true }),
+    ...tags(healthSystem),
+  };
+}
+
+function rawSource(healthSystem: HealthSystemInfo, resource: Record<string, unknown>): RawEntry {
+  return { ...tags(healthSystem), resource };
+}
+
+function partyView(party: ReferralParty | undefined): Record<string, string> | undefined {
+  if (party === undefined) return undefined;
+  const kept = Object.entries(party).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "",
+  );
+  return kept.length === 0 ? undefined : Object.fromEntries(kept);
+}
+
+/** One stored referral as the item `get_referrals` answers with. */
+function referralItem(
+  healthSystem: HealthSystemInfo,
+  record: PortalPageRecord<PortalReferral>,
+): Built {
+  const referral = record.item;
+  const by = partyView(referral.referredBy);
+  const to = partyView(referral.referredTo);
+  const count = referral.authorizationCount;
+  const item: TaggedItem = {
+    resourceType: PAGE_RESOURCE_TYPE.referrals,
+    kind: "portal_referral",
+    id: record.id,
+    ...(referral.referralNumber !== undefined && { referralNumber: referral.referralNumber }),
+    status: referralStatusWord(referral.statusCode),
+    ...(referral.statusCode !== "" && { statusCode: referral.statusCode }),
+    ...(referral.statusText !== undefined && { statusText: referral.statusText }),
+    ...(referral.createdOn !== undefined && { createdOn: referral.createdOn }),
+    ...(referral.validFrom !== undefined && { validFrom: referral.validFrom }),
+    ...(referral.validThrough !== undefined && { validThrough: referral.validThrough }),
+    ...(by !== undefined && { referredBy: by }),
+    ...(to !== undefined && { referredTo: to }),
+    ...(referral.specialty !== undefined && { specialty: referral.specialty }),
+    ...(referral.networkStatus !== undefined && { networkStatus: referral.networkStatus }),
+    services: (referral.services ?? []).map((service) => ({
+      ...(service.code !== undefined && { code: service.code }),
+      description: service.description,
+    })),
+    detailsRead: referral.detailed,
+    authorizationVisible: referral.authorizationVisible,
+    // The portal lists no authorization on a referral it does not show them for;
+    // where it does, only how many it listed is known.
+    authorization:
+      count !== undefined && count > 0 && referral.authorizationVisible ? { count } : null,
+    ...bookkeeping(healthSystem, record),
+  };
+  const source = rawSource(healthSystem, {
+    resourceType: PAGE_RESOURCE_TYPE.referrals,
+    requester: { type: "Practitioner" },
+    performer: [{ type: "Practitioner" }],
+    locationReference: [{ type: "Location" }],
+  });
+  return { item, source, date: referral.createdOn ?? referral.validFrom };
+}
+
+/** One stored upcoming order as the item `get_portal_orders` answers with. */
+function orderItem(healthSystem: HealthSystemInfo, record: PortalPageRecord<PortalOrder>): Built {
+  const order = record.item;
+  const item: TaggedItem = {
+    resourceType: PAGE_RESOURCE_TYPE.orders,
+    kind: "portal_order",
+    id: record.id,
+    name: order.name,
+    status: record.missing ? "no_longer_listed" : "upcoming",
+    ...(order.orderedOn !== undefined && { orderedAt: order.orderedOn }),
+    ...(order.earliestDate !== undefined && { earliestDate: order.earliestDate }),
+    ...(order.latestDate !== undefined && { latestDate: order.latestDate }),
+    ...(order.softLatestDate !== undefined && { softLatestDate: order.softLatestDate }),
+    anytime: order.anytime,
+    approximate: order.approximate,
+    standing: order.standing,
+    ...(order.standingInfo !== undefined && { standingInfo: order.standingInfo }),
+    ...(order.instructions !== undefined && { instructions: order.instructions }),
+    ...(order.comments !== undefined && { comments: order.comments }),
+    ...(order.category !== undefined && { category: order.category }),
+    ...(order.orderedBy !== undefined && { orderedBy: order.orderedBy }),
+    ...(order.lastDone !== undefined && { lastDone: order.lastDone }),
+    ...(order.pastCompletions !== undefined && { pastCompletions: order.pastCompletions }),
+    ...(order.organization !== undefined && { organization: order.organization }),
+    ...bookkeeping(healthSystem, record),
+  };
+  const source = rawSource(healthSystem, {
+    resourceType: PAGE_RESOURCE_TYPE.orders,
+    requester: { type: "Practitioner" },
+    performer: [{ type: "Organization" }],
+  });
+  return { item, source, date: order.orderedOn };
+}
+
+function contentTypeOf(document: PortalDocument): string | undefined {
+  if (document.kind === "letter") return "text/html";
+  const extension = document.fileExtension?.toUpperCase();
+  return extension === undefined ? undefined : CONTENT_TYPES.get(extension);
+}
+
+/** One stored document as the item `get_portal_documents` answers with. */
+function documentItem(
+  healthSystem: HealthSystemInfo,
+  record: PortalPageRecord<PortalDocument>,
+): Built {
+  const document = record.item;
+  const contentType = contentTypeOf(document);
+  const item: TaggedItem = {
+    resourceType: PAGE_RESOURCE_TYPE.documents,
+    kind: document.kind,
+    id: record.id,
+    ...(document.docType !== undefined && { docType: document.docType }),
+    ...((document.title ?? document.docType) !== undefined && {
+      title: document.title ?? document.docType,
+    }),
+    ...(document.date !== undefined && { date: document.date }),
+    ...(document.unread !== undefined && { unread: document.unread }),
+    ...(contentType !== undefined && { contentType }),
+    ...(document.fileExtension !== undefined && { fileExtension: document.fileExtension }),
+    ...(document.author !== undefined && { author: document.author }),
+    ...(document.department !== undefined && { department: document.department }),
+    ...(document.result !== undefined && { result: document.result }),
+    ...(document.downloadOnly === true && { downloadOnly: true }),
+    ...(document.previewOnly === true && { previewOnly: true }),
+    ...(document.signaturePending === true && { signaturePending: true }),
+    // The portal serves every one of these; fetching the file is a later step.
+    fetchable: true,
+    ...bookkeeping(healthSystem, record),
+  };
+  const source = rawSource(healthSystem, {
+    resourceType: PAGE_RESOURCE_TYPE.documents,
+    author: [{ type: "Practitioner" }],
+    custodian: { type: "Location" },
+  });
+  return { item, source, date: document.date };
+}
+
+/** Oldest first by the item's date; undated last; then by id, so the order is stable. */
+function compare(a: Built, b: Built): number {
+  const left = a.date ?? "\u{FFFF}";
+  const right = b.date ?? "\u{FFFF}";
+  if (left !== right) return left < right ? -1 : 1;
+  const idA = String(a.item.id);
+  const idB = String(b.item.id);
+  return idA < idB ? -1 : Number(idA > idB);
+}
+
+async function collect<P>(
+  selected: readonly HealthSystemInfo[],
+  load: (healthSystemId: string) => Promise<PortalPageRecord<P>[]>,
+  build: (healthSystem: HealthSystemInfo, record: PortalPageRecord<P>) => Built,
+  filters: PageFilters,
+): Promise<PageItems> {
+  const built: Built[] = [];
+  for (const healthSystem of selected) {
+    const records = await load(healthSystem.id);
+    for (const record of records) built.push(build(healthSystem, record));
+  }
+  const kept =
+    filters.from === undefined && filters.to === undefined
+      ? built
+      : built.filter((entry) => withinWindow(entry.date, filters.from, filters.to));
+  kept.sort(compare);
+  return {
+    items: kept.map((entry) => entry.item),
+    sources: kept.map((entry) => entry.source),
+    healthSystemIds: selected.map((healthSystem) => healthSystem.id),
+  };
+}
+
+/** Every stored item of one page for the selected health systems. */
+export function collectPage(
+  deps: ToolDeps,
+  page: PortalPageName,
+  selected: readonly HealthSystemInfo[],
+  rules: PolicyRules,
+  filters: PageFilters,
+): Promise<PageItems> {
+  if (rules.resources.has(resourceTypeOf(page))) {
+    return Promise.resolve({ items: [], sources: [], healthSystemIds: [] });
+  }
+  const allowed = selected.filter((healthSystem) => !isHealthSystemDenied(rules, healthSystem.id));
+  switch (page) {
+    case "referrals": {
+      return collect(allowed, (id) => deps.portalReferrals(id), referralItem, filters);
+    }
+    case "orders": {
+      return collect(allowed, (id) => deps.portalOrders(id), orderItem, filters);
+    }
+    case "documents": {
+      return collect(allowed, (id) => deps.portalDocuments(id), documentItem, filters);
+    }
+  }
+}
+
+type StatusFields = Pick<CoverageEntry, "status" | "errorCode" | "lastOkAt" | "ageHours">;
+
+function statusOf(
+  healthSystem: HealthSystemInfo,
+  sync: PortalPageSyncEntry | undefined,
+  now: number,
+): StatusFields {
+  // No portal at all, or a portal without this page: the answer, not a gap.
+  if (healthSystem.portal === null) return { status: "unsupported" };
+  if (sync === undefined) return { status: "never" };
+  if (sync.lastErrorCode === PAGE_UNSUPPORTED_CODE) return { status: "unsupported" };
+  const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
+  const since = { ...(lastOkAt !== undefined && { lastOkAt }) };
+  if (sync.lastErrorCode !== null) {
+    const status: CoverageStatus = "failed";
+    return { status, errorCode: sync.lastErrorCode, ...since };
+  }
+  if (!sync.complete) return { status: "partial", ...since };
+  const age = sync.lastOkAt === null ? Infinity : now - sync.lastOkAt;
+  if (age > PAGES_STALE_AFTER_SECONDS) {
+    return {
+      status: "stale",
+      ...(Number.isFinite(age) && { ageHours: Math.floor(age / 3600) }),
+      ...since,
+    };
+  }
+  return { status: "ok", ...since };
+}
+
+/**
+Per health system: is the stored page current, and what is known to be absent.
+A `resource` rule on the page's FHIR type hides its coverage with its items,
+and a denied health system never appears.
+*/
+export async function pageCoverage(
+  deps: ToolDeps,
+  page: PortalPageName,
+  selected: readonly HealthSystemInfo[],
+  rules: PolicyRules,
+  now: number,
+): Promise<{ coverage: CoverageEntry[]; warnings: string[] }> {
+  if (rules.resources.has(resourceTypeOf(page))) return { coverage: [], warnings: [] };
+  const entries = await deps.portalPageSync();
+  const syncs = new Map(
+    entries.filter((entry) => entry.page === page).map((entry) => [entry.healthSystemId, entry]),
+  );
+  const coverage: CoverageEntry[] = [];
+  const warnings: string[] = [];
+  for (const healthSystem of selected) {
+    if (isHealthSystemDenied(rules, healthSystem.id)) continue;
+    const sync = syncs.get(healthSystem.id);
+    coverage.push({
+      healthSystemId: healthSystem.id,
+      healthSystem: healthSystem.displayName,
+      resourceType: coverageTypeOf(page),
+      ...statusOf(healthSystem, sync, now),
+    });
+    if (sync?.lastErrorCode !== null) continue;
+    for (const gap of sync.gaps) {
+      warnings.push(
+        `portal_page_gap:${healthSystem.id}:${page}:${gap.part}:${gap.reason}:${String(gap.count)}`,
+      );
+    }
+  }
+  return { coverage, warnings };
+}

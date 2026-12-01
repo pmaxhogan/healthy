@@ -32,7 +32,15 @@ import type {
   McpSyncRequestLimits,
 } from "../db/rows.ts";
 import type { SyncWarning } from "../db/schemas.ts";
-import type { PortalMessage, PortalThread, PortalVisit } from "../ehr/mychart/index.ts";
+import type {
+  PageGap,
+  PortalDocument,
+  PortalMessage,
+  PortalOrder,
+  PortalReferral,
+  PortalThread,
+  PortalVisit,
+} from "../ehr/mychart/index.ts";
 import type { Logger } from "../lib/log.ts";
 import type { PolicyRules } from "../policy/rules.ts";
 import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
@@ -188,6 +196,40 @@ export interface PortalMessageSyncEntry {
   gapsUnreadable?: boolean;
   /** When change tracking began for these messages; null in baseline. Absent: not known. */
   trackingSince?: number | null | undefined;
+}
+
+/**
+One item the portal pass stored from a list page (`portal_referrals`,
+`portal_orders`, `portal_documents`), opened. `id` is the row's key: a keyed
+blind of the health system and the item's identity, stable across runs.
+*/
+export interface PortalPageRecord<P> {
+  id: string;
+  item: P;
+  /** A complete read of its list stopped returning it. */
+  missing: boolean;
+  /** False for a copy another organisation linked to the chart showed. */
+  firstParty: boolean;
+  /** Unix seconds the stored copy last changed. */
+  changedAt: number;
+}
+
+/** Which list page a `PortalPageSyncEntry` describes. */
+export type PortalPageName = "referrals" | "orders" | "documents";
+
+/** How one health system's last read of one list page went. */
+export interface PortalPageSyncEntry {
+  healthSystemId: string;
+  page: PortalPageName;
+  lastAttemptAt: number;
+  lastOkAt: number | null;
+  /** Null when it succeeded; `portal_page_unsupported` when the portal has no such page. */
+  lastErrorCode: string | null;
+  /** False when the list could not be proven whole: nothing was marked missing from it. */
+  complete: boolean;
+  count: number;
+  /** What is known to be absent, by part and reason code. */
+  gaps: PageGap[];
 }
 
 /** Live row counts, for `get_health_summary` and the admin overview. */
@@ -502,6 +544,14 @@ export interface ToolDeps {
   portalMessageSync(): Promise<PortalMessageSyncEntry[]>;
   /** Open alerts and failing streaks, for `get_sync_status` and `list_health_systems`. */
   syncHealth(): Promise<SyncHealth>;
+  /** The referrals the portal pass stored for one health system (`get_referrals`). */
+  portalReferrals(healthSystemId: string): Promise<PortalPageRecord<PortalReferral>[]>;
+  /** The upcoming orders it stored (`get_portal_orders`). */
+  portalOrders(healthSystemId: string): Promise<PortalPageRecord<PortalOrder>[]>;
+  /** The letters, documents and result scans it stored (`get_portal_documents`). */
+  portalDocuments(healthSystemId: string): Promise<PortalPageRecord<PortalDocument>[]>;
+  /** Every health system's last read of every list page, for those tools' coverage. */
+  portalPageSync(): Promise<PortalPageSyncEntry[]>;
   /**
   One stored attachment's file, by the `id` a message item reported, from
   `portal_message_attachment_chunks`. Null when that health system holds no
