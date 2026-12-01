@@ -50,8 +50,9 @@ pass of the same name (`keepalive`, `calendar`, `refresh`, `alert_sweep`,
 over an hour and a half open a card instead of leaving only a log line. The
 calendar sync and the full refresh count their own outcomes (`noteRunOutcome`)
 when they return, so for them only a throw is counted here, and never twice.
-The Google Health step never throws; what it reports is counted against the
-`google` subject's `google_health` pass.
+The Google Health step never throws; a read that could not start, or in which
+most metrics failed, is counted against the `google` subject's
+`google_health` pass.
 
 `handleScheduled` never throws. A cron handler that rejects gets retried by the
 platform, and re-running a whole sync because the *log write* at the end failed
@@ -216,19 +217,28 @@ async function runStep(
 /**
 Count the Google Health read for the failing-sync alert, against Google.
 
-A read that was skipped (no grant, no scope) is neither. One that read every
-granted metric ends the streak; one in which any metric failed adds to it,
-with the first failure's code. Never throws.
+The same line as a full refresh (`alerts.ts`, "Where the line is"): one or two
+metrics that fail every time, with the rest fine, are recorded per metric
+(`google_health_sync`, and the MCP's `google_health_daily` coverage) and are
+not a card; a read that could not start at all (the `*` entry: no token), or
+in which more metrics failed than were read, is a failure, with the first
+failure's code. A read that was skipped (no grant, no scope) is neither.
+Never throws.
 */
-async function noteGoogleHealth(
+export async function noteGoogleHealth(
   ctx: Ctx,
   summary: Awaited<ReturnType<typeof runGoogleHealthSync>>,
   deps: SyncDeps,
 ): Promise<void> {
   if (summary.skipped !== null) return;
   const failed = summary.errors[0];
-  if (failed === undefined) await noteSyncOk(ctx, "google", "google_health", deps);
-  else await noteSyncFailure(ctx, "google", "google_health", failed.code, deps);
+  const stopped = summary.errors.some((entry) => entry.type === "*");
+  const mostlyFailed = summary.errors.length > summary.synced.length;
+  if (failed !== undefined && (stopped || mostlyFailed)) {
+    await noteSyncFailure(ctx, "google", "google_health", failed.code, deps);
+  } else {
+    await noteSyncOk(ctx, "google", "google_health", deps);
+  }
 }
 
 function codeOf(error: unknown): string {

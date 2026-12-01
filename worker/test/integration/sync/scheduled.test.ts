@@ -9,7 +9,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { AppError } from "../../../src/lib/errors.ts";
 import { refreshConnectionToken, runTokenKeepalive } from "../../../src/sync/keepalive.ts";
-import { CRON_FULL_REFRESH, CRON_HOURLY, handleScheduled } from "../../../src/sync/scheduled.ts";
+import {
+  CRON_FULL_REFRESH,
+  CRON_HOURLY,
+  handleScheduled,
+  noteGoogleHealth,
+} from "../../../src/sync/scheduled.ts";
 
 import {
   clock,
@@ -207,6 +212,43 @@ describe("handleScheduled, one step at a time", () => {
     }>();
     expect(states?.n).toBe(0);
     expect(await streaks()).toStrictEqual([{ subject: "sync", check_name: "prune", failures: 1 }]);
+  });
+});
+
+/** A Google Health read summary with this many metrics read and these failures. */
+const read = (synced: number, errors: { type: string; code: string }[]) => ({
+  skipped: null,
+  synced: Array.from({ length: synced }, (_, index) => `Type${String(index)}`),
+  written: 0,
+  removed: 0,
+  errors,
+});
+
+describe("the Google Health read, as the failing-sync alert counts it", () => {
+  it("does not count one metric that fails while the rest are read", async () => {
+    const ctx = syncCtx({ now: clock().now });
+    await noteGoogleHealth(
+      ctx,
+      read(6, [{ type: "DailyVo2Max", code: "upstream_unavailable" }]),
+      {},
+    );
+    expect(await streaks()).toStrictEqual([]);
+  });
+
+  it("counts a read in which most metrics failed, or that could not start", async () => {
+    const ctx = syncCtx({ now: clock().now });
+    const failing = [
+      { type: "A", code: "upstream_unavailable" },
+      { type: "B", code: "upstream_unavailable" },
+    ];
+    await noteGoogleHealth(ctx, read(1, failing), {});
+    await noteGoogleHealth(ctx, read(0, [{ type: "*", code: "upstream_error" }]), {});
+    expect(await streaks()).toStrictEqual([
+      { subject: "google", check_name: "google_health", failures: 2 },
+    ]);
+
+    await noteGoogleHealth(ctx, read(7, []), {});
+    expect(await streaks()).toStrictEqual([]);
   });
 });
 

@@ -211,8 +211,9 @@ third failed run, and for the four-hourly refresh the third failed refresh.
 The streak is counted per subject and per pass in `sync_failures` (a row exists
 only while something is failing): `calendar` and `refresh` for a health system,
 `visits` and `messages` for its portal (`portal:<id>`), `calendar` and
-`google_health` (the wearable metrics; a read in which any granted metric
-failed counts) for `google`, and for `sync`, the run itself, `calendar` or
+`google_health` (the wearable metrics; a read that could not start, or in
+which more metrics failed than were read, counts: one metric that fails every
+time is on its own row, like one resource type in a refresh) for `google`, and for `sync`, the run itself, `calendar` or
 `refresh` plus the scheduled run's own steps: `keepalive`, `alert_sweep` and
 `prune`. A rate-limit backoff is
 not an attempt. The card says which pass is failing and for whom, the stable
