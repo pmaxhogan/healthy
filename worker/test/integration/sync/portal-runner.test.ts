@@ -52,7 +52,7 @@ describe("PortalSignInRunner", () => {
     expect(await stub.acquireSignIn("cron")).toBe(true);
   });
 
-  it("drops the job and the gate before recording a failed step", async () => {
+  it("drops the job and frees the gate when a step throws", async () => {
     const stub = env.PORTAL_SIGNIN.getByName(`runner-${crypto.randomUUID()}`);
     // A health system with no portal account: opening the session throws.
     expect(await stub.start(HEALTH_SYSTEM, "sign_in")).toStrictEqual({ started: true });
