@@ -122,10 +122,12 @@ Health scopes. The calendar's stored token and the refresh token are untouched.
 The first read of each metric starts straight after the consent and reads its
 whole history; after that the hourly cron reads the last 14 days. A daily
 metric's history is read back from today 90 days at a time, each window stored
-before the next is read, asking after each whether anything older exists (so a
-gap of years costs one request); a long history takes several runs, eight
-windows (about two years) a run, and resumes where it stopped
-(`google_health_sync.backfill_before`) until Google has nothing older. It was
+before the next is read, asking after each whether anything older exists at
+all; a long history takes several runs, eight windows (about two years) a run,
+and resumes where it stopped (a full sync's walk too, on the next run)
+(`google_health_sync.backfill_before`) until Google has nothing older. The two
+interval metrics count as read whole only once every daily metric is, since
+their history starts at the daily metrics' oldest day. It was
 once read in one go and held in memory, which ran the hourly cron out of
 memory. A server that keeps paging without bringing new days stops the read
 with `google_health_page_loop`. Each metric logs

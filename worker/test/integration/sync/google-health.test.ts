@@ -216,17 +216,17 @@ describe("runGoogleHealthSync", () => {
     expect(summary.errors).toStrictEqual([]);
     expect(summary.synced).toHaveLength(7);
     // Never the whole history in one read: a window back from today, a probe for
-    // anything older, the window that holds it, and a probe that finds nothing.
+    // anything older, the window before it, and a probe that finds nothing.
     const spo2 = stub.seen
       .filter((call) => call.path.includes("daily-oxygen-saturation"))
       .map((call) => call.filter);
     const field = "daily_oxygen_saturation.date";
     const firstFrom = addDays(END, -90);
-    const secondFrom = addDays(addDays(OLD, 1), -90);
+    const secondFrom = addDays(firstFrom, -90);
     expect(spo2).toStrictEqual([
       `${field} >= "${firstFrom}" AND ${field} < "${END}"`,
       `${field} < "${firstFrom}"`,
-      `${field} >= "${secondFrom}" AND ${field} < "${addDays(OLD, 1)}"`,
+      `${field} >= "${secondFrom}" AND ${field} < "${firstFrom}"`,
       `${field} < "${secondFrom}"`,
     ]);
     // The interval types start at the oldest day a daily summary has.
@@ -457,8 +457,8 @@ describe("a metric with a long history, or a server that pages for ever", () => 
   it("walks a long history back a slice of windows a run, resuming from its cursor", async () => {
     const ctx = syncCtx();
     await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
-    // One day every two windows, far enough back that one run cannot reach them all.
-    const history = Array.from({ length: BACKFILL_WINDOWS_PER_RUN + 4 }, (_, index) =>
+    // A day every two windows, further back than one run's slice reaches.
+    const history = Array.from({ length: BACKFILL_WINDOWS_PER_RUN }, (_, index) =>
       addDays(YESTERDAY, -index * 2 * BACKFILL_WINDOW_DAYS),
     );
     const oldest = history.at(-1) ?? YESTERDAY;
@@ -479,15 +479,25 @@ describe("a metric with a long history, or a server that pages for ever", () => 
     expect(first?.last_error_code).toBeNull();
     expect(first?.backfill_before).not.toBeNull();
     expect(await storedDays()).not.toContain(oldest);
+    // The interval metrics start where the daily ones have got to, so they are
+    // not whole either until the walk is.
+    const afterFirst = await repos.googleHealth.syncRows();
+    const azm = afterFirst.find((row) => row.data_type === "ActiveZoneMinutes");
+    expect(azm?.backfilled_at).toBeNull();
 
-    const later = syncCtx({ now: () => T0 + 600 });
-    const stub = googleStub({ spo2: history, azm: [] });
-    await runGoogleHealthSync(later, deps(stub.fetchImpl));
+    let filters: string[] = [];
+    for (let run = 1; run <= 3; run++) {
+      const row = await spo2Row();
+      if (row?.backfilled_at !== null) break;
+      const later = syncCtx({ now: () => T0 + run * 600 });
+      const stub = googleStub({ spo2: history, azm: [] });
+      await runGoogleHealthSync(later, deps(stub.fetchImpl));
+      filters = stub.seen
+        .filter((call) => call.path.includes("daily-oxygen-saturation"))
+        .map((call) => call.filter ?? "");
+    }
 
-    // The recent window first, then on from where the walk stopped.
-    const filters = stub.seen
-      .filter((call) => call.path.includes("daily-oxygen-saturation"))
-      .map((call) => call.filter ?? "");
+    // Each later run reads the recent window first, then on from the cursor.
     expect(filters[0]).toContain(`>= "${RECENT}"`);
     const done = await spo2Row();
     expect(done?.backfilled_at).not.toBeNull();
@@ -495,5 +505,33 @@ describe("a metric with a long history, or a server that pages for ever", () => 
     // Every day of the history, none lost, none capped.
     expect(new Set(await storedDays())).toStrictEqual(new Set(history));
     expect(await storedDays()).toHaveLength(history.length);
+  });
+
+  it("resumes a full sync's walk on the next ordinary run, though the metric was read whole before", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const history = Array.from({ length: BACKFILL_WINDOWS_PER_RUN }, (_, index) =>
+      addDays(YESTERDAY, -index * 2 * BACKFILL_WINDOW_DAYS),
+    );
+    // Read whole once, before the history grew: the metric is backfilled.
+    await runGoogleHealthSync(ctx, deps(googleStub({ spo2: [YESTERDAY], azm: [] }).fetchImpl));
+    await runGoogleHealthSync(ctx, deps(googleStub({ spo2: history, azm: [] }).fetchImpl), {
+      full: true,
+    });
+    const repos = syncRepos(ctx);
+    const afterFull = await repos.googleHealth.syncRows();
+    const paused = afterFull.find((row) => row.data_type === "DailyOxygenSaturation");
+    expect(paused?.backfill_before).not.toBeNull();
+
+    const later = syncCtx({ now: () => T0 + 600 });
+    const stub = googleStub({ spo2: history, azm: [] });
+    await runGoogleHealthSync(later, deps(stub.fetchImpl));
+
+    // Not just the recent window: the walk carried on from its cursor.
+    const spo2 = stub.seen.filter((call) => call.path.includes("daily-oxygen-saturation"));
+    expect(spo2.length).toBeGreaterThan(1);
+    expect(
+      spo2.some((call) => (call.filter ?? "").includes(`< "${paused?.backfill_before ?? ""}"`)),
+    ).toBe(true);
   });
 });

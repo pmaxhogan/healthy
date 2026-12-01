@@ -594,13 +594,12 @@ export interface GoogleHealthClient {
     onPage: (days: GhDay[]) => Promise<void>,
   ): Promise<{ pages: number; days: number }>;
   /**
-  The newest day of a daily type before `before`, or null when it has none: one
-  request of one point (Google lists newest first). What a backfill walking
-  back in windows asks to know whether there is anything older at all, and
-  where it is, so a long gap costs one request rather than a window per
-  quarter.
+  Whether a daily type has any day before `before`: one request of one point.
+  What a backfill walking back in windows asks to know when to stop. Only
+  "is there one" is relied on, never which day comes back: nothing here
+  assumes the order Google lists points in.
   */
-  newestBefore(spec: GhDailyType, before: string): Promise<string | null>;
+  hasBefore(spec: GhDailyType, before: string): Promise<boolean>;
   /** `rollUpDaily` over one window of at most 90 days, [start, endExclusive). */
   rollUpWindow(spec: GhRollupType, start: string, endExclusive: string): Promise<GhDay[]>;
 }
@@ -873,6 +872,8 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
         log.info("google.health.page", {
           type: spec.type,
           page: pages,
+          // Raw points as well as new days: many points a day would show here.
+          points: Array.isArray(page.dataPoints) ? page.dataPoints.length : 0,
           days: fresh.length,
           ms: Date.now() - startedMs,
         });
@@ -896,17 +897,15 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
       }
     },
 
-    async newestBefore(spec, before) {
+    async hasBefore(spec, before) {
       const operation = `list ${spec.dataType}`;
       const page = await call(
         sender,
         operation,
         `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, { start: null, endExclusive: before }, 1, null)}`,
       );
-      // Sorted oldest first: the newest is the last. Only a day before `before`
-      // counts, whatever the server sent: a walk must only ever move back.
-      const older = listDays([page], spec).filter((day) => day.date < before);
-      return byDate(older, log, spec.type).at(-1)?.date ?? null;
+      // Only a day before `before` counts, whatever the server sent.
+      return listDays([page], spec).some((day) => day.date < before);
     },
 
     async rollUpWindow(spec, start, endExclusive) {

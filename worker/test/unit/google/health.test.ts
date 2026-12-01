@@ -594,27 +594,21 @@ describe("readDaily", () => {
   });
 });
 
-describe("newestBefore", () => {
-  it("asks for one point before the date and answers its day, or null", async () => {
+describe("hasBefore", () => {
+  it("asks for one point before the date, and says only whether there is one", async () => {
+    const answers = [
+      { dataPoints: [oxygen("2025-11-20")] },
+      // A server ignoring the filter: a day on or after the date is not older.
+      { dataPoints: [oxygen("2026-02-01")] },
+      {},
+    ];
     const { client: made, calls } = client((_call, index) =>
-      jsonResponse(
-        200,
-        index === 0
-          ? {
-              dataPoints: [
-                { dailyOxygenSaturation: { date: date("2025-11-20"), averagePercentage: 95 } },
-              ],
-            }
-          : {},
-      ),
+      jsonResponse(200, answers[index] ?? {}),
     );
 
-    await expect(made.newestBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(
-      "2025-11-20",
-    );
-    await expect(
-      made.newestBefore(daily("DailyOxygenSaturation"), "2025-11-20"),
-    ).resolves.toBeNull();
+    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(true);
+    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(false);
+    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(false);
     const url = new URL(calls[0]?.url ?? "https://x.example.test");
     expect(url.searchParams.get("pageSize")).toBe("1");
     expect(url.searchParams.get("filter")).toBe('daily_oxygen_saturation.date < "2026-01-01"');

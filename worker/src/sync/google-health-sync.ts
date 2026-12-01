@@ -113,11 +113,12 @@ async function readDailyWindow(
 
 /**
 A daily metric that has never been read whole: walk back from the cursor (or
-from today) one `BACKFILL_WINDOW_DAYS` window at a time, storing each, and
-asking after each whether anything older exists at all (`newestBefore`), so a
-gap of years costs one request. The cursor is stored after every window, so a
-run that stops -- its `BACKFILL_WINDOWS_PER_RUN` slice spent, or killed --
-resumes where it was.
+from today) one `BACKFILL_WINDOW_DAYS` window at a time, contiguous, storing
+each, and asking after each whether anything older exists at all
+(`hasBefore`). The cursor is stored after every window, so a run that stops --
+its `BACKFILL_WINDOWS_PER_RUN` slice spent, or killed -- resumes where it was.
+Nothing relies on the order Google lists points in: a window is read whole, and
+the walk ends only when nothing at all is older.
 
 Never the whole history in one read: that held every page of it in memory at
 once, and a long history ran the hourly cron out of memory (`exceededMemory`)
@@ -145,19 +146,17 @@ async function backfillDaily(
     const read = await readDailyWindow(repos, plan, spec, { start: from, endExclusive: before });
     out.written += read.written;
     out.removed += read.removed;
-    const newest = await plan.client.newestBefore(spec, from);
-    // Nothing older, or a gap with nothing in it: neither has days to keep.
-    const next = newest === null ? null : addDays(newest, 1);
-    out.removed += await repos.googleHealth.dropUntouched(
-      spec.type,
-      { start: next, endExclusive: from },
-      repos.ctx.now() + 1,
-    );
-    if (next === null) {
+    if (!(await plan.client.hasBefore(spec, from))) {
+      // Nothing older at all: whatever is stored before here, Google no longer has.
+      out.removed += await repos.googleHealth.dropUntouched(
+        spec.type,
+        { start: null, endExclusive: from },
+        repos.ctx.now() + 1,
+      );
       out.backfilled = true;
       return out;
     }
-    before = next;
+    before = from;
     await repos.googleHealth.setBackfillCursor(spec.type, before);
   }
   repos.ctx.log.info("sync.google_health.backfill_paused", {
@@ -198,12 +197,24 @@ async function syncRollup(
   return out;
 }
 
+/** True when every daily metric being read has its whole history stored. */
+async function dailyHistoriesWhole(repos: Repos, specs: readonly GhType[]): Promise<boolean> {
+  const syncRows = await repos.googleHealth.syncRows();
+  const rows = new Map(syncRows.map((row) => [row.data_type, row] as const));
+  return specs
+    .filter((spec) => spec.kind === "daily")
+    .every((spec) => {
+      const row = rows.get(spec.type);
+      return row !== undefined && row.backfilled_at !== null && row.backfill_before === null;
+    });
+}
+
 /** Read one metric, store it, record the outcome. */
 async function syncOne(
   ctx: Ctx,
   plan: Plan,
   spec: GhType,
-  sync: { backfill: boolean; cursor: string | null },
+  sync: { backfill: boolean; cursor: string | null; dailyWhole: boolean },
   summary: GoogleHealthSyncSummary,
 ): Promise<void> {
   const repos = makeRepos(ctx);
@@ -221,6 +232,9 @@ async function syncOne(
     let stored: Stored;
     if (spec.kind === "rollup") {
       stored = await syncRollup(repos, plan, spec, sync.backfill);
+      // Read from the oldest day the daily metrics have so far: whole only once
+      // their own walks are, or the next run must read it again from further back.
+      stored.backfilled &&= sync.dailyWhole;
     } else if (sync.backfill) {
       stored = await backfillDaily(repos, plan, spec, sync.cursor);
     } else {
@@ -304,16 +318,27 @@ export async function runGoogleHealthSync(
     };
     const rows = await repos.googleHealth.syncRows();
     const state = new Map(rows.map((row) => [row.data_type, row]));
+    // A walk in progress (a cursor) is a backfill too, even of a metric read whole
+    // before: a full sync's walk resumes on the next ordinary run.
     const backfillOf = (type: string): boolean =>
-      options.full === true || (state.get(type)?.backfilled_at ?? null) === null;
+      options.full === true ||
+      (state.get(type)?.backfilled_at ?? null) === null ||
+      (state.get(type)?.backfill_before ?? null) !== null;
 
     // Daily summaries first: an interval type's history starts where theirs does.
     const ordered = [...GH_DAILY_TYPES, ...GH_ROLLUP_TYPES].filter((spec) => types.includes(spec));
+    // Whether every daily metric's history is whole, read once the daily metrics
+    // have run: an interval metric's backfill starts at their oldest day, so it is
+    // only whole once theirs are.
+    let dailyWhole: boolean | null = null;
     for (const spec of ordered) {
       const backfill = backfillOf(spec.type);
       // A full sync starts the walk over from today; otherwise it resumes.
       const cursor = options.full === true ? null : (state.get(spec.type)?.backfill_before ?? null);
-      await syncOne(ctx, plan, spec, { backfill, cursor }, summary);
+      if (dailyWhole === null && spec.kind === "rollup") {
+        dailyWhole = await dailyHistoriesWhole(repos, ordered);
+      }
+      await syncOne(ctx, plan, spec, { backfill, cursor, dailyWhole: dailyWhole ?? true }, summary);
       // A dead grant fails every metric the same way: stop asking.
       if (summary.errors.some((entry) => entry.code === "needs_reauth")) break;
     }
