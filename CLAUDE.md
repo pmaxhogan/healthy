@@ -103,6 +103,38 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   `roundTrips`, `executed` and `sqlMs`: measure there before optimising, and do
   not trust a local timing, where a round trip is in-process.
 
+## Change registry: invariants
+
+`item_registry`, `item_changes` and `item_tracking` (migration 0023,
+`worker/src/db/repos/item-changes.ts`) are what `get_changes` and every item's
+`firstSeenAt` / `lastChangedAt` read. They hold:
+
+- **Written in the same batch as the source upsert.** `fhirCache.upsertMany`,
+  `portalMessages.record` and `portalVisits.record` read the registry in their
+  existing read batch (no extra round trip) and put an item's registry and log
+  rows in the same group of statements as its own upsert (`packGroups` never
+  splits a group). A new source does the same; nothing writes the registry on
+  its own.
+- **Never purged with the cache.** Neither `purgeExpired` nor a disconnect
+  touches them; only deleting the health system does (cascade). That is what
+  keeps a resource that returns after an outage or a reconnect from being
+  reported as new.
+- **Detection time, not clinical time.** `item_changes.at` is when the sync
+  found the change. Never filter or date a change by the item's own dates.
+- **Only a whole successful pass ends a baseline**: the
+  `fhirSyncState.record(ok)` batch for a FHIR type (never `upsertMany`, which
+  the hourly calendar sync calls with a partial Encounter window), the record
+  call for a portal type.
+- **Bump `CHANGE_DIGEST_REVISION`** (`worker/src/db/item-vocabulary.ts`)
+  whenever a normalizer changes what it emits for a tracked type; the next
+  pass then re-takes every digest silently instead of reporting every item
+  `updated`. `test/unit/fhir/change-facts.test.ts` fails, naming the constant,
+  when a pinned fixture's output moves.
+- **No PHI.** Keys are the source tables' blinds, `status` only a code that
+  passes `statusCode`, the digest keyed. Nothing sealed lives there.
+- A new tracked type is one line in `ITEM_TYPES` plus a resolver in
+  `worker/src/mcp/changes.ts`; see "Adding a type" in the repo's header.
+
 ## Privacy: the one rule that is never negotiable
 
 This repository is public and the application handles health information.

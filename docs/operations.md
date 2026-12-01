@@ -551,6 +551,13 @@ npx wrangler d1 execute healthy --remote --command "DELETE FROM mcp_audit"
 
 A few things this does **not** do, worth knowing before you rely on it:
 
+- **It does not reset the change registry** (`item_registry`, `item_changes`,
+  `item_tracking`), which outlives the cache on purpose: a refresh after
+  clearing `fhir_cache` reports nothing as new. To start change tracking over
+  (everything already stored becomes the new baseline, with no first-seen
+  time), delete those three tables' rows too; the next successful pass of
+  each source then re-registers silently. Deleting a health system removes its
+  rows by cascade.
 - **It does not touch Health Connect data.** A paired phone's records live in
   the `hc_*` tables, hanging off `devices`. Remove them from the **Phone** page
   (**Delete phone and data**), which deletes in slices; a bare `DELETE` over a phone's history is

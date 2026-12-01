@@ -20,7 +20,8 @@ The server registers (in `worker/src/mcp/tools/index.ts`): `get_health_summary`,
 `get_lab_results`, `get_vitals`, `get_social_history`, `get_procedures`,
 `get_diagnostic_reports`, `get_documents`, `get_document_text`,
 `get_messages`, `get_message_thread`, `get_message_attachment`, `refresh_messages`, `get_care_team`, `get_care_plans`, `get_goals`, `get_devices`,
-`get_coverage`, `get_service_requests`. Most accept an optional
+`get_coverage`, `get_service_requests`, and `get_changes` (what is new or
+changed since a time; see [What changed](#what-changed-get_changes)). Most accept an optional
 `health_systems[]` filter and an optional `raw` flag that additionally returns
 the underlying FHIR resource (filtered by the same policy as the normalised
 one). Eleven more read a paired phone's Health Connect data - `hc_coverage`,
@@ -327,6 +328,112 @@ one is earned back every two minutes (continuously, so a minute banks half).
 UI's **Refresh messages** button on a portal card does the same read without
 spending the bucket. To switch the tool off, add a `tool` rule for
 `refresh_messages` on the MCP page.
+
+### What changed: `get_changes`
+
+`get_changes` answers "what is new or changed in my chart since T" for an
+assistant that keeps no state between runs. It reads a change log the sync
+writes as it stores the record (`item_changes`, migration 0023), never the
+record's own dates.
+
+**Arguments.** Exactly one of `since` (an ISO instant; a bare date starts at
+that UTC day's first instant) or `cursor` (the `cursor` a previous answer
+returned). Optional `types` (a FHIR resource type such as `Condition` or
+`Observation`, or `portal_message`, `portal_visit`), `kinds`,
+`healthSystems`, `jq` and `limit`. `since` is inclusive; `cursor` is
+exclusive.
+
+**One item per change**, oldest first:
+
+| Field                            | Meaning                                                                                                                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changeId`                       | Stable id of the change (`chg_<n>`). Use it to drop changes already seen.                                                                                                                                     |
+| `type`                           | The item type: a FHIR resource type, `portal_message` or `portal_visit`.                                                                                                                                      |
+| `resourceType`                   | What the item is served (and judged by the policy) as: the FHIR type, `Communication` for a message, `Encounter` for a visit.                                                                                 |
+| `id`                             | The item's id exactly as `tool` takes it: the FHIR id, a message's `messageId` (with `threadId`), an appointment's `encounterId` or `csn`.                                                                    |
+| `healthSystem`, `healthSystemId` | Whose record it is.                                                                                                                                                                                           |
+| `label`                          | A short label read from the item: its code text, a message's subject, a visit's type. Null when the item's own rules hide those fields.                                                                       |
+| `kind`                           | See below.                                                                                                                                                                                                    |
+| `status`, `previousStatus`       | For a status change, the code after and before (a FHIR status, `clinicalStatus` for a condition or allergy, a visit's status, `read`/`unread` for a message). Null when the item's own rules hide its status. |
+| `at`                             | When the sync DETECTED the change. Never a clinical date.                                                                                                                                                     |
+| `firstSeenAt`, `lastChangedAt`   | The item's stamps (below).                                                                                                                                                                                    |
+| `tool`                           | The tool that returns the item in full.                                                                                                                                                                       |
+| `found`                          | False when the item has since left the cache: the change is still reported, with nothing read from the item.                                                                                                  |
+
+**Kinds.**
+
+- `new`: an item the sync had never seen. `new_thread` for a message in a
+  conversation it had never seen (one change per conversation, named by its
+  earliest message), `new_message` for a new message in a known conversation.
+- `status_changed`: the item's status code moved. Takes precedence over
+  `updated` in the same pass.
+- `updated`: the content moved. Measured as a keyed digest of the NORMALIZED
+  item (what a tool serves) without `lastUpdated` and with no reference names,
+  so an organisation rewriting `meta.lastUpdated`, or a practitioner being
+  cached, is not a change. A message never has `updated`: its identity is its
+  content, so a changed message is a new one.
+- `now_unread`: a message that was read is unread again. A message read in the
+  portal (unread to read) is not reported.
+- `no_longer_listed` / `reappeared`: a portal message or a future visit the
+  portal stopped listing, or listed again. FHIR removals are not detected (a
+  resource that disappears upstream simply expires from the cache).
+
+**The answer** carries the usual `coverage`, `warnings`, `total`, `truncated`
+and `generatedAt`, plus:
+
+- `cursor`: pass it next time to get every later change exactly once. It
+  names the last change returned when `limit` cut the answer, otherwise the
+  newest change in the log when it was read, even one this call's filters
+  left out, so a filtered walk does not stall. `limit` is applied before `jq`
+  so the cursor always names a change the caller was handed.
+- `trackingSince`: per health system and type, when change tracking began.
+  Nothing before it is reported. The same value is on every `coverage` entry.
+- `changes_window_gap:<healthSystemId>:<type>` in `warnings` for every pair
+  that cannot vouch for the window: its last successful sync is older than
+  `since` (or than the previous answer, for a cursor), its last sync failed,
+  or tracking began after the window did. There, "no changes" is not evidence
+  of none. `changes_without_tool:<n>` counts changes left out because no tool
+  serves their item (Specimen, and an Observation outside the lab, vital-sign
+  and social-history categories).
+
+**The outage guarantee.** Every change carries the time it was detected, and
+the registry it is decided against is never purged with the cache. A sync
+that is down for days reports, when it comes back, everything that appeared
+or changed meanwhile, dated when it was found, and `get_changes(since = an
+hour before that)` returns it even when its clinical date is weeks older.
+Nothing already known is reported again: not after the eight-day cache
+expiry, not after a disconnect and reconnect. **The limit:** the sync polls,
+so a change that was made and undone between two syncs is never seen, and a
+change seen during an outage is reported once, with the state the sync found,
+not every step it went through.
+
+**Baseline.** The first successful pass of a (health system, type) registers
+what it finds with `firstSeenAt: null` and reports nothing; tracking begins
+there. That holds for the migration (everything already cached), for a newly
+connected health system, and for any source added later.
+
+**Through the item's own policy.** A change is reported only when its item
+survives the policy of the tool that serves it (tool, resource and
+health-system rules, field rules, withheld names), and its `label`, ids and
+status are read from the filtered item. Then `get_changes`' own rules apply on
+top. A message several portals show, or a visit several organisations list,
+is reported once, from the copy `get_messages` / `get_appointments` answer
+with.
+
+**No `since: "last_call"`.** The audit row is written when a call ends, in
+whole seconds, and records nothing of that call's filters or `limit`, so it
+cannot say what the previous call saw. A scheduled assistant passes its last
+run time (with some overlap) as `since`, or the `cursor` it kept, and drops
+`changeId`s it has already handled.
+
+**Stamps on every item.** Every item of every tool that reads the record
+carries `firstSeenAt` (when the sync first saw it; null: already there when
+tracking began, see `coverage[].trackingSince`) and `lastChangedAt` (when it
+last detected a change, its arrival included; null: none yet). Both are
+detection times on this server. A conversation takes its earliest message's
+first sighting and its latest change; a collapsed condition its rows'; a
+portal visit that a FHIR Encounter later absorbed keeps the portal's earlier
+first sighting. Both are ordinary fields an exposure rule can name.
 
 ### Freshness: `coverage` and `get_sync_status`
 

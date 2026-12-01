@@ -113,6 +113,15 @@ listed rather than left to be inferred:
   thread and message counts). The subject, body, sender, care team, folder and
   owning organisation are all in the sealed payload; the row keys are blinds of
   the message's content, never the portal's ids.
+- **`item_registry`, `item_changes`, `item_tracking`** (the change registry,
+  migration 0023): which items exist and when this app first saw each, when it
+  detected each change and of what kind (`new`, `status_changed`, ...), a
+  status code from a fixed vocabulary (a FHIR status, a visit status,
+  `read`/`unread`; anything not code-shaped is stored as NULL), a keyed digest
+  of the normalized item, and the conversation a message belongs to as a
+  blind. Keys are the source tables' own blinds. Never purged with the cache,
+  so they outlive it: they disclose when each item arrived and changed, for as
+  long as the health system exists, which the caches alone do not.
 - **`portal_message_attachments.state`, `error_code`, `chunks`,
   `attempted_at`, `fetched_at`** and the chunks' `seq`: whether a file is
   stored or why it failed (a stable code), how many pieces it has -- which
