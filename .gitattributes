@@ -1,3 +1,16 @@
+# Normalise every text file to LF on commit and checkout. Later rules win, so
+# the specific rules below this one stay below it.
+* text=auto eol=lf
+
+# Binary files git must never touch.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.jar binary
+*.keystore binary
+*.jks binary
+*.apk binary
+
 # The vendored jq engine is checked byte-for-byte against the hashes in its
 # manifest (worker/test/unit/mcp/jq-vendor.test.ts), so no checkout may rewrite it.
 *.wasm binary
