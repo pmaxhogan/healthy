@@ -122,6 +122,8 @@ export interface PortalMessageSync {
   complete: boolean;
   /** Why `complete` is false, by folder and reason code; empty when it is true or unrecorded. */
   gaps: MessageGap[];
+  /** True when the stored reasons could not be read (damaged JSON, or an unexpected shape). */
+  gapsUnreadable: boolean;
   threads: number;
   messages: number;
 }
@@ -255,22 +257,40 @@ async function prepare(
 }
 
 function syncOf(row: PortalMessageSyncRow): PortalMessageSync {
+  const gaps = gapsOf(row);
   return {
     healthSystemId: row.health_system_id,
     lastAttemptAt: row.last_attempt_at,
     lastOkAt: row.last_ok_at,
     lastErrorCode: row.last_error_code,
     complete: row.complete === 1,
-    // Reason codes are plain strings in the column; the reader that cares
-    // about the vocabulary (`mcp/message-gaps.ts`) knows the ones it can explain.
-    gaps: parseJsonColumn(
-      messageGapsSchema,
-      row.gaps_json,
-      `portal_message_sync.gaps_json.${row.health_system_id}`,
-    ) as MessageGap[],
+    gaps: gaps ?? [],
+    gapsUnreadable: gaps === null,
     threads: row.threads,
     messages: row.messages,
   };
+}
+
+/**
+Why the last read was partial, or null when the column cannot be read.
+
+Never throws: this is on the path every `get_messages` coverage entry is built
+from, and a column that is not valid JSON, or not the shape written, must cost
+that one entry its reasons and nothing else. Reason codes are plain strings in the
+column; the reader that cares about the vocabulary (`mcp/message-gaps.ts`) knows
+the ones it can explain. A complete read has no reasons and its column is not read.
+*/
+function gapsOf(row: PortalMessageSyncRow): MessageGap[] | null {
+  if (row.complete === 1) return [];
+  try {
+    return parseJsonColumn(
+      messageGapsSchema,
+      row.gaps_json,
+      `portal_message_sync.gaps_json.${row.health_system_id}`,
+    ) as MessageGap[];
+  } catch {
+    return null;
+  }
 }
 
 type KnownRow = Pick<

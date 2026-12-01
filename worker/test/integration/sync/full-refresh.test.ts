@@ -800,16 +800,21 @@ describe("resolving the clinicians that orders and documents name", () => {
     ).toBeNull();
   });
 
-  it("reads a cached clinician again only for the ones it never got", async () => {
+  it("reads a cached clinician again only for the ones it never got, and not one refused today", async () => {
     const h = await setupWithOrders();
     await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
     const afterFirst = h.server.readCalls;
 
     h.time.advance(4 * 3600);
     await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+    // The Patient is read every run; prac-1 and prac-2 come from the 30-day cache and
+    // "gone", which the organisation refused, is remembered for a day.
+    expect(h.server.readCalls - afterFirst).toBe(1);
 
-    // The Patient is read every run and "gone" is asked for again; prac-1 and
-    // prac-2 come from the 30-day cache.
-    expect(h.server.readCalls - afterFirst).toBe(2);
+    h.time.advance(24 * 3600);
+    const afterSecond = h.server.readCalls;
+    await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+    // A day on, the refusal is asked about again.
+    expect(h.server.readCalls - afterSecond).toBe(2);
   });
 });

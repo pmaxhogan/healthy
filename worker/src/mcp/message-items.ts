@@ -262,8 +262,13 @@ function coverageStatus(
   now: number,
 ): MessageCoverageFields {
   // No patient portal at all: there is nothing to read, which is not the same as a
-  // portal that is set up and has never been read (`never`, below).
-  if (healthSystem.portal === null) return { status: "not_applicable", reason: "no_portal" };
+  // portal that is set up and has never been read (`never`, below). "At all" means no
+  // account, no portal address configured, and no read ever recorded: a health system
+  // whose account was removed after messages were stored keeps those messages, and
+  // says what its last read was rather than that it has no portal.
+  if (sync === undefined && healthSystem.portal === null && healthSystem.portalUrl === null) {
+    return { status: "not_applicable", reason: "no_portal" };
+  }
   if (sync === undefined) return { status: "never" };
   const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
   const since = { ...(lastOkAt !== undefined && { lastOkAt }) };

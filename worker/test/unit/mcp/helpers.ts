@@ -102,6 +102,8 @@ interface FakeSync {
   refreshAnswer: MessageRefreshResult;
   /** Every message refresh run, by health system id, in order. */
   refreshes: string[];
+  /** Make `activity` itself throw, as a sync engine that cannot be reached does. */
+  activityThrows: boolean;
   /** What `activity` answers, before a queued refresh for a health system the caller sees is added. */
   activity: SyncActivity;
 }
@@ -120,6 +122,7 @@ function emptySync(): FakeSync {
     buckets: new Map(),
     refreshAnswer: { outcome: "refreshed", threads: 3, messages: 7, written: 1, complete: true },
     refreshes: [],
+    activityThrows: false,
     activity: {
       refreshRunning: false,
       calendarRunning: false,
@@ -140,12 +143,14 @@ function fakeSyncControls(sync: FakeSync, now: () => number): SyncControls {
       : Promise.resolve({ started: sync.startAnswers });
   return {
     activity: (healthSystemIds) =>
-      Promise.resolve({
-        ...sync.activity,
-        refreshRunning:
-          sync.activity.refreshRunning ||
-          healthSystemIds.some((id) => sync.fullRefreshInFlight.has(id)),
-      }),
+      sync.activityThrows
+        ? Promise.reject(new Error("unreachable"))
+        : Promise.resolve({
+            ...sync.activity,
+            refreshRunning:
+              sync.activity.refreshRunning === true ||
+              healthSystemIds.some((id) => sync.fullRefreshInFlight.has(id)),
+          }),
     backoffUntil: () => Promise.resolve(sync.backoffUntil),
     runInFlight: () => Promise.resolve(sync.runInFlight),
     fullRefreshInFlight: (id) => Promise.resolve(sync.fullRefreshInFlight.has(id)),

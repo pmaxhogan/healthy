@@ -17,6 +17,12 @@ export const FIELD_ALIASES: readonly FieldAlias[] = [
   },
   { normalized: ["resultRefs"], raw: [["result", "[]", "reference"]], rendered: true },
   { normalized: ["presentedFormRefs"], raw: [["presentedForm", "[]", "url"]], rendered: true },
+  // The urls alone are a view of the same attachments `presentedForm` carries with
+  // their type and title, so a rule on either name must take the other and the raw
+  // `presentedForm` with it: a rule on `presentedFormRefs` otherwise left the
+  // attachment objects (and the Binary urls inside them) in the answer. Matching
+  // the whole raw element, not only its `url`, is what reaches the title too.
+  { normalized: ["presentedFormRefs"], raw: [["presentedForm"]] },
 ];
 
 /** One `presentedForm` attachment's metadata; the body is never carried, only where to fetch it. */

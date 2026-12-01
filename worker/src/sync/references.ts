@@ -34,7 +34,10 @@ equivalent private. It handles the three forms Epic sends: a relative
 `/_history/N` suffix.
 */
 
+import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
+
+import { rateLimitOf } from "./backoff.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
@@ -44,6 +47,17 @@ import type * as fhir4 from "fhir/r4";
 
 /** How long a resolved reference stays usable. 30 days, in milliseconds. */
 const REFERENCE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+How long a reference the organisation would not give is left alone before it is
+asked for again: a clinician who has left (a 404) or one this app is not allowed to
+read stays that way for far longer than a day, and asking every run would spend
+the whole read budget on the same answers.
+*/
+const REFERENCE_MISS_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** The synthetic `fhir_cache` type a remembered miss is stored under. Never a FHIR resource. */
+const REFERENCE_MISS_TYPE = "_reference_miss";
 
 /** Reads one health system may make in one run. See the module comment. */
 const MAX_REFERENCE_READS = 50;
@@ -149,13 +163,20 @@ export interface ResolveReport {
   read: number;
   /** References left unresolved because the cap was reached. */
   deferred: number;
+  /** References not asked for because the organisation refused them recently. */
+  remembered: number;
 }
 
 /**
 Resolve references through `fhir_cache`, reading the misses upstream.
 
 Newly read resources are written back with a 30-day TTL, so the next run's
-misses are only the genuinely new ones.
+misses are only the genuinely new ones. A reference the organisation answers
+with "not found" or "not allowed" is remembered for a day (a `_reference_miss`
+row, a code and no content) and costs no read until then, so a clinician who will
+never resolve cannot use up the run's reads and starve the ones that would. A
+rate limit is not a miss: it is thrown, for the caller's backoff to see. Any other
+failure is a miss for this run only, and is asked again next time.
 */
 export async function resolveReferences(
   ctx: Ctx,
@@ -166,8 +187,15 @@ export async function resolveReferences(
   options: { maxReads?: number } = {},
 ): Promise<ResolveReport> {
   const maxReads = options.maxReads ?? MAX_REFERENCE_READS;
-  const report: ResolveReport = { resources: [], fromCache: 0, read: 0, deferred: 0 };
+  const report: ResolveReport = {
+    resources: [],
+    fromCache: 0,
+    read: 0,
+    deferred: 0,
+    remembered: 0,
+  };
   const fetched: Resource[] = [];
+  const misses: { resourceType: string; id: string; reason: string }[] = [];
 
   for (const reference of references) {
     const cached = await repos.fhirCache.get(healthSystemId, reference.resourceType, reference.id);
@@ -176,15 +204,23 @@ export async function resolveReferences(
       report.resources.push(cached.resource as Resource);
       continue;
     }
+    const refused = await repos.fhirCache.get(healthSystemId, REFERENCE_MISS_TYPE, reference.key);
+    if (refused !== null) {
+      report.remembered += 1;
+      continue;
+    }
     if (report.read >= maxReads) {
       report.deferred += 1;
       continue;
     }
     report.read += 1;
-    const resource = await readOne(ctx, client, reference);
-    if (resource === null) continue;
-    report.resources.push(resource);
-    fetched.push(resource);
+    const outcome = await readOne(ctx, client, reference);
+    if (outcome.kind === "found") {
+      report.resources.push(outcome.resource);
+      fetched.push(outcome.resource);
+    } else if (outcome.kind === "refused") {
+      misses.push({ resourceType: REFERENCE_MISS_TYPE, id: reference.key, reason: outcome.reason });
+    }
   }
 
   if (fetched.length > 0) {
@@ -200,6 +236,9 @@ export async function resolveReferences(
       REFERENCE_TTL_MS,
     );
   }
+  if (misses.length > 0) {
+    await repos.fhirCache.upsertMany(healthSystemId, misses, REFERENCE_MISS_TTL_MS);
+  }
   if (report.deferred > 0) {
     // `warn`, not `info`: a deferred reference is a name or an address this run
     // did not have time to fetch, not a routine event. It is not lost -- the same
@@ -212,19 +251,38 @@ export async function resolveReferences(
   return report;
 }
 
-/** One read, with a failure treated as a miss. See the module comment. */
+/** What one read came to. */
+type ReadOutcome =
+  | { kind: "found"; resource: Resource }
+  /** The organisation said no (not found, or not allowed): remembered for a day. */
+  | { kind: "refused"; reason: "not_found" | "refused" }
+  /** Anything else that went wrong: this run's miss, asked again next time. */
+  | { kind: "failed" };
+
+/**
+One read. A failure is a miss, not a failure of the caller (see the module comment),
+except a rate limit, which is thrown so the caller's backoff sees it.
+*/
 async function readOne(
   ctx: Ctx,
   client: FhirClient,
   reference: ParsedReference,
-): Promise<Resource | null> {
+): Promise<ReadOutcome> {
   try {
-    return await client.read(reference.resourceType, reference.id);
+    const resource = await client.read(reference.resourceType, reference.id);
+    return resource === null
+      ? { kind: "refused", reason: "not_found" }
+      : { kind: "found", resource };
   } catch (error) {
+    if (rateLimitOf(error) !== null) throw error;
     ctx.log.warn("sync.refs.read_failed", {
       resourceType: reference.resourceType,
       ...errorFields(error),
     });
-    return null;
+    // Epic's "this app may not read that" (4118 and kin) is the organisation's
+    // answer and is not going to change by tomorrow; a 5xx or a timeout might.
+    const refusedByOrganisation =
+      isAppError(error) && (error.code === "upstream_error" || error.code === "upstream_auth");
+    return refusedByOrganisation ? { kind: "refused", reason: "refused" } : { kind: "failed" };
   }
 }

@@ -126,17 +126,29 @@ export function streakRows(streaks: readonly FailingStreakEntry[], context: RowC
   return rows;
 }
 
-/** The one `kind: "sync_activity"` row. Schedules are UTC. */
-export function activityRow(activity: SyncActivity) {
+/**
+The one `kind: "sync_activity"` row. Schedules are UTC. `running` says null for
+what could not be found out, and null throughout when the engine could not be
+asked at all (`activity` null): the caller adds `sync_activity_unavailable`.
+
+The row is about the sync engine as a whole, not about one health system: the run
+log records no health system, so a refresh in progress for a health system the
+policy hides still shows as `running`, and `runningSince` and `lastRunFinishedAt`
+are global. It reveals that something is syncing, never what or for whom.
+*/
+export function activityRow(activity: SyncActivity | null) {
   return {
     kind: "sync_activity",
-    running: { refresh: activity.refreshRunning, calendar: activity.calendarRunning },
-    runningSince: activity.runningSince === null ? null : toIso(activity.runningSince),
+    running: {
+      refresh: activity?.refreshRunning ?? null,
+      calendar: activity?.calendarRunning ?? null,
+    },
+    runningSince: activity?.runningSince == null ? null : toIso(activity.runningSince),
     lastRunFinishedAt:
-      activity.lastRunFinishedAt === null ? null : toIso(activity.lastRunFinishedAt),
+      activity?.lastRunFinishedAt == null ? null : toIso(activity.lastRunFinishedAt),
     nextScheduledAt: {
-      hourly: toIso(activity.nextHourlyAt),
-      fullRefresh: toIso(activity.nextFullRefreshAt),
+      hourly: activity === null ? null : toIso(activity.nextHourlyAt),
+      fullRefresh: activity === null ? null : toIso(activity.nextFullRefreshAt),
     },
   };
 }

@@ -291,6 +291,7 @@ async function loadMessageSync(repos: Repos): Promise<PortalMessageSyncEntry[]> 
     lastErrorCode: row.lastErrorCode,
     complete: row.complete,
     gaps: row.gaps,
+    gapsUnreadable: row.gapsUnreadable,
   }));
 }
 
@@ -458,6 +459,21 @@ const SIGN_IN_ACTIVE_PHASES: ReadonlySet<string> = new Set([
   "validating",
 ]);
 
+/** One runner's "is a job stored": its answer, or null when it did not give one. */
+async function askRunner(ask: () => Promise<boolean>): Promise<boolean | null> {
+  try {
+    return await ask();
+  } catch {
+    return null;
+  }
+}
+
+/** Yes if anything says yes; otherwise unknown (null) if any runner was silent; otherwise no. */
+function running(openRun: boolean, queued: readonly (boolean | null)[]): boolean | null {
+  if (openRun || queued.includes(true)) return true;
+  return queued.includes(null) ? null : false;
+}
+
 /** A `run_log` kind that is the full-scope refresh rather than a calendar sync. */
 function isRefreshRun(kind: string): boolean {
   return kind === "full" || kind === "refresh";
@@ -478,19 +494,29 @@ function makeSyncControls(repos: Repos, engine: SyncEngine, caller: CallerIdenti
   return {
     async activity(healthSystemIds): Promise<SyncActivity> {
       const now = ctx.now();
-      const [open, lastRunFinishedAt, calendarQueued, refreshQueued] = await Promise.all([
+      const [open, lastRunFinishedAt] = await Promise.all([
         repos.runLog.listOpen(now - STALE_RUN_SECONDS),
         repos.runLog.lastFinishedAt(),
-        engine.calendarSyncBusy(ctx),
-        Promise.all(
-          healthSystemIds.map((healthSystemId) => engine.fullRefreshBusy(ctx, { healthSystemId })),
+      ]);
+      // A runner that does not answer (unreachable, mid-reset) must not take the
+      // whole status away: what it would have said is unknown, and the caller says so.
+      const [calendarQueued, ...refreshQueued] = await Promise.all([
+        askRunner(() => engine.calendarSyncBusy(ctx)),
+        ...healthSystemIds.map((healthSystemId) =>
+          askRunner(() => engine.fullRefreshBusy(ctx, { healthSystemId })),
         ),
       ]);
       // `refresh` is the four-hourly full-scope refresh; `calendar` is everything
       // else that syncs (the hourly pass, a manual one, a portal read).
       return {
-        refreshRunning: open.some((run) => isRefreshRun(run.kind)) || refreshQueued.some(Boolean),
-        calendarRunning: open.some((run) => !isRefreshRun(run.kind)) || calendarQueued,
+        refreshRunning: running(
+          open.some((run) => isRefreshRun(run.kind)),
+          refreshQueued,
+        ),
+        calendarRunning: running(
+          open.some((run) => !isRefreshRun(run.kind)),
+          [calendarQueued],
+        ),
         runningSince: open[0]?.startedAt ?? null,
         lastRunFinishedAt,
         nextHourlyAt: nextCronRun(CRON_HOURLY, now),

@@ -72,8 +72,24 @@ const UNKNOWN: ReasonInfo = {
   expected: false,
 };
 
-/** The recorded gaps of one read as coverage parts, explained. */
+/**
+The recorded gaps of one read as coverage parts, explained. When the stored reasons
+could not be read, one part says so under `gaps_unreadable`: the read was partial and
+that is all that is known.
+*/
 export function partsOf(sync: PortalMessageSyncEntry): CoveragePart[] {
+  if (sync.gapsUnreadable === true) {
+    return [
+      {
+        folder: "unknown",
+        reason: "gaps_unreadable",
+        count: 1,
+        meaning:
+          "The read was partial, and the record of why could not be read back; the next read replaces it.",
+        expected: false,
+      },
+    ];
+  }
   return sync.gaps.map((gap) => {
     const info = Object.hasOwn(REASONS, gap.reason) ? (REASONS[gap.reason] ?? UNKNOWN) : UNKNOWN;
     return {

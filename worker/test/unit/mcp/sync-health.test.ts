@@ -403,6 +403,33 @@ describe("get_sync_status: what is wrong right now", () => {
     ]);
   });
 
+  it("still answers every other row, with running unknown and a warning, when the engine cannot be asked", async () => {
+    world.state.sync.activityThrows = true;
+    await connect();
+
+    const answer = await callTool(world.client, "get_sync_status");
+
+    expect(answer.isError).toBe(false);
+    expect(answer.warnings).toContain("sync_activity_unavailable");
+    expect(answer.items.find((item) => item.kind === "sync_activity")).toStrictEqual({
+      kind: "sync_activity",
+      running: { refresh: null, calendar: null },
+      runningSince: null,
+      lastRunFinishedAt: null,
+      nextScheduledAt: { hourly: null, fullRefresh: null },
+    });
+    // The rows that are needed exactly then are all still there.
+    expect(answer.items.filter((item) => item.kind === "alert")).toHaveLength(4);
+    expect(answer.items.filter((item) => item.kind === "failing_streak")).toHaveLength(2);
+    expect(answer.items.some((item) => item.kind === "resource_sync")).toBe(true);
+  });
+
+  it("says nothing about unavailability when the engine answered", async () => {
+    const answer = await callTool(world.client, "get_sync_status");
+
+    expect(answer.warnings).not.toContain("sync_activity_unavailable");
+  });
+
   it("does not count a queued refresh for a health system the owner hides", async () => {
     world.state.rules = deny({ rule_type: "health_system", target: HEALTH_SYSTEM_B });
     world.state.sync.fullRefreshInFlight.add(HEALTH_SYSTEM_B);

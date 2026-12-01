@@ -545,7 +545,9 @@ describe("get_messages coverage", () => {
 
   it("says a health system with no patient portal has nothing to read, not that it was never read", async () => {
     world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
-      healthSystem.id === HEALTH_SYSTEM_B ? { ...healthSystem, portal: null } : healthSystem,
+      healthSystem.id === HEALTH_SYSTEM_B
+        ? { ...healthSystem, portal: null, portalUrl: null }
+        : healthSystem,
     );
     world.state.messageSync = [synced(HEALTH_SYSTEM_A)];
 
@@ -563,6 +565,42 @@ describe("get_messages coverage", () => {
     // Not a gap: no never_synced warning, and with the other health system ok, nothing is incomplete.
     expect(answer.warnings.join("\n")).not.toContain(HEALTH_SYSTEM_B);
     expect(answer.warnings).not.toContain("incomplete_no_data_is_not_absence");
+  });
+
+  it("says never, not no portal, for a portal address with no account yet", async () => {
+    world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
+      healthSystem.id === HEALTH_SYSTEM_B
+        ? { ...healthSystem, portal: null, portalUrl: "https://portal.example.test" }
+        : healthSystem,
+    );
+    world.state.messageSync = [synced(HEALTH_SYSTEM_A)];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    expect(answer.coverage).toContainEqual(
+      expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_B, status: "never" }),
+    );
+  });
+
+  it("reports the real state, not no portal, when the account was removed but messages remain", async () => {
+    store(HEALTH_SYSTEM_B, [record({ sent: "2026-03-01T10:00:00.000Z", body: "Still stored." })]);
+    world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
+      healthSystem.id === HEALTH_SYSTEM_B
+        ? { ...healthSystem, portal: null, portalUrl: null }
+        : healthSystem,
+    );
+    world.state.messageSync = [
+      synced(HEALTH_SYSTEM_A),
+      synced(HEALTH_SYSTEM_B, { lastOkAt: NOW - 3 * 86_400 }),
+    ];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    expect(answer.items).toHaveLength(1);
+    expect(answer.coverage).toContainEqual(
+      expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_B, status: "stale" }),
+    );
+    expect(answer.coverage?.some((entry) => entry.status === "not_applicable")).toBe(false);
   });
 
   it("keeps never for a portal that is set up and has not been read yet", async () => {
@@ -615,6 +653,22 @@ describe("get_messages coverage", () => {
     expect(
       answer.warnings.filter((warning) => warning.endsWith(":external_org_unsummarised")),
     ).toHaveLength(1);
+  });
+
+  it("says so, as a part and a warning, when the recorded reasons could not be read", async () => {
+    world.state.messageSync = [
+      synced(HEALTH_SYSTEM_A, { complete: false, gapsUnreadable: true }),
+      synced(HEALTH_SYSTEM_B),
+    ];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    const entry = answer.coverage?.find((row) => row.healthSystemId === HEALTH_SYSTEM_A);
+    expect(entry).toMatchObject({
+      status: "partial",
+      parts: [{ reason: "gaps_unreadable", expected: false }],
+    });
+    expect(answer.warnings).toContain(`partial:Communication:${HEALTH_SYSTEM_A}:gaps_unreadable`);
   });
 
   it("gives a partial entry no parts when its reasons were never recorded", async () => {

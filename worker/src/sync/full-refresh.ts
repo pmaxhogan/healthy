@@ -507,6 +507,9 @@ async function refreshResourceType(
   documentCap: { reached: boolean },
 ): Promise<void> {
   const healthSystemId = target.healthSystem.id;
+  // Set only once the type is fetched, cached and recorded ok; read after the try so
+  // that what the actors lookup throws (a rate limit) never rewrites that outcome.
+  let fetchedResources: readonly Resource[] = [];
   try {
     const { resources, warnings } = await fetchEntry(ctx, session, entry);
     if (warnings.some((warning) => warning.epicCode === EPIC_DOCUMENT_CAP)) {
@@ -539,7 +542,7 @@ async function refreshResourceType(
       count: resources.length,
       warnings: warnings.length,
     });
-    await resolveActors(ctx, repos, session, healthSystemId, resources, state);
+    fetchedResources = resources;
   } catch (error) {
     if (epicCodesOf(error).includes(EPIC_DOCUMENT_CAP)) documentCap.reached = true;
     const code = codeOf(error);
@@ -556,6 +559,7 @@ async function refreshResourceType(
     // every resource type and every health system, not just this pass.
     if (rateLimitOf(error) !== null) throw error;
   }
+  await resolveActors(ctx, repos, session, healthSystemId, fetchedResources, state);
 }
 
 /**
@@ -563,10 +567,12 @@ Cache the Practitioners the type just fetched names, so a requester, performer o
 author gets a name in the MCP's output even when no Encounter points at them.
 
 After the type's own outcome is recorded and never a failure of it: the resources
-are already cached, and a name that is not found now is simply a missing name,
-tried again by the next refresh (every refresh collects the same references from
-the same resources). The pace is the one `resolveReferences` already has, 30-day
-cache included, so a clinician costs one read per month.
+are already cached, and a name that is not found now is simply a missing name
+(one the organisation refused is remembered for a day, the rest are tried again by
+the next refresh, which collects the same references from the same resources). The
+pace is the one `resolveReferences` already has, 30-day cache included, so a
+clinician costs one read per month. Only a rate limit escapes, for the refresh's
+backoff.
 */
 async function resolveActors(
   ctx: Ctx,
@@ -592,6 +598,9 @@ async function resolveActors(
       state.warningCodes.add("references_deferred");
     }
   } catch (error) {
+    // A rate limit concerns every type and every health system: let the refresh's
+    // own backoff see it. Anything else is a name that is missing for now.
+    if (rateLimitOf(error) !== null) throw error;
     ctx.log.warn("refresh.refs_failed", { healthSystemId, ...errorFields(error) });
   }
 }

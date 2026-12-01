@@ -522,6 +522,12 @@ describe("get_document_text", () => {
     expect(
       await reportsAllowedUnder({ rule_type: "field", target: "DiagnosticReport.presentedForm" }),
     ).toBe(false);
+    expect(
+      await reportsAllowedUnder({
+        rule_type: "field",
+        target: "DiagnosticReport.presentedFormRefs",
+      }),
+    ).toBe(false);
     // A field rule on something else about a report does not stop it, nor does
     // hiding a different record type.
     expect(

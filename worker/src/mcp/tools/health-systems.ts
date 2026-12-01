@@ -21,7 +21,7 @@ import { activityRow, alertRows, freshnessOf, streakRows, verdictOf } from "../s
 
 import { readTool } from "./register.ts";
 
-import type { HealthSystemInfo, SyncHealth, ToolDeps } from "../deps.ts";
+import type { HealthSystemInfo, SyncActivity, SyncHealth, ToolDeps } from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** A unix-second column as an ISO instant, or null when it never happened. */
@@ -55,6 +55,18 @@ function healthSystemItem(
     healthy: verdict.healthy,
     problems: verdict.problems,
   };
+}
+
+/** What the sync engine is doing, or null when it cannot be asked: see `activityRow`. */
+async function activityOrNull(
+  deps: ToolDeps,
+  healthSystemIds: readonly string[],
+): Promise<SyncActivity | null> {
+  try {
+    return await deps.sync.activity(healthSystemIds);
+  } catch {
+    return null;
+  }
 }
 
 export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): void {
@@ -109,7 +121,9 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "(`check` calendar, refresh, visits or messages; `failures`; `firstFailedAt`; " +
         "`lastFailedAt`; `lastErrorCode`); exactly one `kind: sync_activity` row " +
         "(`running` {refresh, calendar}, `runningSince`, `lastRunFinishedAt` and " +
-        "`nextScheduledAt` {hourly, fullRefresh}, all UTC); then one " +
+        "`nextScheduledAt` {hourly, fullRefresh}, all UTC; `running` is global, " +
+        "and null with a `sync_activity_unavailable` warning when a runner would not " +
+        "answer); then one " +
         "`kind: resource_sync` row per resource type per health system, typically " +
         "two dozen each. A resource_sync row has `healthSystem`, `healthSystemId`, " +
         "`resourceType`, `status` (coverage's vocabulary: ok, partial, stale, " +
@@ -143,7 +157,12 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
       const status = await deps.syncStatus();
       const health = await deps.syncHealth();
       const healthSystemIds = healthSystems.map((healthSystem) => healthSystem.id);
-      const activity = await deps.sync.activity(healthSystemIds);
+      // Never the reason the rest of the status is withheld: a runner that cannot be
+      // asked leaves `running` unknown and adds a warning.
+      const activityItem = activityRow(await activityOrNull(deps, healthSystemIds));
+      // `running` says null for what could not be found out: say so in the warnings too.
+      const activityUnknown =
+        activityItem.running.refresh === null || activityItem.running.calendar === null;
 
       const items: Record<string, unknown>[] = healthSystems.map((healthSystem) =>
         healthSystemItem(healthSystem, health, run.now),
@@ -157,7 +176,7 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
       items.push(
         ...alertRows(health.alerts, context),
         ...streakRows(health.streaks, context),
-        activityRow(activity),
+        activityItem,
       );
       for (const entry of status) {
         const name = names.get(entry.healthSystemId);
@@ -190,6 +209,7 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         limit: effectiveLimit(args.limit),
         jq: args.jq,
         healthSystemIds,
+        warnings: activityUnknown ? ["sync_activity_unavailable"] : [],
         now: run.now,
       });
     },

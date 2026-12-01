@@ -26,7 +26,6 @@ import {
 } from "../collect.ts";
 import { collapseConditions } from "../conditions.ts";
 import { buildCoverage, mergeCoverage } from "../coverage.ts";
-import { BINARY_TEXT_TYPE } from "../deps.ts";
 import { phoneSummary } from "../hc/summary.ts";
 import { LABORATORY, hasCategory } from "../match.ts";
 import { respond } from "../respond.ts";
@@ -280,9 +279,11 @@ export function registerSummaryTool(server: McpServer, deps: ToolDeps): void {
       const counts = await deps.counts();
       for (const count of counts) {
         const name = names.get(count.healthSystemId);
-        // `_binary_text` is this server's own cache of decoded documents, not a
-        // FHIR resource type, so it has no business in a record summary.
-        if (name === undefined || count.resourceType === BINARY_TEXT_TYPE) continue;
+        // A `_`-prefixed type (`_binary_text`, the cache of decoded documents;
+        // `_reference_miss`, the remembered refusals; the discovery rows) is this
+        // server's own bookkeeping, not a FHIR resource type, so it has no business
+        // in a record summary.
+        if (name === undefined || count.resourceType.startsWith("_")) continue;
         items.push({
           kind: "count",
           healthSystem: name,

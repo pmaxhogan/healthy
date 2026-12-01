@@ -550,6 +550,53 @@ describe("end to end through the real tools", () => {
   });
 });
 
+describe("a diagnostic report's attachments, in both renderings", () => {
+  const withAttachments: fhir4.DiagnosticReport = {
+    resourceType: "DiagnosticReport",
+    id: "dr-att",
+    status: "final",
+    code: { text: "Synthetic panel" },
+    presentedForm: [
+      { url: "Binary/synthetic-binary-1", contentType: "text/html", title: "Synthetic letter" },
+    ],
+  };
+  const SECRETS = ["synthetic-binary-1", "Synthetic letter"];
+
+  it("shows both renderings when nothing is hidden", () => {
+    const { text } = run("get_diagnostic_reports", [withAttachments], rules());
+    for (const secret of SECRETS) expect(text).toContain(secret);
+    expect(text).toContain("presentedFormRefs");
+  });
+
+  it.each([["presentedFormRefs"], ["presentedForm"], ["presentedForm[]"]])(
+    "a rule on %s takes the urls, the titles and the raw attachments",
+    (path) => {
+      const { text, result } = run(
+        "get_diagnostic_reports",
+        [withAttachments],
+        rules(hide([path], "DiagnosticReport")),
+      );
+
+      for (const secret of SECRETS) expect(text).not.toContain(secret);
+      expect(text).toContain("Synthetic panel");
+      expect(result.warnings.some((warning) => warning.startsWith("policy_field_removed"))).toBe(
+        true,
+      );
+    },
+  );
+
+  it("a rule on just the raw url still leaves the title, as written", () => {
+    const { text } = run(
+      "get_diagnostic_reports",
+      [withAttachments],
+      rules(hide(["presentedForm[].url"], "DiagnosticReport")),
+    );
+
+    expect(text).not.toContain("synthetic-binary-1");
+    expect(text).toContain("Synthetic letter");
+  });
+});
+
 describe("REFERENCE_FIELDS", () => {
   // Every normalizer that reads through a reference (`refs.display`, `refs.get`) must
   // have its fields listed, or a hidden name would survive in the normalized item.

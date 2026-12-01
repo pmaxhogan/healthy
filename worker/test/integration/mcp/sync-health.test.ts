@@ -19,6 +19,7 @@ import { resetDb } from "../db/helpers.ts";
 
 import type { Repos } from "../../../src/db/index.ts";
 import type { Env } from "../../../src/env.ts";
+import type { SyncEngine } from "../../../src/mcp/deps-d1.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 /** 2026-06-01T00:00:00Z. */
@@ -37,7 +38,7 @@ function repos(): Repos {
   return makeRepos(makeCtx(env.DB, TEST_ENV, { now: () => time.now }));
 }
 
-async function connect(): Promise<Client> {
+async function connect(engine?: SyncEngine): Promise<Client> {
   const server = new McpServer({ name: "Healthy", version: "test" });
   registerTools(
     server,
@@ -45,6 +46,7 @@ async function connect(): Promise<Client> {
       env: TEST_ENV,
       caller: { clientId: "client-int", grantId: "grant-int" },
       now: () => time.now,
+      ...(engine !== undefined && { syncEngine: engine }),
     }),
   );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -53,11 +55,19 @@ async function connect(): Promise<Client> {
   return client;
 }
 
-async function items(client: Client, tool: string): Promise<Record<string, unknown>[]> {
+async function answer(
+  client: Client,
+  tool: string,
+): Promise<{ items: Record<string, unknown>[]; warnings: string[] }> {
   const result = (await client.callTool({ name: tool, arguments: {} })) as CallToolResult;
   const first = result.content[0];
   const text = first?.type === "text" ? first.text : "";
-  return (JSON.parse(text) as { items: Record<string, unknown>[] }).items;
+  return JSON.parse(text) as { items: Record<string, unknown>[]; warnings: string[] };
+}
+
+async function items(client: Client, tool: string): Promise<Record<string, unknown>[]> {
+  const { items: rows } = await answer(client, tool);
+  return rows;
 }
 
 const iso = (seconds: number): string => new Date(seconds * 1000).toISOString();
@@ -194,6 +204,62 @@ describe("get_sync_status over the real alert, streak and run tables", () => {
     expect(rows.find((row) => row.kind === "sync_activity")).toMatchObject({
       running: { refresh: false, calendar: false },
       runningSince: null,
+    });
+  });
+});
+
+const unreachable = (): Promise<never> => Promise.reject(new Error("unreachable"));
+
+/** Runners that throw, as a Durable Object that is unreachable or mid-reset does. */
+function brokenEngine(overrides: Partial<SyncEngine>): SyncEngine {
+  return {
+    startCalendarSync: unreachable,
+    startFullRefresh: unreachable,
+    calendarSyncBusy: unreachable,
+    fullRefreshBusy: unreachable,
+    portalSignInState: unreachable,
+    refreshPortalMessages: unreachable,
+    ...overrides,
+  };
+}
+
+describe("a runner that does not answer", () => {
+  it("leaves running unknown, warns, and still returns the alerts and the resource rows", async () => {
+    const healthSystemId = await seedHealthSystem();
+    await repos().alerts.openOrGet(`health_system:${healthSystemId}`, "sync_failing", "x");
+
+    const result = await answer(await connect(brokenEngine({})), "get_sync_status");
+
+    expect(result.warnings).toContain("sync_activity_unavailable");
+    expect(result.items.find((row) => row.kind === "sync_activity")).toMatchObject({
+      running: { refresh: null, calendar: null },
+    });
+    expect(result.items.some((row) => row.kind === "alert")).toBe(true);
+  });
+
+  it("is still sure about a refresh an open run row shows, and unsure only about the calendar", async () => {
+    await seedHealthSystem();
+    await repos().runLog.start("full");
+
+    const result = await answer(await connect(brokenEngine({})), "get_sync_status");
+
+    expect(result.items.find((row) => row.kind === "sync_activity")).toMatchObject({
+      running: { refresh: true, calendar: null },
+    });
+  });
+
+  it("reports one that answers false as false, not unknown", async () => {
+    await seedHealthSystem();
+    const engine = brokenEngine({
+      calendarSyncBusy: () => Promise.resolve(false),
+      fullRefreshBusy: () => Promise.resolve(false),
+    });
+
+    const result = await answer(await connect(engine), "get_sync_status");
+
+    expect(result.warnings).not.toContain("sync_activity_unavailable");
+    expect(result.items.find((row) => row.kind === "sync_activity")).toMatchObject({
+      running: { refresh: false, calendar: false },
     });
   });
 });

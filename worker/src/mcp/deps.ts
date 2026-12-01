@@ -162,6 +162,8 @@ export interface PortalMessageSyncEntry {
   complete: boolean;
   /** Why it could not, by folder and reason code; empty when it could or none was recorded. */
   gaps: { folder: string; reason: string; count: number }[];
+  /** True when the stored reasons could not be read: the read was partial and nothing more is known. */
+  gapsUnreadable?: boolean;
 }
 
 /** Live row counts, for `get_health_summary` and the admin overview. */
@@ -336,10 +338,14 @@ What the sync engine is doing, and when it next fires (both schedules are UTC).
 Nothing from a record: booleans and instants.
 */
 export interface SyncActivity {
-  /** A full refresh is open (a `run_log` row) or queued for a health system the caller sees. */
-  refreshRunning: boolean;
-  /** A calendar sync (the hourly one, a manual one or a portal read) is open or queued. */
-  calendarRunning: boolean;
+  /**
+  A full refresh is open (a `run_log` row) or queued for a health system the caller
+  sees. Null when that could not be found out (a runner that did not answer) and no
+  open run says yes: unknown, not "no".
+  */
+  refreshRunning: boolean | null;
+  /** The same for a calendar sync (the hourly one, a manual one or a portal read). */
+  calendarRunning: boolean | null;
   /** Unix seconds the oldest open run began, or null when none is open. */
   runningSince: number | null;
   /** Unix seconds the most recent run of any kind finished, or null when none has. */

@@ -580,8 +580,11 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     severity: ["string", "info, warning, error or unknown"],
   },
   "N.SyncRunning": {
-    refresh: ["boolean", "A full refresh is running or queued"],
-    calendar: ["boolean", "A calendar sync (hourly, manual or portal read) is running or queued"],
+    refresh: ["boolean", "A full refresh is running or queued; null when unknown"],
+    calendar: [
+      "boolean",
+      "A calendar sync (hourly, manual or portal read) is running or queued; null when unknown",
+    ],
   },
   "N.SyncSchedule": {
     hourly: ["string", "When the next hourly sync is due"],
@@ -1667,7 +1670,10 @@ const FAILING_STREAK_ROW = {
 
 const SYNC_ACTIVITY_ROW = {
   kind: ["string", "sync_activity"],
-  running: ["N.SyncRunning", "Whether a full refresh or a calendar sync is running or queued"],
+  running: [
+    "N.SyncRunning",
+    "Whether a full refresh or a calendar sync is running or queued, for the whole sync engine (not per health system, so a hidden health system's run still counts); null when it could not be found out",
+  ],
   runningSince: ["string", "When the oldest open run began"],
   lastRunFinishedAt: ["string", "When the most recent run of any kind finished"],
   nextScheduledAt: [

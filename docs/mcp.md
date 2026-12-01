@@ -395,7 +395,13 @@ runningSince, lastRunFinishedAt, nextScheduledAt: {hourly, fullRefresh}}`.
   last half hour) or queued, `refresh` for the four-hourly full refresh and
   `calendar` for the hourly pass and everything else that syncs. `runningSince` is
   the oldest open run's start, null when none. `nextScheduledAt` is computed
-  from the two cron schedules and is UTC.
+  from the two cron schedules and is UTC. The row describes the sync engine as a
+  whole: the run log records no health system, so it is **not** subject to the
+  owner's health-system deny rules, and a refresh under way for a health system
+  the policy hides still shows as `running` (nothing says which or for whom). A
+  runner that does not answer leaves its `running` flag `null` (unknown, not "no")
+  and adds `sync_activity_unavailable` to `warnings`; every other row is still
+  returned.
 
 An alert or streak whose health system the owner's policy hides is left out, like
 the health system's own rows. The ones that belong to no health system (`google`,
@@ -422,7 +428,9 @@ tool.
 
 **`not_applicable`** is the same answer for a whole source a health system does
 not have: today only portal messages (`Communication`) for a health system with
-no patient portal configured, with `reason: "no_portal"`. It is not a gap and
+no patient portal configured (no portal account, no portal address, and no read
+ever recorded), with `reason: "no_portal"`. A health system whose account was
+removed after messages were stored reports its real state instead. It is not a gap and
 is never a warning, exactly like `unsupported`: it does not raise
 `incomplete_no_data_is_not_absence` and gets no `never_synced` warning. It is
 told apart from **`never`**, which means a portal _is_ configured and its

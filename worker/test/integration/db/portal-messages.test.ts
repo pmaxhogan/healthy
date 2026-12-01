@@ -9,6 +9,7 @@
 // and deleting a health system's messages takes the sync row too. Every message
 // is synthetic.
 
+import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { aadFor, open } from "../../../src/db/crypto.ts";
@@ -262,10 +263,46 @@ describe("portal_message_sync", () => {
         lastErrorCode: "portal_session_expired",
         complete: true,
         gaps: [],
+        gapsUnreadable: false,
         threads: 3,
         messages: 7,
       },
     ]);
+  });
+
+  it("reads past a damaged gaps column instead of throwing, and says the reasons are unreadable", async () => {
+    const repos = testRepos();
+    const healthSystemId = await seedHealthSystem(repos);
+    await repos.portalMessages.markSync(healthSystemId, {
+      ok: true,
+      complete: false,
+      gaps: [{ folder: "conversations", reason: "thread_unparsed", count: 1 }],
+      threads: 1,
+      messages: 1,
+    });
+
+    for (const damaged of ["not json{", '{"folder":"x"}', '[{"folder":1}]']) {
+      await env.DB.prepare("UPDATE portal_message_sync SET gaps_json = ?").bind(damaged).run();
+      const [row] = await repos.portalMessages.listSync();
+      expect(row).toMatchObject({ complete: false, gaps: [], gapsUnreadable: true });
+    }
+  });
+
+  it("does not read the gaps column of a complete read at all", async () => {
+    const repos = testRepos();
+    const healthSystemId = await seedHealthSystem(repos);
+    await repos.portalMessages.markSync(healthSystemId, {
+      ok: true,
+      complete: true,
+      gaps: [],
+      threads: 1,
+      messages: 1,
+    });
+    await env.DB.prepare("UPDATE portal_message_sync SET gaps_json = 'not json{'").run();
+
+    const [row] = await repos.portalMessages.listSync();
+
+    expect(row).toMatchObject({ complete: true, gaps: [], gapsUnreadable: false });
   });
 
   it("keeps why a read was partial, through a later failure, until a complete read clears it", async () => {
