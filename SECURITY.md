@@ -163,7 +163,8 @@ listed rather than left to be inferred:
   the id of the client that last took one. Same section.
 - **The other settings** (`default_title_template`, `default_color_id`,
   `ghost_color_id`, `window_past_days`, `default_arrival_offset_min`,
-  `sync_backoff_until`, `mcp_enabled`, `portal_login_attempt_limit`): generic
+  `sync_backoff_until`, `mcp_enabled`, `portal_login_attempt_limit`,
+  `hc_upload_stale_hours`): generic
   configuration. A title template is only placeholders unless the owner types
   a name into it; one that does should go into a health system's config, which
   is sealed.

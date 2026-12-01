@@ -168,6 +168,11 @@ describe("get_sync_status over the real alert, streak and run tables", () => {
     await db.runLog.finish(finished, { ok: true });
     time.now = NOW - 120;
     await db.runLog.start("calendar");
+    // The heartbeats each cron stamps as it starts (cron-heartbeat.ts).
+    time.now = NOW - 53 * 60;
+    await db.cronHeartbeats.start("hourly");
+    time.now = NOW - 600;
+    await db.cronHeartbeats.start("portal_keepalive");
     time.now = NOW;
 
     const rows = await items(await connect(), "get_sync_status");
@@ -178,6 +183,12 @@ describe("get_sync_status over the real alert, streak and run tables", () => {
       runningSince: iso(NOW - 120),
       lastRunFinishedAt: iso(NOW - 3600),
       nextScheduledAt: { hourly: iso(NOW + 7 * 60), fullRefresh: iso(NOW + 2 * 3600 + 23 * 60) },
+      // A schedule not seen since the heartbeat existed is null, not a guess.
+      lastCronAt: {
+        hourly: iso(NOW - 53 * 60),
+        fullRefresh: null,
+        portalKeepalive: iso(NOW - 600),
+      },
     });
   });
 

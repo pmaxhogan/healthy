@@ -52,6 +52,23 @@ itself, with nobody in particular to blame. See `noteRunOutcome` in
 */
 export const RUN_SUBJECT = "sync";
 
+// The subjects of the alerts that watch for a silence (`worker/src/sync/alerts.ts`).
+// Each is its own, never `device:<id>`: a phone that stops uploading must not
+// be hidden behind its parked-uploads alert, nor closed by it.
+
+/** `cron:<schedule>`: a cron schedule that has stopped starting or finishing. */
+export function cronSubject(schedule: string): string {
+  return `cron:${schedule}`;
+}
+
+/** `upload:<deviceId>`: a paired phone that has stopped uploading. */
+export function uploadSubject(deviceId: string): string {
+  return `upload:${deviceId}`;
+}
+
+/** The inbound mail intake. There is one. */
+export const MAIL_SUBJECT = "mail";
+
 export function makeAlertsRepo(ctx: Ctx) {
   const openFor = async (subject: string): Promise<AlertRow | null> =>
     one<AlertRow>(

@@ -245,6 +245,50 @@ cannot fix a bad client secret; those show up as connection errors instead
 (and, after three runs, as a failing-sync card with that code)
 and need a secret rotated (see below).
 
+### Silences: alerts for something that stopped happening
+
+The alerts above all start from an error. These start from an absence. Each has
+a subject of its own (so none of them can hide behind, or be closed by, a
+phone's parked-uploads alert), opens once with a Trello card that names no
+health system and no id, and **completes itself** when what it watches for
+happens again. The sweep gives any of them a card it could not get at first.
+
+| Kind              | Subject                                                     | Opens when                                                                                                                                                                                                                                                | Closes when                                                            |
+| ----------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `cron_stale`      | `cron:hourly`, `cron:full_refresh`, `cron:portal_keepalive` | A schedule has not started for two of its runs plus a margin (`cron_not_firing`: 3 hours for the hourly run, 9 for the four-hourly refresh, 1 for the ten-minute keepalive), or has started three times in a row without finishing (`cron_not_finishing`) | A check finds it started within that, and finishing, again             |
+| `hc_upload_stale` | `upload:<deviceId>`                                         | A paired, unrevoked phone that has uploaded before has not uploaded for longer than the `hc_upload_stale_hours` setting (Settings page; default 48)                                                                                                       | The ten-minute tick after its next upload; or it is revoked or deleted |
+| `mail_rejected`   | `mail`                                                      | A portal sign-in waited for its emailed code in vain while the mail handler refused at least one message (`mail_not_allowed`, `mail_parse_failed`, `mail_too_large`)                                                                                      | The next verification code is received and used                        |
+
+How each is noticed, and what it cannot notice:
+
+- **Cron heartbeats.** Every invocation of every schedule stamps
+  `cron_heartbeats` as it starts and as it finishes, and checks every
+  schedule's stamps as it starts, so a schedule that stops is noticed by the
+  others (within ten minutes, by the keepalive). One whose invocations are cut
+  off every time (a step hanging past the fifteen-minute limit) is noticed on
+  its third start with no finish between, counted in starts so that a schedule
+  coming back after an outage is not taken for one that never finishes. If **no** schedule fires at all, nothing in
+  the Worker runs to notice: the dashboard (`GET /api/overview`) runs the same
+  check after answering, at most every ten minutes, so it is caught the next
+  time the admin UI is opened, and not before. An outside monitor is the only
+  thing that would catch it sooner. A schedule with no row yet (just after the
+  first deploy with this table) is unknown, not stale. The MCP tool
+  `get_sync_status` shows each schedule's last start as `lastCronAt` on its
+  `sync_activity` row.
+- **Phone uploads.** Checked on the ten-minute tick against
+  `devices.last_upload_at`. A phone that has never uploaded is not measured
+  (the Phone page shows it), and a phone whose uploads arrive but cannot be
+  applied is `hc_parked`, not this. Off or travelling is normal, which is why
+  the default is two days; set it lower on the Settings page for a phone that
+  should never be quiet that long.
+- **Mail refused during a sign-in.** The mail handler counts every message it
+  refuses, by reason only (`mail_rejections`: three rows at most, no sender, no
+  subject). When a sign-in's wait for its code times out (the button's or the
+  hourly run's), any refusal since the code was requested opens the alert: the
+  code was most likely that message. Usually the fix is the
+  `mail_sender_allowlist` setting, then "Sign in now". Mail refused while no
+  sign-in is waiting raises nothing.
+
 ## What "needs re-auth" means
 
 `connections.status = 'needs_reauth'` (or the single `google_account` row's

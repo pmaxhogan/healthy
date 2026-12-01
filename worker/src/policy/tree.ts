@@ -628,6 +628,11 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     hourly: ["string", "When the next hourly sync is due"],
     fullRefresh: ["string", "When the next full refresh is due"],
   },
+  "N.CronLastStarted": {
+    hourly: ["string", "When the hourly cron last started; null when never seen"],
+    fullRefresh: ["string", "When the four-hourly cron last started; null when never seen"],
+    portalKeepalive: ["string", "When the ten-minute cron last started; null when never seen"],
+  },
   "N.SyncWarning": {
     code: "string",
     count: "integer",
@@ -1788,9 +1793,15 @@ const HEALTH_SYSTEM_ROW = {
 
 const ALERT_ROW = {
   kind: ["string", "alert"],
-  alertKind: ["string", "reconnect, sync_failing or hc_parked"],
+  alertKind: [
+    "string",
+    "reconnect, sync_failing, hc_parked, cron_stale, hc_upload_stale, mail_rejected or hc_stuck",
+  ],
   ...TAGS,
-  subject: ["string", "What it is about: health_system, portal, google, sync or device"],
+  subject: [
+    "string",
+    "What it is about: health_system, portal, google, sync, device, cron or mail",
+  ],
   reasonCode: ["string", "The stable code it was opened with"],
   openedAt: ["string", "When it started"],
 } as const;
@@ -1820,6 +1831,10 @@ const SYNC_ACTIVITY_ROW = {
   nextScheduledAt: [
     "N.SyncSchedule",
     "When the hourly sync and the full refresh are next due, UTC",
+  ],
+  lastCronAt: [
+    "N.CronLastStarted",
+    "When each cron schedule last started, UTC: a schedule that stops firing shows here first",
   ],
 } as const;
 

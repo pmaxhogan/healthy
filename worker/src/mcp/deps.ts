@@ -30,6 +30,7 @@ import type {
   McpSyncKind,
   McpSyncRequestEntry,
   McpSyncRequestLimits,
+  AlertRow,
   SyncFailureRow,
 } from "../db/rows.ts";
 import type { SyncWarning } from "../db/schemas.ts";
@@ -463,11 +464,20 @@ export interface SyncActivity {
   nextHourlyAt: number;
   /** Unix seconds the next full refresh is due. */
   nextFullRefreshAt: number;
+  /**
+  Unix seconds each cron schedule last started (`cron_heartbeats`), or null for
+  one not seen since that table existed.
+  */
+  lastCronAt: {
+    hourly: number | null;
+    fullRefresh: number | null;
+    portalKeepalive: number | null;
+  };
 }
 
 /** One open alert: what is wrong and since when. `subject` is the alert's own key. */
 export interface OpenAlertEntry {
-  kind: "reconnect" | "hc_parked" | "sync_failing";
+  kind: AlertRow["kind"];
   /** `health_system:<id>`, `portal:<id>`, `google`, `sync` or `device:<id>`. */
   subject: string;
   /** The stable code it was opened with; null on a row older than that column. */

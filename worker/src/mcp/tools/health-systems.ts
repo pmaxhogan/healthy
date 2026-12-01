@@ -114,8 +114,9 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "the detail behind every other tool's `coverage`. Many rows, in this order: " +
         "one `kind: health_system` row per health system (as list_health_systems " +
         "gives, with `healthy` and `problems`); one `kind: alert` row per OPEN alert " +
-        "(`alertKind` reconnect, sync_failing or hc_parked; `subject` health_system, " +
-        "portal, google, sync or device, with `healthSystem` and `healthSystemId` " +
+        "(`alertKind` reconnect, sync_failing, hc_parked, cron_stale, hc_upload_stale, " +
+        "mail_rejected or hc_stuck; `subject` health_system, portal, google, sync, " +
+        "device, cron or mail, with `healthSystem` and `healthSystemId` " +
         "when it has one; `reasonCode`; `openedAt`, when it started); one " +
         "`kind: failing_streak` row per pass that has failed since it last worked " +
         "(`check` calendar, refresh, visits, messages or google_health, or a step of " +
@@ -123,7 +124,9 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "`failures`; `firstFailedAt`; " +
         "`lastFailedAt`; `lastErrorCode`); exactly one `kind: sync_activity` row " +
         "(`running` {refresh, calendar}, `runningSince`, `lastRunFinishedAt` and " +
-        "`nextScheduledAt` {hourly, fullRefresh}, all UTC; `running` is global, " +
+        "`nextScheduledAt` {hourly, fullRefresh} and `lastCronAt` {hourly, fullRefresh, " +
+        "portalKeepalive}, when each cron last started (null when never seen), all UTC; " +
+        "`running` is global, " +
         "and null with a `sync_activity_unavailable` warning when a runner would not " +
         "answer); then one " +
         "`kind: resource_sync` row per resource type per health system, typically " +

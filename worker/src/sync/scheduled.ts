@@ -26,6 +26,15 @@ disclose where the owner lives, which this repository must not do):
     paired device (`worker/src/hc/store/poke.ts`): a safety net under the
     wake the ingest route does itself, and what notices a changed zone.
 
+### Dead-man switches
+
+Every schedule stamps `cron_heartbeats` when it starts and when it finishes,
+and checks every schedule's stamps as it starts (`cron-heartbeat.ts`): one
+that has stopped starting, or stopped finishing, opens a `cron_stale` alert.
+The ten-minute tick also checks that each paired phone has uploaded within the
+`hc_upload_stale_hours` setting (`upload-stale.ts`). What each does and does
+not catch is in those modules.
+
 An unrecognised cron string is logged and ignored rather than guessed at: a
 schedule added to `wrangler.jsonc` without a branch here is then a visible
 no-op instead of a silent one, or worse, an accidental full refresh every
@@ -57,10 +66,12 @@ import { errorFields, makeLogger } from "../lib/log.ts";
 
 import { noteSyncFailure, noteSyncOk, sweepAlerts } from "./alerts.ts";
 import { runCalendarSync } from "./calendar-sync.ts";
+import { beginCron, finishCron } from "./cron-heartbeat.ts";
 import { runFullRefresh } from "./full-refresh.ts";
 import { runGoogleHealthSync } from "./google-health-sync.ts";
 import { runTokenKeepalive } from "./keepalive.ts";
 import { runPortalKeepalive } from "./portal-keepalive.ts";
+import { checkUploadStale } from "./upload-stale.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
@@ -106,6 +117,7 @@ export async function handleScheduled(
   try {
     switch (cron) {
       case CRON_HOURLY: {
+        await beginCron(ctx, "hourly", deps);
         const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
         await runStep(run, "keepalive", () => runTokenKeepalive(ctx, deps));
         await runStep(run, "calendar", () => runCalendarSync(ctx, { trigger: "calendar", deps }), {
@@ -116,9 +128,11 @@ export async function handleScheduled(
         // Last: see the module comment. It never throws; its outcome is counted
         // against Google by `noteGoogleHealth`.
         await noteGoogleHealth(ctx, await runGoogleHealthSync(ctx, deps), deps);
+        await finishCron(ctx, "hourly");
         return;
       }
       case CRON_FULL_REFRESH: {
+        await beginCron(ctx, "full_refresh", deps);
         const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
         await runStep(run, "refresh", () => runFullRefresh(ctx, { trigger: "full", deps }), {
           countsItself: true,
@@ -127,6 +141,9 @@ export async function handleScheduled(
           countsItself: true,
         });
         await runStep(run, "alert_sweep", () => sweepAlerts(ctx, deps));
+        // Before the prune: the refresh is what this schedule is for, and the
+        // prune runs after the response anyway.
+        await finishCron(ctx, "full_refresh");
         // Last, and after the work: pruning is housekeeping, and a failure here
         // must not look like a failed sync. It is still a step: a prune that
         // fails every time is retention that has stopped.
@@ -134,10 +151,14 @@ export async function handleScheduled(
         return;
       }
       case CRON_PORTAL_KEEPALIVE: {
+        await beginCron(ctx, "portal_keepalive", deps);
         // First, and it never throws: a portal that is slow to answer must not
         // delay a phone's queued batches.
         await pokeIngestRunners(ctx);
+        // Cheap and never throws: a phone that has stopped uploading.
+        await checkUploadStale(ctx, deps);
         await runPortalKeepalive(ctx, deps);
+        await finishCron(ctx, "portal_keepalive");
         return;
       }
       default: {

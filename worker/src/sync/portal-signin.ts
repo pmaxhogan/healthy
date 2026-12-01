@@ -68,7 +68,7 @@ import { AppError, isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 import { parseAllowlistCsv } from "../mail/classify.ts";
 
-import { openReconnectAlert } from "./alerts.ts";
+import { noteCodeMissed, noteCodeReceived, openReconnectAlert } from "./alerts.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { ClaimedOtp } from "../db/repos/mail-inbox.ts";
@@ -464,6 +464,8 @@ export async function completeSignIn(
   // Records nothing when a sender is already stored: see `learnOtpSender`.
   const learned = await repos.portalAccounts.learnOtpSender(healthSystemId, claimed.senderDomain);
   ctx.log.info("portal.signin.done", { healthSystemId, viaCode: true, learnedSender: learned });
+  // A code got through: whatever the mail intake was refusing, it is not this.
+  await noteCodeReceived(ctx);
 }
 
 /**
@@ -542,6 +544,8 @@ export async function signInAndWait(
       return OK;
     }
     ctx.log.warn("portal.signin.code_timeout", { healthSystemId, waitSeconds });
+    // Was mail refused while we waited? Then the code most likely was it.
+    await noteCodeMissed(ctx, sendCodeAt, deps.deps);
     return await failSignIn(ctx, healthSystemId, "portal_2fa_required", deps);
   } catch (error) {
     ctx.log.warn("portal.signin.failed", { healthSystemId, ...errorFields(error) });

@@ -23,6 +23,7 @@ import { useAction, useLoad } from "../lib/use-load.ts";
 const settings = useLoad((signal) => endpoints.settings(signal));
 const toggleMcp = useAction();
 const savePortalLimit = useAction();
+const saveStaleHours = useAction();
 
 const current = computed(() => settings.data.value);
 
@@ -35,15 +36,17 @@ async function onToggleMcp(next: boolean): Promise<void> {
   if (!ok) await settings.reload();
 }
 
-// A draft, re-seeded whenever the loaded value changes underneath it (but not
+// Drafts, re-seeded whenever the loaded value changes underneath it (but not
 // while a save of our own is in flight, which would otherwise clobber what the
 // owner just typed with the value the load that started before it returned).
 const portalLimitDraft = ref(1);
+const staleHoursDraft = ref(48);
 watch(
   current,
   (value) => {
     if (value && !savePortalLimit.busy.value)
       portalLimitDraft.value = value.portalLoginAttemptLimit;
+    if (value && !saveStaleHours.busy.value) staleHoursDraft.value = value.hcUploadStaleHours;
   },
   { immediate: true },
 );
@@ -59,6 +62,26 @@ const portalLimitValid = computed(
     portalLimitDraft.value >= 1 &&
     portalLimitDraft.value <= 20,
 );
+
+/**
+Mirrors `worker/src/api/schemas.ts`'s `hcUploadStaleHours` bound (1 to 720).
+*/
+const staleHoursValid = computed(
+  () =>
+    Number.isSafeInteger(staleHoursDraft.value) &&
+    staleHoursDraft.value >= 1 &&
+    staleHoursDraft.value <= 720,
+);
+
+async function onSaveStaleHours(): Promise<void> {
+  if (!staleHoursValid.value) return;
+  const ok = await saveStaleHours.run(async () => {
+    const saved = await endpoints.saveSettings({ hcUploadStaleHours: staleHoursDraft.value });
+    settings.set(saved);
+    toastSuccess("Phone upload alert saved.");
+  });
+  if (!ok) await settings.reload();
+}
 
 async function onSavePortalLimit(): Promise<void> {
   if (!portalLimitValid.value) return;
@@ -139,6 +162,36 @@ async function onSavePortalLimit(): Promise<void> {
               @click="onSavePortalLimit"
             >
               {{ savePortalLimit.busy.value ? "Saving…" : "Save" }}
+            </button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Phone uploads</h2>
+          <label class="field">
+            Phone upload alert after (hours)
+            <input
+              v-model.number="staleHoursDraft"
+              type="number"
+              min="1"
+              max="720"
+              :disabled="saveStaleHours.busy.value"
+            />
+          </label>
+          <p class="muted">
+            An alert opens when a paired phone has not uploaded for this long, and closes itself on
+            the next upload. Default 48.
+          </p>
+          <p v-if="!staleHoursValid" class="muted danger-text">
+            Must be a whole number from 1 to 720.
+          </p>
+          <div class="row">
+            <button
+              class="primary"
+              :disabled="!staleHoursValid || saveStaleHours.busy.value"
+              @click="onSaveStaleHours"
+            >
+              {{ saveStaleHours.busy.value ? "Saving…" : "Save" }}
             </button>
           </div>
         </section>

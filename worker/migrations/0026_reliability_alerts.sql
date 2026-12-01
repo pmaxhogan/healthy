@@ -1,4 +1,5 @@
--- Healthy: alerts for the failures that used to be only a log line.
+-- Healthy: alerts for the failures that used to be only a log line, and for
+-- the silences that used to be nothing at all.
 --
 -- `sync_failures.check_name` gets the steps of the scheduled run that can fail
 -- on their own: the token keepalive, the Google Health read, the alert sweep and
@@ -36,3 +37,70 @@ INSERT INTO sync_failures_new
     FROM sync_failures;
 DROP TABLE sync_failures;
 ALTER TABLE sync_failures_new RENAME TO sync_failures;
+
+-- `alerts` gets the kinds that watch for silence rather than for an error:
+--
+--   cron_stale       a cron schedule that has stopped starting, or stopped
+--                    finishing (subject 'cron:<schedule>');
+--   hc_upload_stale  a paired phone that has not uploaded for longer than the
+--                    `hc_upload_stale_hours` setting (subject 'upload:<id>');
+--   mail_rejected    a portal sign-in that waited for its emailed code in
+--                    vain while inbound mail was being refused (subject 'mail');
+--   hc_stuck         a phone's ingest runner that keeps running without
+--                    making progress (subject 'hc_runner:<id>').
+--
+-- Each has a subject of its own, never 'device:<id>': one open alert per
+-- subject is what the partial unique index enforces, and a phone that has
+-- stopped uploading must not be hidden behind, or closed by, its parked-uploads
+-- alert. The rebuild is 0019's, with `reason_code` carried over this time;
+-- both indexes are recreated and nothing references `alerts` by foreign key.
+CREATE TABLE alerts_new (
+  id             TEXT PRIMARY KEY,
+  kind           TEXT NOT NULL,
+  -- 'health_system:<id>', 'portal:<id>', 'google', 'sync', 'device:<id>',
+  -- 'cron:<schedule>', 'upload:<id>', 'mail' or 'hc_runner:<id>'.
+  subject        TEXT NOT NULL,
+  trello_card_id TEXT,
+  opened_at      INTEGER NOT NULL,
+  resolved_at    INTEGER,
+  -- A stable error *code*, never a message.
+  reason_code    TEXT,
+  CHECK (kind IN (
+    'reconnect', 'hc_parked', 'sync_failing',
+    'cron_stale', 'hc_upload_stale', 'mail_rejected', 'hc_stuck'
+  ))
+);
+INSERT INTO alerts_new (id, kind, subject, trello_card_id, opened_at, resolved_at, reason_code)
+  SELECT id, kind, subject, trello_card_id, opened_at, resolved_at, reason_code FROM alerts;
+DROP TABLE alerts;
+ALTER TABLE alerts_new RENAME TO alerts;
+CREATE UNIQUE INDEX alerts_open_subject ON alerts (subject) WHERE resolved_at IS NULL;
+CREATE INDEX alerts_opened ON alerts (opened_at);
+
+-- One row per cron schedule: when an invocation of it last started and last
+-- finished. Each invocation stamps its own row and checks every row, so a
+-- schedule that stops firing is noticed by the others (and by the admin UI's
+-- requests, for when none fires at all). `unfinished_starts` counts the
+-- starts since the last finish, the current one included: an invocation cut
+-- off every time keeps it climbing while `started_at` stays fresh.
+CREATE TABLE cron_heartbeats (
+  schedule          TEXT PRIMARY KEY,
+  started_at        INTEGER NOT NULL,
+  finished_at       INTEGER,
+  unfinished_starts INTEGER NOT NULL,
+  CHECK (schedule IN ('hourly', 'full_refresh', 'portal_keepalive')),
+  CHECK (unfinished_starts >= 0)
+) WITHOUT ROWID;
+
+-- Inbound mail refused by the email handler, one row per reason: how many,
+-- and when the last one was. Bounded by construction (three rows, whatever an
+-- unauthenticated sender does), and nothing about the mail itself: no sender,
+-- no subject, no size. What it answers is "was mail refused while a sign-in
+-- was waiting for its code".
+CREATE TABLE mail_rejections (
+  reason  TEXT PRIMARY KEY,
+  count   INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  CHECK (reason IN ('too_large', 'parse_failed', 'not_allowed')),
+  CHECK (count > 0)
+) WITHOUT ROWID;

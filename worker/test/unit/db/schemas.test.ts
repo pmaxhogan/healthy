@@ -58,6 +58,7 @@ describe("the settings catalogue", () => {
       // No default is possible: absent for almost every deployment, and there is
       // no admin UI for it -- set directly in D1 for the rare account that needs it.
       portal_api_base_path: null,
+      hc_upload_stale_hours: 48,
     });
   });
 

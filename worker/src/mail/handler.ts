@@ -2,7 +2,8 @@
 The Worker's `email()` export, wired up in `worker/src/index.ts`.
 
 Pipeline: size guard -> parse -> sender allowlist -> classify -> store.
-Every rejection path calls `setReject` and returns normally rather than
+Every rejection path calls `setReject`, counts the refusal by reason
+(`mail_rejections`, for the `mail_rejected` alert), and returns normally rather than
 throwing: a thrown error from an `email()` handler tempfails the message,
 which makes the sending MTA retry the exact same mail forever, whereas
 `setReject` tells it plainly, once, that the message will never be
@@ -27,6 +28,8 @@ import { errorFields, makeLogger } from "../lib/log.ts";
 import { classify, isAllowedSender, mailTtlSeconds, parseAllowlistCsv } from "./classify.ts";
 import { parseInboundEmail } from "./parse.ts";
 
+import type { Repos } from "../db/index.ts";
+import type { MailRejectReason } from "../db/repos/mail-rejections.ts";
 import type { Env } from "../env.ts";
 import type { ParsedMail } from "./parse.ts";
 
@@ -36,20 +39,36 @@ a message over it is refused before postal-mime ever reads it.
 */
 const MAX_RAW_SIZE_BYTES = 1_048_576;
 
+/**
+Count a refused message by reason (`mail_rejections`), so a portal sign-in
+whose code never arrived can tell that mail was being refused meanwhile. One
+upsert on a three-row table, whatever the sender does. A failure to count is
+logged and dropped: the reject has already been decided, and throwing now would
+tempfail a message that was meant to be refused.
+*/
+async function countRejection(repos: Repos, reason: MailRejectReason): Promise<void> {
+  try {
+    await repos.mailRejections.record(reason);
+  } catch (error) {
+    repos.ctx.log.warn("mail.reject_count_failed", { reason, ...errorFields(error) });
+  }
+}
+
 export async function handleInboundEmail(
   message: ForwardableEmailMessage,
   env: Env,
   ctx: ExecutionContext,
 ): Promise<void> {
   const log = makeLogger({ src: "mail" });
+  const repos = reposFor(env.DB, env, { log });
 
   if (message.rawSize > MAX_RAW_SIZE_BYTES) {
     message.setReject("message too large");
     log.warn("mail.rejected", { reason: "too_large", rawSize: message.rawSize });
+    await countRejection(repos, "too_large");
     return;
   }
 
-  const repos = reposFor(env.DB, env, { log });
   const now = repos.ctx.now();
 
   let parsed: ParsedMail | null;
@@ -61,6 +80,7 @@ export async function handleInboundEmail(
   if (parsed === null) {
     message.setReject("could not parse message");
     log.warn("mail.rejected", { reason: "parse_failed", rawSize: message.rawSize });
+    await countRejection(repos, "parse_failed");
     return;
   }
 
@@ -75,6 +95,7 @@ export async function handleInboundEmail(
   if (!senderAllowed) {
     message.setReject("not allowed");
     log.warn("mail.rejected", { reason: "not_allowed", senderAllowed, rawSize: parsed.rawSize });
+    await countRejection(repos, "not_allowed");
     return;
   }
 

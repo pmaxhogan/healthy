@@ -31,6 +31,7 @@ describe("GET /api/settings", () => {
       syncBackoffUntil: null,
       mcpEnabled: true,
       portalLoginAttemptLimit: 3,
+      hcUploadStaleHours: 48,
       portalApiBasePath: null,
     });
   });
@@ -61,6 +62,20 @@ describe("PUT /api/settings", () => {
     const stored = await getAllSettings(testCtx());
     expect(stored.timezone).toBe("Europe/London");
     expect(stored.window_past_days).toBe(30);
+  });
+
+  it("stores hcUploadStaleHours and rejects values outside 1-720", async () => {
+    const ok = await owner().send("PUT", "/api/settings", { hcUploadStaleHours: 72 });
+    expect(ok.status).toBe(200);
+    const dto = await json<SettingsDto>(ok);
+    const stored = await getAllSettings(testCtx());
+    expect(dto.hcUploadStaleHours).toBe(72);
+    expect(stored.hc_upload_stale_hours).toBe(72);
+
+    for (const bad of [0, 721, 1.5]) {
+      const response = await owner().send("PUT", "/api/settings", { hcUploadStaleHours: bad });
+      expect(response.status).toBe(400);
+    }
   });
 
   it("accepts an empty patch as a no-op", async () => {

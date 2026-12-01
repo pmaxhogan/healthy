@@ -83,18 +83,22 @@ never a card body, which contains one.
 
 import { buildParkedCard } from "../alerts/parked.ts";
 import { buildReconnectCard } from "../alerts/reconnect.ts";
+import { buildSilenceCard } from "../alerts/silence.ts";
 import { buildSyncFailingCard } from "../alerts/sync-failing.ts";
 import { createTrelloAlerts } from "../alerts/trello.ts";
 import { makeRepos } from "../db/index.ts";
 import {
   GOOGLE_SUBJECT,
+  MAIL_SUBJECT,
   RUN_SUBJECT,
   deviceSubject,
   portalSubject,
   healthSystemSubject,
 } from "../db/repos/alerts.ts";
+import { getSetting } from "../db/settings.ts";
 import { errorFields } from "../lib/log.ts";
 
+import { CRON_STALE_SECONDS, isCronSchedule } from "./cron-schedules.ts";
 import { DEFAULT_PUBLIC_ORIGIN, resolveDeps } from "./deps.ts";
 
 import type { TrelloAlerts } from "../alerts/trello.ts";
@@ -652,6 +656,13 @@ async function cardFor(ctx: Ctx, repos: Repos, deps: SyncDeps, alert: AlertRow):
       await openReconnectAlert(ctx, subject, alert.reason_code ?? SWEEP_REASON, deps);
       return;
     }
+    case "cron_stale":
+    case "hc_upload_stale":
+    case "mail_rejected":
+    case "hc_stuck": {
+      await openSilenceAlert(ctx, alert.subject, alert.kind, alert.reason_code ?? alert.kind, deps);
+      return;
+    }
     case "sync_failing": {
       const subject = failingSubjectOf(alert.subject);
       if (subject === null) return;
@@ -776,4 +787,164 @@ export async function resolveParkedAlert(
   } catch (error) {
     ctx.log.error("alert.resolve_failed", { subject: key, ...errorFields(error) });
   }
+}
+
+// ---------------------------------------------------------------------------
+// A silence: a cron schedule that stopped, a phone that stopped uploading, a
+// verification code the mail intake refused, a phone's uploads that stopped
+// being applied. Each has a subject of its own (never `device:<id>`, which is
+// the parked-uploads alert's), opens once, and is resolved only by the code
+// that watches for it, which checks the kind before closing anything.
+// ---------------------------------------------------------------------------
+
+/** The alert kinds that watch for a silence. Cards: `worker/src/alerts/silence.ts`. */
+export type SilenceKind = "cron_stale" | "hc_upload_stale" | "mail_rejected" | "hc_stuck";
+
+/** The id after `<head>:` in a subject. */
+function idOf(subject: string): string {
+  return subject.slice(subject.indexOf(":") + 1);
+}
+
+/** What a phone's card calls it: the owner's name for it, or a stand-in. */
+async function deviceNameOf(repos: Repos, deviceId: string): Promise<string> {
+  const device = await repos.devices.get(deviceId);
+  return device?.name ?? UNNAMED_DEVICE;
+}
+
+/** The card for a silence alert, built from nothing but the row (and the phone's name). */
+async function silenceCard(
+  ctx: Ctx,
+  repos: Repos,
+  alert: AlertRow,
+  origin: string,
+): Promise<CardContent> {
+  const occurredAt = new Date(alert.opened_at * 1000);
+  const reasonCode = alert.reason_code ?? alert.kind;
+  // Paths only: a URL that named a phone or a schedule would put an id in Trello.
+  const phoneUrl = `${origin}/phone`;
+  let card: { title: string; description: string };
+  let url: string;
+  switch (alert.kind) {
+    case "cron_stale": {
+      const schedule = idOf(alert.subject);
+      const seconds = isCronSchedule(schedule) ? CRON_STALE_SECONDS[schedule] : 0;
+      url = `${origin}/`;
+      card = buildSilenceCard({
+        kind: "cron_stale",
+        schedule,
+        reasonCode,
+        thresholdHours: Math.round(seconds / 3600),
+        occurredAt,
+        pageUrl: url,
+      });
+      break;
+    }
+    case "hc_upload_stale": {
+      url = phoneUrl;
+      card = buildSilenceCard({
+        kind: "hc_upload_stale",
+        deviceName: await deviceNameOf(repos, idOf(alert.subject)),
+        thresholdHours: await getSetting(ctx, "hc_upload_stale_hours"),
+        occurredAt,
+        pageUrl: url,
+      });
+      break;
+    }
+    case "mail_rejected": {
+      url = `${origin}/health-systems`;
+      card = buildSilenceCard({ kind: "mail_rejected", reasonCode, occurredAt, pageUrl: url });
+      break;
+    }
+    default: {
+      url = phoneUrl;
+      card = buildSilenceCard({
+        kind: "hc_stuck",
+        deviceName: await deviceNameOf(repos, idOf(alert.subject)),
+        occurredAt,
+        pageUrl: url,
+      });
+      break;
+    }
+  }
+  return { title: card.title, description: card.description, url };
+}
+
+/**
+Open (or re-find) a silence alert and make sure a Trello card tracks it.
+
+Idempotent: a subject with its alert and card already open costs one SELECT.
+Opens nothing when the subject has an open alert of another kind. Never throws.
+*/
+export async function openSilenceAlert(
+  ctx: Ctx,
+  subject: string,
+  kind: SilenceKind,
+  reasonCode: string,
+  deps: SyncDeps = {},
+): Promise<void> {
+  try {
+    const repos = makeRepos(ctx);
+    const opened = await repos.alerts.openOrGet(subject, kind, reasonCode);
+    if (opened.alert.kind !== kind) return;
+    const carded = await attachCard(ctx, repos, deps, opened, (origin) =>
+      silenceCard(ctx, repos, opened.alert, origin),
+    );
+    if (carded) ctx.log.info("alert.opened", { subject, reasonCode });
+  } catch (error) {
+    ctx.log.error("alert.open_failed", { subject, ...errorFields(error) });
+  }
+}
+
+/**
+Close a subject's silence alert of this kind, and complete its card. An alert of
+any other kind on the subject is left alone. Never throws.
+*/
+export async function resolveSilenceAlert(
+  ctx: Ctx,
+  subject: string,
+  kind: SilenceKind,
+  deps: SyncDeps = {},
+): Promise<void> {
+  try {
+    const repos = makeRepos(ctx);
+    const open = await repos.alerts.getOpen(subject);
+    if (open?.kind !== kind) return;
+    await closeOpenAlert(ctx, repos, deps, subject);
+  } catch (error) {
+    ctx.log.error("alert.resolve_failed", { subject, ...errorFields(error) });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The mail intake, as a portal sign-in sees it.
+// ---------------------------------------------------------------------------
+
+/**
+A sign-in waited for its emailed code from `sendCodeAt` and none came. If the
+email handler refused any mail in that window, the code was most likely it:
+open the `mail_rejected` alert (once; it names the reason, never the sender).
+One read when nothing was refused. Never throws.
+
+One refusal is enough. The window is the few minutes after the portal sent
+exactly one code, and a sign-in that timed out is already a failure, so the
+refusal is not a coincidence worth waiting to see twice.
+*/
+export async function noteCodeMissed(
+  ctx: Ctx,
+  sendCodeAt: number,
+  deps: SyncDeps = {},
+): Promise<void> {
+  try {
+    const [reason] = await makeRepos(ctx).mailRejections.since(sendCodeAt);
+    if (reason === undefined) return;
+    ctx.log.warn("portal.signin.code_refused", { reasonCode: `mail_${reason}` });
+    await openSilenceAlert(ctx, MAIL_SUBJECT, "mail_rejected", `mail_${reason}`, deps);
+  } catch (error) {
+    ctx.log.error("alert.open_failed", { subject: MAIL_SUBJECT, ...errorFields(error) });
+  }
+}
+
+/** A code got through, so the mail intake works: close its alert. Never throws. */
+export async function noteCodeReceived(ctx: Ctx, deps: SyncDeps = {}): Promise<void> {
+  await resolveSilenceAlert(ctx, MAIL_SUBJECT, "mail_rejected", deps);
 }

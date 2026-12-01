@@ -5,7 +5,9 @@
 // An alert's subject is `health_system:<id>`, `portal:<id>`, `google` or `sync`
 // (a run that stops before reaching any of them), so the list needs the health
 // system names to say anything useful; it takes a lookup rather than fetching
-// them itself.
+// them itself. The alerts that watch for a silence have subjects of their own
+// (`cron:<schedule>`, `upload:<id>`, `mail`, `hc_runner:<id>`) and are labelled
+// by kind.
 
 import { formatDateTime, humanizeCode, relativeTime } from "../lib/format.ts";
 
@@ -21,10 +23,21 @@ const props = withDefaults(
   { healthSystemNames: () => ({}) },
 );
 
+/** What each cron schedule is called. Mirrors `worker/src/alerts/silence.ts`. */
+const CRON_LABELS: Readonly<Record<string, string>> = {
+  "cron:hourly": "Hourly sync",
+  "cron:full_refresh": "Four-hourly full refresh",
+  "cron:portal_keepalive": "Portal keepalive",
+};
+
 function subjectLabel(alert: AlertDto): string {
   // The subject of a phone's alert is this app's own device id, which says
   // nothing to the owner; the Phone page names the phone.
   if (alert.kind === "hc_parked") return "Phone uploads";
+  if (alert.kind === "hc_upload_stale") return "Phone not uploading";
+  if (alert.kind === "hc_stuck") return "Phone uploads not applied";
+  if (alert.kind === "mail_rejected") return "Verification code mail";
+  if (alert.kind === "cron_stale") return CRON_LABELS[alert.subject] ?? "Scheduled job";
   if (alert.healthSystemId === null) {
     if (alert.subject === "google") return "Google Calendar";
     return alert.subject === "sync" ? "Scheduled sync" : alert.subject;
@@ -49,6 +62,28 @@ function subjectLabel(alert: AlertDto): string {
         <template v-if="alert.kind === 'hc_parked'">
           could not be applied and are being kept ·
           <RouterLink to="/phone">see the Phone page</RouterLink> ·
+        </template>
+        <template v-else-if="alert.kind === 'hc_upload_stale'">
+          has not uploaded for longer than the setting allows ·
+          <RouterLink to="/phone">see the Phone page</RouterLink> ·
+        </template>
+        <template v-else-if="alert.kind === 'hc_stuck'">
+          are kept but not getting applied ·
+          <RouterLink to="/phone">see the Phone page</RouterLink> ·
+        </template>
+        <template v-else-if="alert.kind === 'cron_stale'">
+          {{
+            alert.reasonCode === "cron_not_finishing"
+              ? "keeps being cut off"
+              : "has stopped running"
+          }}
+          ·
+        </template>
+        <template v-else-if="alert.kind === 'mail_rejected'">
+          a sign-in's code may have been refused<template v-if="alert.reasonCode">
+            ({{ humanizeCode(alert.reasonCode) }})</template
+          >
+          · check the mail sender allowlist ·
         </template>
         <template v-else-if="alert.kind === 'sync_failing'">
           sync keeps failing<template v-if="alert.reasonCode">

@@ -661,8 +661,13 @@ One call answers it, for a script that has no memory of the last one:
   `any(.[]; .healthy == false)` is the whole check.
 - **`kind: "alert"`** rows, one per OPEN alert: `{alertKind, subject,
 healthSystem?, healthSystemId?, reasonCode, openedAt}`. `alertKind` is
-  `reconnect`, `sync_failing` or `hc_parked`; `subject` says what it is about
-  (`health_system`, `portal`, `google`, `sync` or `device`, never an id), and the
+  `reconnect`, `sync_failing`, `hc_parked`, or one of the alerts that watch for
+  a silence: `cron_stale` (a cron schedule stopped starting or finishing),
+  `hc_upload_stale` (a paired phone stopped uploading), `mail_rejected` (a
+  sign-in's code most likely bounced off the mail intake) or `hc_stuck` (a
+  phone's uploads stopped being applied); `subject` says what it is about
+  (`health_system`, `portal`, `google`, `sync`, `device`, `cron` or `mail`,
+  never an id), and the
   health system's name and id come with it when it has one. `openedAt` is when it
   started. `reasonCode` is null on an alert older than the column.
 - **`kind: "failing_streak"`** rows, one per pass that has failed since it last
@@ -674,7 +679,11 @@ firstFailedAt, lastFailedAt, lastErrorCode}`. `check` is `calendar`,
   enough times to become an alert (three attempts over at least ninety minutes),
   so it is the earlier warning.
 - **One `kind: "sync_activity"`** row: `{running: {refresh, calendar},
-runningSince, lastRunFinishedAt, nextScheduledAt: {hourly, fullRefresh}}`.
+runningSince, lastRunFinishedAt, nextScheduledAt: {hourly, fullRefresh},
+lastCronAt: {hourly, fullRefresh, portalKeepalive}}`. `lastCronAt` is when
+  each cron schedule last started, UTC, or null for one not seen since the
+  heartbeat was added; a schedule that has stopped firing shows here first (and
+  as a `cron_stale` alert once it is two runs late).
   `running` is true while a run is open (a row in the run log started within the
   last half hour) or queued, `refresh` for the four-hourly full refresh and
   `calendar` for the hourly pass and everything else that syncs. `runningSince` is
@@ -689,7 +698,8 @@ runningSince, lastRunFinishedAt, nextScheduledAt: {hourly, fullRefresh}}`.
 
 An alert or streak whose health system the owner's policy hides is left out, like
 the health system's own rows. The ones that belong to no health system (`google`,
-`sync`) stay; a phone's (`device`) goes when `hc_sync_status` is denied.
+`sync`, `cron`, `mail`) stay; a phone's (`device`) goes when `hc_sync_status` is
+denied.
 
 ```json
 { "kind": "alert", "alertKind": "sync_failing", "healthSystem": "Example Health",
@@ -700,7 +710,9 @@ the health system's own rows. The ones that belong to no health system (`google`
   "lastFailedAt": "2026-05-31T23:50:00.000Z", "lastErrorCode": "upstream_unavailable" }
 { "kind": "sync_activity", "running": { "refresh": false, "calendar": true },
   "runningSince": "2026-06-01T00:05:00.000Z", "lastRunFinishedAt": "2026-05-31T23:10:00.000Z",
-  "nextScheduledAt": { "hourly": "2026-06-01T01:07:00.000Z", "fullRefresh": "2026-06-01T02:23:00.000Z" } }
+  "nextScheduledAt": { "hourly": "2026-06-01T01:07:00.000Z", "fullRefresh": "2026-06-01T02:23:00.000Z" },
+  "lastCronAt": { "hourly": "2026-06-01T00:07:00.000Z", "fullRefresh": "2026-05-31T22:23:00.000Z",
+    "portalKeepalive": "2026-06-01T00:50:00.000Z" } }
 ```
 
 **`unsupported`** means the health system's FHIR server does not offer that

@@ -134,3 +134,41 @@ describe("SettingsView: portal sign-in limit", () => {
     expect(seen.calls).toBe(3);
   });
 });
+
+function staleInput(wrapper: ReturnType<typeof mount>) {
+  return wrapper.findAll("input[type='number']")[1]!;
+}
+
+function staleSave(wrapper: ReturnType<typeof mount>) {
+  return wrapper
+    .findAll("button")
+    .filter((button) => button.text().includes("Save") && !button.text().includes("Saving"))[1];
+}
+
+describe("SettingsView: phone upload alert hours", () => {
+  it("shows the loaded value and refuses a value outside 1-720", async () => {
+    const { wrapper, api } = await mountView({ settingsDto: settings({ hcUploadStaleHours: 72 }) });
+
+    expect((staleInput(wrapper).element as HTMLInputElement).value).toBe("72");
+    await staleInput(wrapper).setValue(721);
+
+    expect(wrapper.text()).toContain("Must be a whole number from 1 to 720");
+    expect(staleSave(wrapper)?.attributes("disabled")).toBeDefined();
+    expect(api.calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+
+  it("saves only hcUploadStaleHours", async () => {
+    const { wrapper, api } = await mountView({
+      settingsDto: settings({ hcUploadStaleHours: 72 }),
+      onSettingsPut: () => fakeResponse({ body: settings({ hcUploadStaleHours: 24 }) }),
+    });
+
+    await staleInput(wrapper).setValue(24);
+    await staleSave(wrapper)?.trigger("click");
+    await flushPromises();
+
+    const put = api.calls.find((call) => call.url === "/api/settings" && call.method === "PUT");
+    expect(JSON.parse(put?.body ?? "null")).toStrictEqual({ hcUploadStaleHours: 24 });
+    expect(toasts.map((toast) => toast.text)).toContain("Phone upload alert saved.");
+  });
+});

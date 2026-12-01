@@ -179,6 +179,7 @@ export function settings(overrides: Partial<SettingsDto> = {}): SettingsDto {
     syncBackoffUntil: null,
     mcpEnabled: true,
     portalLoginAttemptLimit: 3,
+    hcUploadStaleHours: 48,
     portalApiBasePath: null,
     ...overrides,
   };

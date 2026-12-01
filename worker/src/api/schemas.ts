@@ -193,6 +193,7 @@ export const settingsPatchSchema = z.strictObject({
   syncBackoffUntil: z.string().nullable().optional(),
   mcpEnabled: z.boolean().optional(),
   portalLoginAttemptLimit: z.number().int().min(1).max(20).optional(),
+  hcUploadStaleHours: z.number().int().min(1).max(720).optional(),
 });
 
 /**

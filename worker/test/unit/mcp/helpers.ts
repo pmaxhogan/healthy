@@ -141,6 +141,7 @@ function emptySync(): FakeSync {
       // 2026-06-01T00:07:00Z and 2026-06-01T02:23:00Z, the first fires after NOW.
       nextHourlyAt: NOW + 7 * 60,
       nextFullRefreshAt: NOW + 2 * 3600 + 23 * 60,
+      lastCronAt: { hourly: NOW - 53 * 60, fullRefresh: NOW - 97 * 60, portalKeepalive: NOW - 600 },
     },
   };
 }

@@ -140,6 +140,11 @@ export interface SettingsDto {
   */
   portalLoginAttemptLimit: number;
   /**
+  Hours a paired phone may go without uploading before the `hc_upload_stale`
+  alert opens (it closes itself on the next upload). Whole hours, 1 to 720.
+  */
+  hcUploadStaleHours: number;
+  /**
   The patient-portal login shell's API path prefix, when the deployment needs
   one and discovery could not learn it on its own.
 
@@ -215,9 +220,19 @@ export interface AlertDto {
   /**
   `reconnect`: something to sign in to again. `hc_parked`: a phone's uploads
   set aside. `sync_failing`: a sync that keeps failing though nothing needs
-  signing in to.
+  signing in to. `cron_stale`: a schedule that stopped running or finishing.
+  `hc_upload_stale`: a phone that stopped uploading. `mail_rejected`: a
+  verification code the mail intake probably refused. `hc_stuck`: a phone's
+  uploads that stopped being applied.
   */
-  kind: "reconnect" | "hc_parked" | "sync_failing";
+  kind:
+    | "reconnect"
+    | "hc_parked"
+    | "sync_failing"
+    | "cron_stale"
+    | "hc_upload_stale"
+    | "mail_rejected"
+    | "hc_stuck";
   subject: string;
   healthSystemId: string | null;
   trelloCardId: string | null;

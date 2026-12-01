@@ -56,6 +56,7 @@ import { isAppError } from "../lib/errors.ts";
 import { errorFields, makeLogger } from "../lib/log.ts";
 import { nowSeconds } from "../lib/time.ts";
 
+import { noteCodeMissed } from "./alerts.ts";
 import { runCalendarSync } from "./calendar-sync.ts";
 import {
   OTP_POLL_SECONDS,
@@ -264,6 +265,8 @@ export class PortalSignInRunner extends DurableObject<Env> {
           healthSystemId: job.healthSystemId,
           waitSeconds: OTP_WAIT_SECONDS,
         });
+        // Was mail refused while we waited? Then the code most likely was it.
+        await noteCodeMissed(dbCtx, sendCodeAt, deps.deps);
         return await this.finish(dbCtx, job, "portal_2fa_required", deps);
       }
       return { job: { ...job, polls }, delayMs: OTP_POLL_SECONDS * 1000 };

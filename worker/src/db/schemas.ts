@@ -89,6 +89,16 @@ export const settingSchemas = {
   `PortalAdapterDeps.custom` in `worker/src/ehr/mychart/index.ts`.
   */
   portal_api_base_path: z.string().min(1).max(200).nullable(),
+  /**
+  Hours without an upload from a paired phone before the owner is told.
+
+  A setting because what is normal depends on the phone: one that is switched
+  off overnight, or travelling without data, goes quiet for a day as a matter
+  of course. The default is two days, long enough that a weekend away is not an
+  alert and short enough that a phone that has stopped uploading for good is
+  noticed within the week. The alert resolves itself on the next upload.
+  */
+  hc_upload_stale_hours: z.number().int().min(1).max(720),
 } as const;
 
 export type SettingKey = keyof typeof settingSchemas;
@@ -113,6 +123,7 @@ export const SETTING_DEFAULTS: Settings = {
   mail_sender_allowlist: DEFAULT_MAIL_SENDER_ALLOWLIST_CSV,
   portal_login_attempt_limit: 3,
   portal_api_base_path: null,
+  hc_upload_stale_hours: 48,
 };
 
 export const SETTING_KEYS = Object.keys(settingSchemas) as SettingKey[];

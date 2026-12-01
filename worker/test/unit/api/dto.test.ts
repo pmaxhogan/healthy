@@ -272,6 +272,12 @@ describe("the settings mapping", () => {
     expect(fromSettingsPatch({ mcpEnabled: false })).toStrictEqual({ mcp_enabled: false });
   });
 
+  it("maps hcUploadStaleHours to hc_upload_stale_hours", () => {
+    expect(fromSettingsPatch({ hcUploadStaleHours: 72 })).toStrictEqual({
+      hc_upload_stale_hours: 72,
+    });
+  });
+
   it("accepts a null timezone, which means 'unset', not 'absent'", () => {
     expect(fromSettingsPatch({ timezone: null })).toStrictEqual({ timezone: null });
   });
@@ -301,6 +307,7 @@ describe("the settings mapping", () => {
         windowPastDays: 90,
         mcpEnabled: true,
         portalLoginAttemptLimit: 3,
+        hcUploadStaleHours: 48,
       }),
     );
     const expected = Object.keys(SETTING_DEFAULTS).filter(

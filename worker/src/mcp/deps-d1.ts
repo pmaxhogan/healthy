@@ -530,10 +530,13 @@ function makeSyncControls(repos: Repos, engine: SyncEngine, caller: CallerIdenti
   return {
     async activity(healthSystemIds): Promise<SyncActivity> {
       const now = ctx.now();
-      const [open, lastRunFinishedAt] = await Promise.all([
+      const [open, lastRunFinishedAt, heartbeats] = await Promise.all([
         repos.runLog.listOpen(now - STALE_RUN_SECONDS),
         repos.runLog.lastFinishedAt(),
+        repos.cronHeartbeats.list(),
       ]);
+      const startedAt = (schedule: string): number | null =>
+        heartbeats.find((row) => row.schedule === schedule)?.started_at ?? null;
       // A runner that does not answer (unreachable, mid-reset) must not take the
       // whole status away: what it would have said is unknown, and the caller says so.
       const [calendarQueued, ...refreshQueued] = await Promise.all([
@@ -557,6 +560,11 @@ function makeSyncControls(repos: Repos, engine: SyncEngine, caller: CallerIdenti
         lastRunFinishedAt,
         nextHourlyAt: nextCronRun(CRON_HOURLY, now),
         nextFullRefreshAt: nextCronRun(CRON_FULL_REFRESH, now),
+        lastCronAt: {
+          hourly: startedAt("hourly"),
+          fullRefresh: startedAt("full_refresh"),
+          portalKeepalive: startedAt("portal_keepalive"),
+        },
       };
     },
 

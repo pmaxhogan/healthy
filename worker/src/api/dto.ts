@@ -278,6 +278,7 @@ export function toSettingsDto(settings: Settings): SettingsDto {
     syncBackoffUntil: isoOrNull(settings.sync_backoff_until),
     mcpEnabled: settings.mcp_enabled,
     portalLoginAttemptLimit: settings.portal_login_attempt_limit,
+    hcUploadStaleHours: settings.hc_upload_stale_hours,
     portalApiBasePath: settings.portal_api_base_path,
   };
 }
@@ -309,6 +310,9 @@ export function fromSettingsPatch(patch: Loose<SettingsPatch>): Partial<Settings
   if (patch.mcpEnabled !== undefined) values.mcp_enabled = patch.mcpEnabled;
   if (patch.portalLoginAttemptLimit !== undefined) {
     values.portal_login_attempt_limit = patch.portalLoginAttemptLimit;
+  }
+  if (patch.hcUploadStaleHours !== undefined) {
+    values.hc_upload_stale_hours = patch.hcUploadStaleHours;
   }
   return values;
 }

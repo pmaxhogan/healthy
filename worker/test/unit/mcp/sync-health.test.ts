@@ -323,6 +323,59 @@ describe("get_sync_status: what is wrong right now", () => {
     ]);
   });
 
+  it("reports the silences, with a subject that names no id, and a phone's only with the phone tools", async () => {
+    world.state.syncHealth = {
+      alerts: [
+        {
+          kind: "cron_stale",
+          subject: "cron:hourly",
+          reasonCode: "cron_not_firing",
+          openedAt: NOW - 60,
+        },
+        {
+          kind: "mail_rejected",
+          subject: "mail",
+          reasonCode: "mail_not_allowed",
+          openedAt: NOW - 50,
+        },
+        {
+          kind: "hc_upload_stale",
+          subject: "upload:dev-1",
+          reasonCode: "hc_upload_stale",
+          openedAt: NOW - 40,
+        },
+        {
+          kind: "hc_stuck",
+          subject: "hc_runner:dev-1",
+          reasonCode: "hc_stuck",
+          openedAt: NOW - 30,
+        },
+      ],
+      streaks: [],
+    };
+    await connect();
+
+    const answer = await callTool(world.client, "get_sync_status");
+
+    expect(
+      answer.items
+        .filter((item) => item.kind === "alert")
+        .map((item) => [item.alertKind, item.subject]),
+    ).toStrictEqual([
+      ["cron_stale", "cron"],
+      ["mail_rejected", "mail"],
+      ["hc_upload_stale", "device"],
+      ["hc_stuck", "device"],
+    ]);
+
+    world.state.rules = deny({ rule_type: "tool", target: "hc_sync_status" });
+    await connect();
+    const denied = await callTool(world.client, "get_sync_status");
+    expect(
+      denied.items.filter((item) => item.kind === "alert").map((item) => item.alertKind),
+    ).toStrictEqual(["cron_stale", "mail_rejected"]);
+  });
+
   it("gives one failing_streak row per failing pass", async () => {
     const answer = await callTool(world.client, "get_sync_status");
 
@@ -399,6 +452,11 @@ describe("get_sync_status: what is wrong right now", () => {
         runningSince: iso(NOW - 120),
         lastRunFinishedAt: iso(NOW - 600),
         nextScheduledAt: { hourly: iso(NOW + 7 * 60), fullRefresh: iso(NOW + 2 * 3600 + 23 * 60) },
+        lastCronAt: {
+          hourly: iso(NOW - 53 * 60),
+          fullRefresh: iso(NOW - 97 * 60),
+          portalKeepalive: iso(NOW - 600),
+        },
       },
     ]);
   });
@@ -417,6 +475,7 @@ describe("get_sync_status: what is wrong right now", () => {
       runningSince: null,
       lastRunFinishedAt: null,
       nextScheduledAt: { hourly: null, fullRefresh: null },
+      lastCronAt: { hourly: null, fullRefresh: null, portalKeepalive: null },
     });
     // The rows that are needed exactly then are all still there.
     expect(answer.items.filter((item) => item.kind === "alert")).toHaveLength(4);

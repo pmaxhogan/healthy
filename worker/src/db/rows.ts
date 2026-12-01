@@ -207,9 +207,23 @@ export interface AlertRow {
   /**
   `reconnect`: a grant or session to renew. `hc_parked`: a phone's uploads set
   aside. `sync_failing`: a sync that keeps failing though nothing needs renewing.
+  `cron_stale`: a schedule that stopped starting or finishing. `hc_upload_stale`:
+  a phone that stopped uploading. `mail_rejected`: a verification code that
+  probably bounced off the mail intake. `hc_stuck`: a phone's ingest runner that
+  stopped making progress.
   */
-  kind: "reconnect" | "hc_parked" | "sync_failing";
-  /** 'health_system:<id>', 'portal:<id>', 'google', 'sync' or 'device:<id>'. */
+  kind:
+    | "reconnect"
+    | "hc_parked"
+    | "sync_failing"
+    | "cron_stale"
+    | "hc_upload_stale"
+    | "mail_rejected"
+    | "hc_stuck";
+  /**
+  'health_system:<id>', 'portal:<id>', 'google', 'sync', 'device:<id>',
+  'cron:<schedule>', 'upload:<deviceId>', 'mail' or 'hc_runner:<deviceId>'.
+  */
   subject: string;
   trello_card_id: string | null;
   opened_at: number;

@@ -23,9 +23,10 @@ import { getAllSettings } from "../../db/settings.ts";
 import { isAppError } from "../../lib/errors.ts";
 import { logLine } from "../../lib/log.ts";
 import { DAY_SECONDS } from "../../lib/time.ts";
+import { checkCronsFromRequest } from "../../sync/cron-heartbeat.ts";
 import { isDiscoveryCacheType } from "../../sync/index.ts";
 import { toAlertDto, toRunDto, toSettingsDto } from "../dto.ts";
-import { NO_STORE, apiContext } from "../http.ts";
+import { NO_STORE, afterResponse, apiContext } from "../http.ts";
 
 import { projectGoogle } from "./google.ts";
 import { listHealthSystemDtos } from "./health-systems.ts";
@@ -124,5 +125,8 @@ overviewRouter.get("/", async (c) => {
     },
     settings: toSettingsDto(settings),
   };
+  // The one check that does not depend on a cron firing: see `cron-heartbeat.ts`.
+  // Throttled per isolate, after the response, and it never throws.
+  afterResponse(c, "cron.heartbeat_check", () => checkCronsFromRequest(api.ctx));
   return c.json(overview, 200, NO_STORE);
 });

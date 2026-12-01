@@ -15,6 +15,7 @@ import { makeCtx } from "./client.ts";
 import { makeAlertsRepo } from "./repos/alerts.ts";
 import { makeCalendarEventsRepo } from "./repos/calendar-events.ts";
 import { makeConnectionsRepo } from "./repos/connections.ts";
+import { makeCronHeartbeatsRepo } from "./repos/cron-heartbeats.ts";
 import { makeDevicesRepo } from "./repos/devices.ts";
 import { makeFhirCacheRepo } from "./repos/fhir-cache.ts";
 import { makeFhirSyncStateRepo } from "./repos/fhir-sync-state.ts";
@@ -26,6 +27,7 @@ import { makeHealthSystemsRepo } from "./repos/health-systems.ts";
 import { makeItemChangesRepo } from "./repos/item-changes.ts";
 import { makeLoginAttemptsRepo } from "./repos/login-attempts.ts";
 import { makeMailInboxRepo } from "./repos/mail-inbox.ts";
+import { makeMailRejectionsRepo } from "./repos/mail-rejections.ts";
 import { makeMcpAuditRepo } from "./repos/mcp-audit.ts";
 import { makeMcpMessageRefreshesRepo } from "./repos/mcp-message-refreshes.ts";
 import { makeMcpPolicyRepo } from "./repos/mcp-policy.ts";
@@ -55,6 +57,8 @@ export function makeRepos(ctx: Ctx) {
     itemChanges: makeItemChangesRepo(ctx),
     calendarEvents: makeCalendarEventsRepo(ctx),
     alerts: makeAlertsRepo(ctx),
+    cronHeartbeats: makeCronHeartbeatsRepo(ctx),
+    mailRejections: makeMailRejectionsRepo(ctx),
     syncFailures: makeSyncFailuresRepo(ctx),
     mcpAudit: makeMcpAuditRepo(ctx),
     mcpMessageRefreshes: makeMcpMessageRefreshesRepo(ctx),

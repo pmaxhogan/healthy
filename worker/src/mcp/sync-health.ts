@@ -27,7 +27,14 @@ import type {
 } from "./deps.ts";
 
 /** What an alert or a streak is about, in words that name no id. */
-type SubjectKind = "health_system" | "portal" | "google" | "sync" | "device";
+type SubjectKind = "health_system" | "portal" | "google" | "sync" | "device" | "cron" | "mail";
+
+/**
+The subject heads that are a paired phone: its parked uploads, its uploads that
+stopped arriving, its runner that stopped making progress. All three are
+reported as `device` and dropped with the phone tools.
+*/
+const DEVICE_HEADS: ReadonlySet<string> = new Set(["device", "upload", "hc_runner"]);
 
 /**
 How long a signed-in portal may go without a successful read before the health
@@ -46,13 +53,15 @@ interface ParsedSubject {
 function subjectOf(subject: string): ParsedSubject | null {
   if (subject === "google") return { kind: "google" };
   if (subject === "sync") return { kind: "sync" };
+  if (subject === "mail") return { kind: "mail" };
   const colon = subject.indexOf(":");
   if (colon === -1) return null;
   const head = subject.slice(0, colon);
   const id = subject.slice(colon + 1);
   if (id === "") return null;
   if (head === "health_system" || head === "portal") return { kind: head, healthSystemId: id };
-  return head === "device" ? { kind: "device" } : null;
+  if (head === "cron") return { kind: "cron" };
+  return DEVICE_HEADS.has(head) ? { kind: "device" } : null;
 }
 
 /** The names of the health systems a call may see, by id. */
@@ -150,7 +159,16 @@ export function activityRow(activity: SyncActivity | null) {
       hourly: activity === null ? null : toIso(activity.nextHourlyAt),
       fullRefresh: activity === null ? null : toIso(activity.nextFullRefreshAt),
     },
+    lastCronAt: {
+      hourly: isoOrNull(activity?.lastCronAt.hourly),
+      fullRefresh: isoOrNull(activity?.lastCronAt.fullRefresh),
+      portalKeepalive: isoOrNull(activity?.lastCronAt.portalKeepalive),
+    },
   };
+}
+
+function isoOrNull(seconds: number | null | undefined): string | null {
+  return seconds == null ? null : toIso(seconds);
 }
 
 /** A `resource_sync` row's freshness: how old the last refresh is, and when it counts as stale. */
