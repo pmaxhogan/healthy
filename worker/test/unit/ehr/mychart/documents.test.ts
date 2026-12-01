@@ -31,6 +31,7 @@ import {
 } from "./page-fixtures.ts";
 
 import type { PagesState } from "./page-fixtures.ts";
+import type { DetailPlan } from "../../../../src/ehr/mychart/index.ts";
 
 function load(state: PagesState) {
   return loadPortalDocuments(fakePost(state), () => NONCE);
@@ -155,6 +156,8 @@ describe("loadPortalDocuments: result paging", () => {
       resultsPage([{ n: 2 }], { more: { [LOCAL_ORG]: "WP-24last-3-24x" } }),
       resultsPage([{ n: 3 }]),
     ];
+    for (const n of [1, 2, 3])
+      state.resultDetails.set(resultKey(n), resultDetailsAnswer({ n }, []));
     const done = await load(state);
     const bodies = callsTo(state, PATHS.resultsList).map((call) => call.body);
     expect(bodies).toEqual([
@@ -221,6 +224,41 @@ describe("loadPortalDocuments: opening results", () => {
     expect(done.gaps).toContainEqual({
       part: "result_details",
       reason: "unread_not_opened",
+      count: 1,
+    });
+  });
+
+  it("treats details with no results array as a failure, never as checked with no scans", async () => {
+    const state = documentsState({ results: [{ n: 1 }] });
+    state.resultDetails.set(resultKey(1), { orderName: "x", key: resultKey(1) });
+    const done = await load(state);
+    expect(done.results).toMatchObject([
+      { detailed: false, scans: 0, failure: "portal_parse_failed" },
+    ]);
+    expect(done.gaps).toContainEqual({
+      part: "result_details",
+      reason: "details_failed",
+      count: 1,
+    });
+  });
+
+  it("does not reopen a result whose details failed within the day, and says so", async () => {
+    const probe = await load(documentsState({ results: [{ n: 1 }] }));
+    const firstDigest = probe.results[0]?.listDigest;
+    const state = documentsState({ results: [{ n: 1 }, { n: 2 }] });
+    state.resultDetails.set(resultKey(2), resultDetailsAnswer({ n: 2 }, []));
+    const plan: DetailPlan = {
+      pace: 1,
+      state: (_identity, listDigest) =>
+        Promise.resolve(listDigest === firstDigest ? "failed_recently" : "open"),
+    };
+    const done = await loadPortalDocuments(fakePost(state), () => NONCE, plan);
+    expect(callsTo(state, PATHS.resultDetails).map((call) => call.body.orderKey)).toEqual([
+      resultKey(2),
+    ]);
+    expect(done.gaps).toContainEqual({
+      part: "result_details",
+      reason: "details_failed",
       count: 1,
     });
   });

@@ -36,8 +36,12 @@ CREATE TABLE portal_referrals (
   referral_key     TEXT NOT NULL,
   status           TEXT NOT NULL,
   -- A keyed digest of the identity and the list entry the stored details were
-  -- read for: when the list entry moves, the details are read again.
+  -- read for: when the list entry moves, the details are read again. The
+  -- failed pair is the same digest for a details call that failed, and when:
+  -- that entry's details are not asked for again for a day.
   details_digest   TEXT,
+  details_failed_digest TEXT,
+  details_failed_at INTEGER,
   first_party      INTEGER NOT NULL DEFAULT 1,
   content_hash     TEXT NOT NULL,
   state            TEXT NOT NULL DEFAULT 'active',
@@ -90,13 +94,18 @@ CREATE TABLE portal_documents (
 -- Which test results have been opened to see whether they carry a scan, so each
 -- is opened once (and again only when its list entry changes) rather than every
 -- hour. A result with no scan leaves no `portal_documents` row, so without this
--- the backlog would never drain. Keys and digests only.
+-- the backlog would never drain. A result whose details call failed is held
+-- back a day (`failed_digest`, `failed_at`, and its stable `error_code`), so a
+-- few that always fail cannot spend every pass's pace. Keys, digests, codes.
 CREATE TABLE portal_result_checks (
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
   result_key       TEXT NOT NULL,
-  details_digest   TEXT NOT NULL,
+  details_digest   TEXT,
   scans            INTEGER NOT NULL DEFAULT 0,
-  checked_at       INTEGER NOT NULL,
+  checked_at       INTEGER,
+  failed_digest    TEXT,
+  failed_at        INTEGER,
+  error_code       TEXT,
   PRIMARY KEY (health_system_id, result_key)
 );
 

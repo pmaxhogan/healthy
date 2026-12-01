@@ -6,9 +6,9 @@ The MCP (`worker/src/mcp/portal-page-items.ts`) reads all of it back: the items
 to answer from, `portal_page_sync` to say whether they are current.
 
 Each `plan*` method returns statements rather than writing: the portal pass
-commits a page's items, its sync row (and, once the change registry lands, the
-registry's rows) in one `commit`, so the store can never say one thing and the
-sync row another. The shared write rules -- keys from content, never deleted,
+runs a page's items, then its sync row (and, once the change registry lands,
+the registry's rows beside the items) through one `commit`, so the sync row
+never describes a read whose items did not land. The shared write rules -- keys from content, never deleted,
 only first-party rows ever flagged missing, and only after a complete read --
 are `portal-page-items.ts`'s.
 
@@ -44,6 +44,9 @@ import type {
 import type { Ctx } from "../client.ts";
 import type { PortalPage, PortalPageSyncRow } from "../rows.ts";
 import type { KnownItem, PageItemInput, PlannedItems } from "./portal-page-items.ts";
+
+/** How long a failed details call holds that item's next attempt back. */
+const DETAILS_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
 /** Stored on a page's sync row when the health system's portal has no such page. */
 export const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
@@ -154,7 +157,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
   const referrals = makePageItemStore(ctx, {
     table: "portal_referrals",
-    columns: ["status", "details_digest"],
+    columns: ["status", "details_digest", "details_failed_digest", "details_failed_at"],
   });
   const orders = makePageItemStore(ctx, { table: "portal_orders", columns: [] });
   const documents = makePageItemStore(ctx, {
@@ -227,11 +230,34 @@ export function makePortalPagesRepo(ctx: Ctx) {
     return { referral: merged, digest: typeof digest === "string" ? digest : null };
   };
 
-  const referralInput = async (
+  /** The failed-details pair a referral's row carries after this read. */
+  const failedPair = async (
     healthSystemId: string,
     referral: PortalReferral,
     prior: KnownItem | undefined,
+  ): Promise<[string | null, number | null]> => {
+    if (referral.detailed) return [null, null];
+    if (referral.detailsError !== undefined) {
+      const digest = await referralDetailsDigest(
+        healthSystemId,
+        referral.identity,
+        referral.listDigest,
+      );
+      return [digest, ctx.now()];
+    }
+    const digest = prior?.values.get("details_failed_digest");
+    const at = prior?.values.get("details_failed_at");
+    return [typeof digest === "string" ? digest : null, typeof at === "number" ? at : null];
+  };
+
+  const referralInput = async (
+    healthSystemId: string,
+    read: PortalReferral,
+    prior: KnownItem | undefined,
   ): Promise<PageItemInput<PortalReferral>> => {
+    // The failure code is this read's alone: it steers the row, never the payload.
+    const referral: PortalReferral = { ...read };
+    delete referral.detailsError;
     const { referral: payload, digest } = referral.detailed
       ? {
           referral,
@@ -248,7 +274,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       payload,
       hashed: payload,
       firstParty: true,
-      values: [status, digest],
+      values: [status, digest, ...(await failedPair(healthSystemId, read, prior))],
       status,
     };
   };
@@ -280,6 +306,28 @@ export function makePortalPagesRepo(ctx: Ctx) {
     const now = ctx.now();
     const out: D1PreparedStatement[] = [];
     for (const sighting of load.results) {
+      if (sighting.failure !== undefined) {
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO portal_result_checks
+                 (health_system_id, result_key, failed_digest, failed_at, error_code)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (health_system_id, result_key) DO UPDATE SET
+                 failed_digest = excluded.failed_digest,
+                 failed_at = excluded.failed_at,
+                 error_code = excluded.error_code`,
+            )
+            .bind(
+              healthSystemId,
+              await resultKey(healthSystemId, sighting.identity),
+              await resultDigest(healthSystemId, sighting.identity, sighting.listDigest),
+              now,
+              sighting.failure,
+            ),
+        );
+        continue;
+      }
       if (!sighting.detailed) continue;
       out.push(
         ctx.db
@@ -290,7 +338,10 @@ export function makePortalPagesRepo(ctx: Ctx) {
              ON CONFLICT (health_system_id, result_key) DO UPDATE SET
                details_digest = excluded.details_digest,
                scans = excluded.scans,
-               checked_at = excluded.checked_at`,
+               checked_at = excluded.checked_at,
+               failed_digest = NULL,
+               failed_at = NULL,
+               error_code = NULL`,
           )
           .bind(
             healthSystemId,
@@ -372,19 +423,36 @@ export function makePortalPagesRepo(ctx: Ctx) {
       );
   };
 
-  /** A plan that knows the details digests in one table: one query, then set lookups. */
+  /**
+  A plan from one table's digests: one query, then set lookups. `done` is the
+  digest details were stored for, `failed` the one whose call last failed.
+  */
   const detailPlan = async (
     sql: string,
     healthSystemId: string,
     digest: (identity: string, listDigest: string) => Promise<string>,
     pace: number,
   ): Promise<DetailPlan> => {
-    const rows = await all<{ details_digest: string | null }>(
-      ctx.db.prepare(sql).bind(healthSystemId),
-    );
-    const known = new Set(rows.map((row) => row.details_digest).filter((value) => value !== null));
+    const rows = await all<{
+      done: string | null;
+      failed: string | null;
+      failed_at: number | null;
+    }>(ctx.db.prepare(sql).bind(healthSystemId));
+    const done = new Set<string>();
+    const failed = new Set<string>();
+    const recent = ctx.now() - DETAILS_RETRY_AFTER_SECONDS;
+    for (const row of rows) {
+      if (row.done !== null) done.add(row.done);
+      if (row.failed !== null && row.failed_at !== null && row.failed_at > recent) {
+        failed.add(row.failed);
+      }
+    }
     return {
-      known: async (identity, listDigest) => known.has(await digest(identity, listDigest)),
+      state: async (identity, listDigest) => {
+        const value = await digest(identity, listDigest);
+        if (done.has(value)) return "known";
+        return failed.has(value) ? "failed_recently" : "open";
+      },
       pace,
     };
   };
@@ -393,7 +461,9 @@ export function makePortalPagesRepo(ctx: Ctx) {
     /** Which referrals' details are stored for their current list entry. */
     referralDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
       return detailPlan(
-        "SELECT details_digest FROM portal_referrals WHERE health_system_id = ?",
+        `SELECT details_digest AS done, details_failed_digest AS failed,
+                details_failed_at AS failed_at
+           FROM portal_referrals WHERE health_system_id = ?`,
         healthSystemId,
         (identity, listDigest) => referralDetailsDigest(healthSystemId, identity, listDigest),
         pace,
@@ -403,7 +473,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
     /** Which test results were opened for their current list entry. */
     resultDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
       return detailPlan(
-        "SELECT details_digest FROM portal_result_checks WHERE health_system_id = ?",
+        `SELECT details_digest AS done, failed_digest AS failed, failed_at
+           FROM portal_result_checks WHERE health_system_id = ?`,
         healthSystemId,
         (identity, listDigest) => resultDigest(healthSystemId, identity, listDigest),
         pace,

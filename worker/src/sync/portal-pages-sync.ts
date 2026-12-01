@@ -7,10 +7,10 @@ costs that page's freshness and nothing else -- not the other pages, not the
 visits, not the messages. Never a sign-in of its own, and never a call that
 marks anything read (see `worker/src/ehr/mychart/documents.ts`).
 
-What a page's read leaves behind is one commit: its items (new or changed rows
-sealed, missing ones flagged only after a complete read) and its
-`portal_page_sync` row, so the store and the row that describes it cannot
-disagree (`worker/src/db/repos/portal-pages.ts`).
+What a page's read leaves behind is one `commit`: its items (new or changed
+rows sealed, missing ones flagged only after a complete read), then its
+`portal_page_sync` row, so the row never describes a read whose items did not
+land (`worker/src/db/repos/portal-pages.ts`).
 
 ### Not alerting yet
 

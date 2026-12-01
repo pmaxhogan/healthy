@@ -347,7 +347,8 @@ function statusOf(
     const status: CoverageStatus = "failed";
     return { status, errorCode: sync.lastErrorCode, ...since };
   }
-  if (!sync.complete) return { status: "partial", ...since };
+  // Age first: a page that is always partial (My Documents past its first page)
+  // must still say when its last read is days old.
   const age = sync.lastOkAt === null ? Infinity : now - sync.lastOkAt;
   if (age > PAGES_STALE_AFTER_SECONDS) {
     return {
@@ -356,7 +357,7 @@ function statusOf(
       ...since,
     };
   }
-  return { status: "ok", ...since };
+  return { status: sync.complete ? "ok" : "partial", ...since };
 }
 
 /**

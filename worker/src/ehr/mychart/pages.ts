@@ -93,21 +93,36 @@ export interface PageLoad<T> {
 }
 
 /**
+What storage says about one item's details:
+
+ - `known`: stored for this very list entry, so there is nothing to open.
+ - `failed_recently`: opening them for this list entry failed within the last
+   day. Not tried again until then -- otherwise items that always fail, listed
+   ahead of the rest, would spend every pass's pace and the rest would never be
+   opened -- but still reported as `details_failed`.
+ - `open`: never read for this list entry (new, or the entry changed).
+*/
+type DetailState = "known" | "failed_recently" | "open";
+
+/**
 Which items' details are already stored, so a pass opens only what is new or
 changed. `listDigest` is a digest of the item's list entry: when it moves, the
 details are read again.
 */
 export interface DetailPlan {
-  known(identity: string, listDigest: string): Promise<boolean>;
+  state(identity: string, listDigest: string): Promise<DetailState>;
   /** Details calls one load may make. A pace: the rest are read next pass. */
   pace: number;
 }
 
 /** A plan that knows nothing and opens everything: what a test or a one-off read uses. */
 export const OPEN_EVERYTHING: DetailPlan = {
-  known: () => Promise.resolve(false),
+  state: () => Promise.resolve("open"),
   pace: Infinity,
 };
+
+/** How one paced details call went: its value, or the stable code of its failure. */
+export type DetailOutcome<T> = { read: true; value: T } | { read: false; failure: string | null };
 
 /** POST one JSON endpoint and hand back its parsed body. */
 export type PagePost = (path: string, label: string, body: unknown) => Promise<unknown>;
@@ -264,18 +279,29 @@ export class DetailPace {
     this.budget = pace;
   }
 
-  async read<T>(call: () => Promise<T>): Promise<T | undefined> {
+  /**
+  Make one details call, or say why not. `failure` is the call's own error
+  code, for storage to remember; null when it was not made (the pace was
+  spent, or the session had ended) or the session ended in it.
+  */
+  async read<T>(call: () => Promise<T>): Promise<DetailOutcome<T>> {
     if (this.stopped || this.budget <= 0) {
       addGap(this.gaps, this.part, this.stopped ? "session_ended" : "backfill_pending");
-      return undefined;
+      return { read: false, failure: null };
     }
     this.budget -= 1;
     try {
-      return await call();
+      return { read: true, value: await call() };
     } catch (error) {
       if (sessionGone(error)) this.stopped = true;
       addGap(this.gaps, this.part, this.stopped ? "session_ended" : "details_failed");
-      return undefined;
+      const code = isAppError(error) ? error.code : "internal";
+      return { read: false, failure: this.stopped ? null : code };
     }
+  }
+
+  /** An item skipped because its details failed within the last day: still a gap. */
+  failedRecently(): void {
+    addGap(this.gaps, this.part, "details_failed");
   }
 }

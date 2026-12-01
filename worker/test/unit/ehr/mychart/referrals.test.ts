@@ -74,6 +74,14 @@ describe("loadReferrals: the list", () => {
     expect(referralStatusWord("")).toBe("unknown");
   });
 
+  it("does not call a list the page means to redirect from complete", async () => {
+    const state = referralsState([]);
+    state.answers.set(PATHS.referralList, { ...referralListAnswer([]), shouldRedirect: true });
+    const load = await loadReferrals(fakePost(state));
+    expect(load.complete).toBe(false);
+    expect(load.gaps).toEqual([{ part: "list", reason: "part_failed", count: 1 }]);
+  });
+
   it("an empty list is a complete load of nothing", async () => {
     const state = newState();
     state.answers.set(PATHS.referralList, referralListAnswer([]));
@@ -149,9 +157,9 @@ describe("loadReferrals: the details", () => {
     const seen: string[] = [];
     const load = await loadReferrals(fakePost(state), {
       pace: Infinity,
-      known: (identity) => {
+      state: (identity) => {
         seen.push(identity);
-        return Promise.resolve(identity === `rfl:${referralNumber(1)}`);
+        return Promise.resolve(identity === `rfl:${referralNumber(1)}` ? "known" : "open");
       },
     });
     expect(callsTo(state, PATHS.referralDetails).map((call) => call.body.RflId)).toEqual([
@@ -189,6 +197,27 @@ describe("loadReferrals: the details", () => {
     const load = await loadReferrals(fakePost(state));
     expect(load.items.map((item) => item.detailed)).toEqual([false, true]);
     expect(load.gaps).toEqual([{ part: "details", reason: "details_failed", count: 1 }]);
+  });
+
+  it("holds back details that failed within the day, so the rest still open at the pace", async () => {
+    const state = referralsState([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    const failing = new Set([`rfl:${referralNumber(1)}`, `rfl:${referralNumber(2)}`]);
+    const load = await loadReferrals(fakePost(state), {
+      pace: 1,
+      state: (identity) => Promise.resolve(failing.has(identity) ? "failed_recently" : "open"),
+    });
+    expect(callsTo(state, PATHS.referralDetails).map((call) => call.body.RflId)).toEqual([
+      referralToken(3),
+    ]);
+    expect(load.items.map((item) => item.detailed)).toEqual([false, false, true]);
+    expect(load.gaps).toEqual([{ part: "details", reason: "details_failed", count: 2 }]);
+  });
+
+  it("names a failing details call's code on the item, for storage to hold back", async () => {
+    const state = referralsState([{ n: 1 }]);
+    failPath(state, PATHS.referralDetails, parseFailure(), 1);
+    const load = await loadReferrals(fakePost(state));
+    expect(load.items[0]?.detailsError).toBe("portal_parse_failed");
   });
 
   it("a session ending during the details stops further details calls", async () => {

@@ -7,10 +7,12 @@ It is `portal-messages.ts`'s `record()`, generalised, with two differences that
 matter:
 
  - It PLANS rather than writes. `planItems` returns the statements and a report;
-   the caller commits them in one batch with whatever else belongs in the same
-   commit -- the page's sync row, and later the change registry's rows (see
-   `PageItemReport.observations`). One commit, so a crash cannot leave the items
-   written and the sync row saying otherwise.
+   the caller runs them with whatever else belongs to the same read -- the
+   page's sync row last, and later the change registry's rows (see
+   `PageItemReport.observations`) -- in as few batches as fit. Each statement
+   is idempotent, and the sync row goes last, so a read cut short is simply
+   written again by the next pass, and its sync row never claims a read that
+   did not land.
  - The content hash covers a caller-chosen projection, not the whole payload:
    the portal's fetch handles are per-session tokens, and hashing them would
    make every row look changed after every sign-in.
@@ -85,6 +87,11 @@ interface PageItemObservation {
   reappeared: boolean;
   /** True when the row was written (new or changed), false when it was already current. */
   changed: boolean;
+  /**
+  The item's change-relevant content, canonical JSON without portal handles:
+  what the change registry's `digest()` is computed over. Never logged.
+  */
+  content: string;
 }
 
 interface PageItemReport {
@@ -268,7 +275,13 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
           statements.push(await upsert(healthSystemId, key, item, hash, now));
           report.written += 1;
         }
-        report.observations.push({ key, status: item.status, reappeared, changed: !current });
+        report.observations.push({
+          key,
+          status: item.status,
+          reappeared,
+          changed: !current,
+          content: canonicalJson(item.hashed),
+        });
       }
       if (mayMarkMissing === null) return { statements, report };
       for (const row of stored.values()) {

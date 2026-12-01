@@ -126,6 +126,8 @@ interface ResultSighting {
   /** True when this load opened it, so its scans in `items` are all it has. */
   detailed: boolean;
   scans: number;
+  /** This load's details call failed, with this code: storage holds the next try back a day. */
+  failure?: string;
 }
 
 export interface PortalDocumentsLoad extends PageLoad<PortalDocument> {
@@ -384,6 +386,12 @@ async function listResults(post: PagePost, gaps: PageGap[]): Promise<ListedResul
 }
 
 function scanDocuments(result: ListedResult, identity: string, details: unknown): PortalDocument[] {
+  if (!Array.isArray(own(details, "results"))) {
+    // Not "opened, no scans": that would be remembered as checked.
+    throw new AppError("portal_parse_failed", "the result details carried no results", {
+      endpoint: "ResultDetails",
+    });
+  }
   const scans = records(details, "results").flatMap((entry) => records(entry, "scans"));
   return scans
     .map((scan, index): PortalDocument | null => {
@@ -423,9 +431,10 @@ async function skipReason(
   result: ListedResult,
   identity: string,
   plan: DetailPlan,
-): Promise<"unread_not_opened" | "known" | null> {
+): Promise<"unread_not_opened" | "known" | "failed_recently" | null> {
   if (!result.read) return "unread_not_opened";
-  return (await plan.known(identity, result.listDigest)) ? "known" : null;
+  const state = await plan.state(identity, result.listDigest);
+  return state === "open" ? null : state;
 }
 
 async function loadResultScans(
@@ -443,15 +452,24 @@ async function loadResultScans(
   const pace = new DetailPace(plan.pace, gaps, "result_details");
   for (const [index, result] of listed.entries()) {
     const identity = identities.at(index) ?? "";
-    const sighting = { identity, listDigest: result.listDigest, detailed: false, scans: 0 };
+    const sighting: ResultSighting = {
+      identity,
+      listDigest: result.listDigest,
+      detailed: false,
+      scans: 0,
+    };
     pass.sightings.push(sighting);
     const skip = await skipReason(result, identity, plan);
     if (skip === "known") continue;
+    if (skip === "failed_recently") {
+      pace.failedRecently();
+      continue;
+    }
     if (skip !== null) {
       addGap(gaps, "result_details", skip);
       continue;
     }
-    const scans = await pace.read(async () =>
+    const outcome = await pace.read(async () =>
       scanDocuments(
         result,
         identity,
@@ -464,10 +482,13 @@ async function loadResultScans(
         }),
       ),
     );
-    if (scans === undefined) continue;
-    pass.items.push(...scans);
+    if (!outcome.read) {
+      if (outcome.failure !== null) sighting.failure = outcome.failure;
+      continue;
+    }
+    pass.items.push(...outcome.value);
     sighting.detailed = true;
-    sighting.scans = scans.length;
+    sighting.scans = outcome.value.length;
   }
   return pass;
 }

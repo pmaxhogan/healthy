@@ -100,6 +100,7 @@ const DOCUMENTS = [
       fileExtension: undefined,
       unread: false,
       department: DEPARTMENT,
+      author: CLINICIAN,
       date: "2026-01-02",
       handle: { letterId: "WP-24let-0001-24x" },
     }),
@@ -324,6 +325,16 @@ describe("coverage of the portal pages", () => {
     ]);
   });
 
+  it("calls an old read stale even when its list was never proven whole", async () => {
+    world.state.pageSync = [
+      pageSync(HEALTH_SYSTEM_A, "documents", NOW - 30 * 3600, { complete: false }),
+    ];
+
+    const answer = await callTool(world.client, "get_portal_documents");
+
+    expect(answer.coverage?.[0]).toMatchObject({ status: "stale", ageHours: 30 });
+  });
+
   it("calls a health system with no portal, or a portal without the page, unsupported", async () => {
     world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
       healthSystem.id === HEALTH_SYSTEM_B ? { ...healthSystem, portal: null } : healthSystem,
@@ -371,8 +382,12 @@ describe("the portal pages under the owner's rules", () => {
 
     const referrals = await callTool(world.client, "get_referrals");
     const orders = await callTool(world.client, "get_portal_orders");
+    const documents = await callTool(world.client, "get_portal_documents");
 
-    for (const answer of [referrals, orders]) expect(answer.text).not.toContain(CLINICIAN);
+    for (const answer of [referrals, orders, documents]) {
+      expect(answer.text).not.toContain(CLINICIAN);
+    }
+    expect(documents.items.find((item) => item.id === "let-1")).not.toHaveProperty("author");
     const open = referrals.items.find((item) => item.id === "rfl-open");
     expect(open?.referredBy).toStrictEqual({ department: "Example Family Medicine" });
     expect(referrals.warnings).toContain("policy_reference_display_removed:Practitioner");

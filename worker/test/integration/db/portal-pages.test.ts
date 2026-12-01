@@ -188,7 +188,13 @@ describe("portal page storage", () => {
     );
     expect(read).toMatchObject({ written: 1, unchanged: 0 });
     expect(read.observations).toStrictEqual([
-      { key: expect.any(String) as string, status: "read", reappeared: false, changed: true },
+      {
+        key: expect.any(String) as string,
+        status: "read",
+        reappeared: false,
+        changed: true,
+        content: expect.not.stringContaining("WP-24") as string,
+      },
     ]);
   });
 
@@ -239,12 +245,12 @@ describe("portal page storage", () => {
     const repos = testRepos();
     const healthSystemId = await seedHealthSystem(repos);
     const before = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
-    expect(await before.known("rfl:200000001", "list-1")).toBe(false);
+    expect(await before.state("rfl:200000001", "list-1")).toBe("open");
 
     await storeReferrals(repos, healthSystemId, [referral(DETAILS)]);
     const plan = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
-    expect(await plan.known("rfl:200000001", "list-1")).toBe(true);
-    expect(await plan.known("rfl:200000001", "list-2")).toBe(false);
+    expect(await plan.state("rfl:200000001", "list-1")).toBe("known");
+    expect(await plan.state("rfl:200000001", "list-2")).toBe("open");
 
     const unchanged = await storeReferrals(repos, healthSystemId, [referral()]);
     expect(unchanged).toMatchObject({ written: 0, unchanged: 1 });
@@ -269,6 +275,48 @@ describe("portal page storage", () => {
     expect(status?.status).toBe("closed");
   });
 
+  it("holds a failed details call back for a day, keeping what was stored", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    await storeReferrals(repos, healthSystemId, [referral(DETAILS)]);
+    const changed = { listDigest: "list-2", statusCode: "6", statusText: "Closed" };
+    await storeReferrals(repos, healthSystemId, [
+      referral({ ...changed, detailsError: "portal_parse_failed" }),
+    ]);
+    await storeDocuments(
+      repos,
+      healthSystemId,
+      load(
+        [],
+        [
+          {
+            identity: RESULT,
+            listDigest: "r-1",
+            detailed: false,
+            scans: 0,
+            failure: "portal_parse_failed",
+          },
+        ],
+      ),
+    );
+
+    const referrals = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    const results = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    expect(await referrals.state("rfl:200000001", "list-2")).toBe("failed_recently");
+    expect(await results.state(RESULT, "r-1")).toBe("failed_recently");
+    const [stored] = await repos.portalPages.listReferrals(healthSystemId);
+    // The older details stay, and the failure code never reaches the payload.
+    expect(stored?.payload).toMatchObject({ specialty: "Physical Therapy", statusCode: "6" });
+    expect(stored?.payload).not.toHaveProperty("detailsError");
+
+    time.advance(24 * 3600 + 1);
+    const later = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    const laterResults = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    expect(await later.state("rfl:200000001", "list-2")).toBe("open");
+    expect(await laterResults.state(RESULT, "r-1")).toBe("open");
+  });
+
   it("keeps a result's scans until the result leaves the list or is reopened without them", async () => {
     const repos = testRepos();
     const healthSystemId = await seedHealthSystem(repos);
@@ -276,8 +324,8 @@ describe("portal page storage", () => {
     await storeDocuments(repos, healthSystemId, load([scan(1), scan(2)], [first]));
 
     const plan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
-    expect(await plan.known("res:a#1", "r-1")).toBe(true);
-    expect(await plan.known("res:a#1", "r-2")).toBe(false);
+    expect(await plan.state("res:a#1", "r-1")).toBe("known");
+    expect(await plan.state("res:a#1", "r-2")).toBe("open");
 
     // Listed but not reopened: its scans stay.
     const quiet = await storeDocuments(

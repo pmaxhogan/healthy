@@ -97,6 +97,11 @@ export interface PortalReferral {
   authorizationCount?: number;
   /** True when this load read the referral's details. */
   detailed: boolean;
+  /**
+  This load's details call failed, with this code. Read by storage to hold
+  the next attempt back for a day; never stored in the payload.
+  */
+  detailsError?: string;
 }
 
 /** A service string: `"12345 - What it is"` -> code and description. */
@@ -234,24 +239,38 @@ export async function loadReferrals(
   const entries = records(answer, "referralList");
   const gaps: PageGap[] = [];
   addGap(gaps, "list", "unparsed", list.length - entries.length);
+  // The page's own script navigates elsewhere on this flag: whatever list came
+  // with it is not one to trust as the whole (captured false on every portal).
+  if (bool(answer, "shouldRedirect")) addGap(gaps, "list", "part_failed");
   const rows = await listed(entries, bool(answer, "canSeeAuthorizations"));
 
   let requests = 1;
+  const counted: PagePost = (path, label, body) => {
+    requests += 1;
+    return post(path, label, body);
+  };
   const pace = new DetailPace(plan.pace, gaps, "details");
   const items: PortalReferral[] = [];
-  for (const { referral, token } of rows) {
-    if (token === "" || (await plan.known(referral.identity, referral.listDigest))) {
-      items.push(referral);
-      continue;
-    }
-    const detailed = await pace.read(async () => {
-      requests += 1;
-      return withDetails(
-        referral,
-        await post(PATHS.referralDetails, "ReferralDetails", { RflId: token, GetFullRFL: true }),
-      );
-    });
-    items.push(detailed ?? referral);
-  }
+  for (const row of rows) items.push(await withPlannedDetails(row, counted, plan, pace));
   return { items, complete: listComplete(gaps), gaps, requests };
+}
+
+/** One listed referral, with its details when the plan and the pace say to read them. */
+async function withPlannedDetails(
+  { referral, token }: ListedReferral,
+  post: PagePost,
+  plan: DetailPlan,
+  pace: DetailPace,
+): Promise<PortalReferral> {
+  const state = token === "" ? "known" : await plan.state(referral.identity, referral.listDigest);
+  if (state === "failed_recently") pace.failedRecently();
+  if (state !== "open") return referral;
+  const outcome = await pace.read(async () =>
+    withDetails(
+      referral,
+      await post(PATHS.referralDetails, "ReferralDetails", { RflId: token, GetFullRFL: true }),
+    ),
+  );
+  if (outcome.read) return outcome.value;
+  return outcome.failure === null ? referral : { ...referral, detailsError: outcome.failure };
 }
