@@ -86,6 +86,26 @@ line `portal.messages_failed` names the portal request as a fixed label
 (`endpoint`, never a URL), and `portal.messages_session_retried` says how the
 second read went.
 
+A MyChart portal's Message Center can also come back without a linked
+organisation's summary (`external_org_unsummarised`), which is seen on sessions
+hours old and not right after a sign-in. The cause is inferred, not measured: a
+browser loads the Home page's item feed (`MixedItemFeed`) and this client did
+not. So when a folder's first page is missing a linked organisation, the read
+loads that feed once (read-only, logging the linked organisations' flags as
+counts in `portal.messages.linked_status`) and reads the folder once more;
+`portal.messages.linked_retry` says how many folders were retried and how many
+`recovered` (`outcome: external_org_recovered` when all were). The read also
+asks the portal for its folders' totals (`GetFoldersList`) and logs each beside
+what it listed (`portal.messages.folder_total`, `listed` and `total`): whether
+that total counts what the read lists has been checked on one small folder only,
+so a shortfall is logged, not yet recorded as a gap. A feed load or re-read that
+fails never fails the read: the first answer stands, with its gap.
+After a deploy, the share of reads with `external_org_unsummarised` and the
+`recovered` counts are what confirm or refute the feed hypothesis. The
+ten-minute keepalive is unchanged: the page's own `Home/KeepAlive` is not a
+like-for-like replacement for the `Home` load it makes (it answers an
+anonymous session too, see `isSessionAlive`), so it was not swapped in.
+
 ## Backoff on 429
 
 A rate limit from _any_ health system, or from Google, backs off _every_

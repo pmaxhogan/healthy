@@ -9,8 +9,9 @@
 
 import { describe, expect, it } from "vitest";
 
-import { loadMessageCenter } from "../../../../src/ehr/mychart/messages.ts";
+import { linkedStatusOf, loadMessageCenter } from "../../../../src/ehr/mychart/messages.ts";
 import { MESSAGE_FOLDERS, PATHS } from "../../../../src/ehr/mychart/wire.ts";
+import { AppError } from "../../../../src/lib/errors.ts";
 
 import {
   DOCTOR_KEY,
@@ -25,7 +26,6 @@ import {
   messageCenter,
 } from "./message-fixtures.ts";
 
-import type { AppError } from "../../../../src/lib/errors.ts";
 import type { FixtureConversation, MessageCenterState } from "./message-fixtures.ts";
 
 const NONCE = "0123456789abcdef0123456789abcdef";
@@ -330,5 +330,174 @@ describe("loadMessageCenter parsing", () => {
     const { threads } = await load(state);
 
     expect(threads[0]?.messages.map((entry) => entry.unread)).toStrictEqual([true, false]);
+  });
+});
+
+// A session hours old stops getting a linked organisation's summaries
+// (`external_org_unsummarised`). The hypothesis under test: the Home feed load a
+// browser does, and this client did not, brings them back. And the portal's own
+// folder totals as a second opinion on a read that thinks it is complete.
+function linkedState() {
+  return messageCenter({
+    organizations: [
+      { id: LOCAL_ORG, name: "Example Health", local: true },
+      { id: EXTERNAL_ORG, name: "Other Example Clinic", local: false },
+    ],
+    pageSize: 10,
+    conversations: [...many(LOCAL_ORG, 1, 2, "local"), ...many(EXTERNAL_ORG, 1, 1, "ext")],
+  });
+}
+
+/** The fixture's answers, minus the linked organisation's summaries for the first `drop` list pages. */
+function dropping(
+  state: MessageCenterState,
+  drop: number,
+  extra: { totals?: Record<number, number>; foldersError?: Error } = {},
+) {
+  let lists = 0;
+  let refreshes = 0;
+  const deps = {
+    post: (path: string, _label: string, body: unknown) => {
+      if (path === PATHS.conversationFolders) {
+        if (extra.foldersError !== undefined) return Promise.reject(extra.foldersError);
+        return Promise.resolve({
+          folders: Object.entries(extra.totals ?? {}).map(([tag, totalCount]) => ({
+            tag: Number(tag),
+            badgeCount: 0,
+            totalCount,
+          })),
+        });
+      }
+      const answer = answerMessageCenter(state, path, body as Record<string, unknown>);
+      if (path !== PATHS.conversationList) return Promise.resolve(answer);
+      lists += 1;
+      return lists > drop
+        ? Promise.resolve(answer)
+        : Promise.resolve({ ...(answer as Record<string, unknown>), externalSummaries: {} });
+    },
+    nonce: () => NONCE,
+    refreshLinked: () => {
+      refreshes += 1;
+      return Promise.resolve();
+    },
+  };
+  return { deps, refreshes: () => refreshes };
+}
+
+describe("loadMessageCenter, linked organisations and folder totals", () => {
+  it("reloads the Home feed once and reads the folder again, and a cure leaves no gap", async () => {
+    const state = linkedState();
+    const run = dropping(state, 1);
+
+    const result = await loadMessageCenter(run.deps);
+
+    expect(run.refreshes()).toBe(1);
+    expect(result.complete).toBe(true);
+    expect(result.gaps).toStrictEqual([]);
+    expect(result.linkedRetries).toStrictEqual([{ folder: "conversations", cured: true }]);
+    expect(result.threads).toHaveLength(3);
+  });
+
+  it("keeps the gap when the second read is still short, loading the feed once for the whole read", async () => {
+    const state = linkedState();
+    // Every list page of every folder comes back without the linked summaries.
+    const run = dropping(state, 1000);
+
+    const result = await loadMessageCenter(run.deps);
+
+    expect(run.refreshes()).toBe(1);
+    expect(result.complete).toBe(false);
+    expect(result.gaps.every((gap) => gap.reason === "external_org_unsummarised")).toBe(true);
+    expect(result.linkedRetries?.every((retry) => !retry.cured)).toBe(true);
+    expect(result.linkedRetries).toHaveLength(MESSAGE_FOLDERS.length);
+  });
+
+  it("asks nothing more where the portal has no Home feed to load", async () => {
+    const state = linkedState();
+    const run = dropping(state, 1);
+    const result = await loadMessageCenter({ post: run.deps.post, nonce: run.deps.nonce });
+
+    expect(result.linkedRetries).toBeUndefined();
+    expect(result.gaps).toStrictEqual([
+      { folder: "conversations", reason: "external_org_unsummarised", count: 1 },
+    ]);
+  });
+
+  it("reports each folder's listed conversations beside the portal's own total, judging nothing", async () => {
+    const state = linkedState();
+    const run = dropping(state, 0, { totals: { 1: 5, 6: 0 } });
+
+    const result = await loadMessageCenter(run.deps);
+
+    // Whether the total counts what the read lists is not yet known on a large
+    // folder, so a shortfall is reported, not called a gap.
+    expect(result.complete).toBe(true);
+    expect(result.gaps).toStrictEqual([]);
+    expect(result.folderCounts).toStrictEqual([
+      { folder: "conversations", listed: 3, total: 5 },
+      { folder: "automated", listed: 0, total: 0 },
+    ]);
+  });
+
+  it("reads on without the totals when they cannot be had, a dead session included", async () => {
+    const expired = new AppError("portal_session_expired", "bounced to the login page");
+    for (const foldersError of [new Error("not this time"), expired]) {
+      const run = dropping(linkedState(), 0, { foldersError });
+      const result = await loadMessageCenter(run.deps);
+      expect(result.complete).toBe(true);
+      expect(result.threads).toHaveLength(3);
+      expect(result.folderCounts).toBeUndefined();
+    }
+  });
+
+  it("keeps the first answer and its gap when the feed load or the re-read fails", async () => {
+    const state = linkedState();
+    const run = dropping(state, 1);
+    const failing = {
+      ...run.deps,
+      refreshLinked: () =>
+        Promise.reject(new AppError("portal_session_expired", "bounced to the login page")),
+    };
+
+    const result = await loadMessageCenter(failing);
+
+    expect(result.threads).toHaveLength(3);
+    expect(result.gaps).toStrictEqual([
+      { folder: "conversations", reason: "external_org_unsummarised", count: 1 },
+    ]);
+    expect(result.linkedRetries).toStrictEqual([
+      { folder: "conversations", cured: false, failed: true },
+    ]);
+  });
+});
+
+describe("linkedStatusOf", () => {
+  it("counts the linked organisations' flags and keeps nothing else of the feed", () => {
+    const status = linkedStatusOf({
+      SingleItemFeedViewModels: [{ FeedItems: [{ SubjectDisplayText: "never read" }] }],
+      FailedConnectionsMessage: "Some of your accounts could not be loaded",
+      LinkedAccountsViewModel: {
+        ExternalAlertsList: [
+          { IsLoadingFailed: true, IsWaitingForResponse: false, HasAlerts: false },
+          { IsLoadingFailed: false, IsWaitingForResponse: true, HasAlerts: true },
+          { IsLoadingFailed: false, IsWaitingForResponse: false, HasAlerts: false },
+        ],
+      },
+    });
+
+    expect(status).toStrictEqual({
+      organisations: 3,
+      loadingFailed: 1,
+      waiting: 1,
+      withAlerts: 1,
+      failedConnections: true,
+    });
+    expect(linkedStatusOf("not a feed")).toStrictEqual({
+      organisations: 0,
+      loadingFailed: 0,
+      waiting: 0,
+      withAlerts: 0,
+      failedConnections: false,
+    });
   });
 });

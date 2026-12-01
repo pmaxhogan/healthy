@@ -49,6 +49,7 @@ import {
   visitsListPage,
 } from "./fixtures.ts";
 import {
+  EXTERNAL_ORG,
   LOCAL_ORG,
   NURSE_KEY,
   answerMessageCenter,
@@ -1247,6 +1248,89 @@ describe("loadMessages", () => {
     });
 
     await expect(codeOf(client(stub).loadMessages())).resolves.toBe("portal_session_expired");
+  });
+});
+
+describe("loadMessages, a linked organisation's summary missing", () => {
+  it("loads the Home feed as the page does, reads the folder again, and logs the outcome as counts", async () => {
+    const lines: string[] = [];
+    const logger = makeLogger(
+      {},
+      {
+        sink: (_level, line) => {
+          lines.push(line);
+        },
+      },
+    );
+    const state = messageCenter({
+      organizations: [
+        { id: LOCAL_ORG, name: "Example Health", local: true },
+        { id: EXTERNAL_ORG, name: "Other Example Clinic", local: false },
+      ],
+      conversations: [
+        {
+          id: "c1",
+          organizationId: EXTERNAL_ORG,
+          tag: 1,
+          subject: "Invented subject",
+          messages: [message("m1", 1, { empKey: NURSE_KEY })],
+        },
+      ],
+    });
+    const fed = { done: false };
+    const prefix = "/MyChart/";
+    const stub = stubPortal((call) => {
+      const path = new URL(call.url).pathname;
+      if (path === "/MyChart/Visits/VisitsList" && call.method === "GET") {
+        return html(visitsListPage());
+      }
+      if (path === "/MyChart/MixedItemFeed" && call.method === "POST") {
+        fed.done = true;
+        return json({
+          SingleItemFeedViewModels: [],
+          LinkedAccountsViewModel: {
+            ExternalAlertsList: [{ IsLoadingFailed: true, IsWaitingForResponse: false }],
+          },
+        });
+      }
+      if (call.method === "POST" && path.startsWith(`${prefix}api/conversations/`)) {
+        const body = JSON.parse(call.body ?? "{}") as Record<string, unknown>;
+        const answer = answerMessageCenter(state, path.slice(prefix.length), body);
+        // Until the feed is loaded, the list comes back without the linked summary.
+        const short = !fed.done && path.endsWith("GetConversationList");
+        return json(
+          short ? { ...(answer as Record<string, unknown>), externalSummaries: {} } : answer,
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    const portal = createMyChartClient({
+      endpoint: ENDPOINT,
+      jar: new CookieJar({ now: () => T0 }),
+      fetchImpl: stub.fetchImpl,
+      logger,
+      now: () => T0,
+      random: () => 0.5,
+    });
+
+    const result = await portal.loadMessages();
+
+    expect(result.complete).toBe(true);
+    const feed = find(stub, "POST", "/MixedItemFeed");
+    expect(feed?.headers["x-requested-with"]).toBe("XMLHttpRequest");
+    expect(feed?.headers.__requestverificationtoken).toBe(TOKEN_2);
+    expect(new URLSearchParams(feed?.body ?? "").get("timeZone")).toBe("UTC");
+    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.find((event) => event.event === "portal.messages.linked_status")).toMatchObject({
+      organisations: 1,
+      loadingFailed: 1,
+    });
+    expect(events.find((event) => event.event === "portal.messages.linked_retry")).toMatchObject({
+      outcome: "external_org_recovered",
+      retried: 1,
+      recovered: 1,
+    });
+    expect(lines.join(" ")).not.toContain("Other Example Clinic");
   });
 });
 

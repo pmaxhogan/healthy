@@ -123,6 +123,24 @@ export const PATHS = {
   */
   conversationOrganizations: "api/conversations/GetOrganizations",
   /**
+  [confirmed from capture, 2026-12] The Message Center's folders, each with its
+  `tag` and the portal's own `totalCount` of conversations in it (local and
+  linked organisations together). JSON in (an empty object), JSON out
+  (`folders`). Read-only: what the page calls as it opens. Used as an
+  independent completeness check on a read.
+  */
+  conversationFolders: "api/conversations/GetFoldersList",
+  /**
+  [confirmed from capture, 2026-12] The Home page's item feed, an XHR form POST
+  (`timeZone`) with the antiforgery header. Its answer carries the only
+  per-linked-organisation status the portal exposes
+  (`LinkedAccountsViewModel.ExternalAlertsList[]`: `IsLoadingFailed`,
+  `IsWaitingForResponse`, `HasAlerts`). Read-only. Loaded only when a Message
+  Center list came back without a linked organisation's summary: see
+  `worker/src/ehr/mychart/messages.ts`.
+  */
+  homeFeed: "MixedItemFeed",
+  /**
   [confirmed from capture] One page of one folder's conversations, each with
   its newest (up to five) messages. Paged per organisation.
   */

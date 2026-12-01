@@ -149,6 +149,19 @@ export interface PortalMessagesResult {
   gaps: MessageGap[];
   /** List and message pages read, for the log line. */
   pages: number;
+  /**
+  Each folder whose first page came back without a linked organisation's
+  summary and was read again after the Home feed load (MyChart only), and
+  whether that cured it. Absent when nothing was retried.
+  */
+  linkedRetries?: { folder: string; cured: boolean; failed?: boolean }[];
+  /**
+  Per folder (MyChart only): the conversations the read listed, against the
+  portal's own `totalCount` for it. Reported for the log, not judged: whether
+  that total counts what the read lists has been confirmed on one small folder
+  only, so a shortfall is not yet called a gap.
+  */
+  folderCounts?: { folder: string; listed: number; total: number }[];
 }
 
 /** POST one Message Center endpoint and hand back its parsed JSON. */
@@ -158,6 +171,14 @@ export interface LoadMessagesDeps {
   post: MessageCenterPost;
   /** 32 hex characters per request. Injected so a test can pin it. */
   nonce: () => string;
+  /**
+  Load the Home page's item feed, as the page itself does (read-only), when a
+  folder's first page came back without a linked organisation's summary. A
+  hypothesis, not a known cure: a session hours old stops getting those
+  summaries, and the feed load is what a browser does that this client did
+  not. Called at most once a read; absent where the portal has no such page.
+  */
+  refreshLinked?: () => Promise<void>;
 }
 
 // --- reading untrusted JSON ----------------------------------------------------
@@ -195,6 +216,36 @@ function keyed(value: unknown, key: string): Map<string, unknown> {
 
 function parseFailure(message: string, details: Record<string, unknown> = {}): AppError {
   return new AppError("portal_parse_failed", message, { endpoint: "MessageCenter", ...details });
+}
+
+// --- linked organisations ---------------------------------------------------------
+
+/** What the Home feed says about the linked organisations: counts only. */
+export interface LinkedStatus {
+  organisations: number;
+  loadingFailed: number;
+  waiting: number;
+  withAlerts: number;
+  /** The feed carried a failed-connections message (its text is never kept). */
+  failedConnections: boolean;
+}
+
+/**
+The per-linked-organisation flags of a Home feed answer
+(`LinkedAccountsViewModel.ExternalAlertsList[]`), as counts. Nothing else of the
+feed -- its items are the owner's -- is read at all.
+*/
+export function linkedStatusOf(feed: unknown): LinkedStatus {
+  const linked = own(feed, "LinkedAccountsViewModel");
+  const entries = records(linked, "ExternalAlertsList");
+  const message = own(feed, "FailedConnectionsMessage");
+  return {
+    organisations: entries.length,
+    loadingFailed: entries.filter((entry) => bool(entry, "IsLoadingFailed")).length,
+    waiting: entries.filter((entry) => bool(entry, "IsWaitingForResponse")).length,
+    withAlerts: entries.filter((entry) => bool(entry, "HasAlerts")).length,
+    failedConnections: typeof message === "string" && message.trim() !== "",
+  };
 }
 
 // --- paging ---------------------------------------------------------------------
@@ -264,6 +315,12 @@ interface Crawl {
   /** Why it is not, by (folder, reason). */
   gaps: Map<string, MessageGap>;
   pages: number;
+  /** The Home feed has been loaded in this read (at most once). */
+  linkedRefreshed: boolean;
+  /** Folders read again after it, and whether that cured them (or the retry failed). */
+  linkedRetries: { folder: string; cured: boolean; failed?: boolean }[];
+  /** Per folder: conversations listed against the portal's own total, when it gave one. */
+  folderCounts: { folder: string; listed: number; total: number }[];
 }
 
 /** Note that a read came up short, once per (folder, reason), summing the counts. */
@@ -317,33 +374,93 @@ function addConversations(crawl: Crawl, page: unknown, folder: MessageFolder): n
   return added;
 }
 
-/** Every page of one folder, every organisation, to the end. */
+/** The conversation keys of one page, each as `addConversations` keys it. */
+function conversationKeys(page: unknown): string[] {
+  return records(page, "conversations").map(
+    (conversation) => `${str(conversation, "organizationId")}\u{0}${str(conversation, "hthId")}`,
+  );
+}
+
+/**
+The first page of a folder, with one second chance when it came back without a
+linked organisation's summary: the Home feed is loaded (once a read) and the
+page asked for again (once a folder). Whatever the second answer says stands.
+*/
+async function firstPage(
+  deps: LoadMessagesDeps,
+  crawl: Crawl,
+  folder: MessageFolder,
+  ask: () => Promise<unknown>,
+  externalIds: readonly string[],
+): Promise<unknown> {
+  let page = await ask();
+  crawl.pages += 1;
+  let missing = unsummarised(page, externalIds);
+  if (missing > 0 && deps.refreshLinked !== undefined) {
+    try {
+      if (!crawl.linkedRefreshed) {
+        crawl.linkedRefreshed = true;
+        await deps.refreshLinked();
+      }
+      const again = await ask();
+      crawl.pages += 1;
+      const stillMissing = unsummarised(again, externalIds);
+      // Only a better answer replaces the first: never trade it for a worse one.
+      if (stillMissing < missing) {
+        page = again;
+        missing = stillMissing;
+      }
+      crawl.linkedRetries.push({ folder, cured: missing === 0 });
+    } catch {
+      // The retry is a hypothesis under test, and must never cost the read what
+      // it already had: the first answer stands, with its gap.
+      crawl.linkedRetries.push({ folder, cured: false, failed: true });
+    }
+  }
+  if (missing > 0) noteGap(crawl, folder, "external_org_unsummarised", missing);
+  return page;
+}
+
+/**
+Every page of one folder, every organisation, to the end. Returns how many
+distinct conversations the folder's pages listed, for `GetFoldersList`'s
+totals to be checked against.
+*/
 async function crawlFolder(
   deps: LoadMessagesDeps,
   crawl: Crawl,
   tag: number,
   folder: MessageFolder,
-): Promise<void> {
+): Promise<number> {
   const externalIds = [...crawl.organizations].filter(([, org]) => !org.local).map(([id]) => id);
   let local: LoadParams | undefined = FIRST_PAGE;
   let external = new Map(
     externalIds.map((id) => [id, new Map([["communicationCenter", FIRST_PAGE]])]),
   );
+  const listed = new Set<string>();
   let first = true;
   while (first || local !== undefined || external.size > 0) {
-    const page = await deps.post(PATHS.conversationList, "GetConversationList", {
+    const body = {
       tag,
       localLoadParams: local ?? null,
       externalLoadParams: externalBody(external),
       searchQuery: "",
       [PAGE_NONCE_KEY]: deps.nonce(),
-    });
-    crawl.pages += 1;
+    };
+    const ask = (): Promise<unknown> =>
+      deps.post(PATHS.conversationList, "GetConversationList", {
+        ...body,
+        [PAGE_NONCE_KEY]: deps.nonce(),
+      });
+    let page: unknown;
     if (first) {
-      const missing = unsummarised(page, externalIds);
-      if (missing > 0) noteGap(crawl, folder, "external_org_unsummarised", missing);
+      page = await firstPage(deps, crawl, folder, ask, externalIds);
+    } else {
+      page = await ask();
+      crawl.pages += 1;
     }
     first = false;
+    for (const key of conversationKeys(page)) listed.add(key);
     mergeInto(crawl.users, page, "users");
     mergeInto(crawl.viewers, page, "viewers");
     const added = addConversations(crawl, page, folder);
@@ -356,6 +473,32 @@ async function crawlFolder(
     local = nextLocal;
     external = nextExt;
   }
+  return listed.size;
+}
+
+/**
+The portal's own count of conversations per folder tag (`GetFoldersList`), or
+null when it cannot be had, for any reason: what it feeds is a second opinion
+for the log, and a read must not fail for want of it (a dead session is found
+by the read's next request anyway). Anything but a non-negative integer is
+skipped.
+*/
+async function folderTotals(deps: LoadMessagesDeps): Promise<Map<number, number> | null> {
+  let answer: unknown;
+  try {
+    answer = await deps.post(PATHS.conversationFolders, "GetFoldersList", {});
+  } catch {
+    return null;
+  }
+  const totals = new Map<number, number>();
+  for (const folder of records(answer, "folders")) {
+    const tag = own(folder, "tag");
+    const total = own(folder, "totalCount");
+    if (typeof tag === "number" && Number.isSafeInteger(total) && (total as number) >= 0) {
+      totals.set(tag, total as number);
+    }
+  }
+  return totals;
 }
 
 /** The earliest delivery instant among some messages: where the next older page starts. */
@@ -523,8 +666,16 @@ export async function loadMessageCenter(deps: LoadMessagesDeps): Promise<PortalM
     complete: true,
     gaps: new Map(),
     pages: 0,
+    linkedRefreshed: false,
+    linkedRetries: [],
+    folderCounts: [],
   };
-  for (const { tag, folder } of MESSAGE_FOLDERS) await crawlFolder(deps, crawl, tag, folder);
+  const totals = await folderTotals(deps);
+  for (const { tag, folder } of MESSAGE_FOLDERS) {
+    const listed = await crawlFolder(deps, crawl, tag, folder);
+    const total = totals?.get(tag);
+    if (total !== undefined) crawl.folderCounts.push({ folder, listed, total });
+  }
 
   const threads: PortalThread[] = [];
   for (const { conversation, folder } of crawl.conversations.values()) {
@@ -545,5 +696,12 @@ export async function loadMessageCenter(deps: LoadMessagesDeps): Promise<PortalM
   }
   // eslint-disable-next-line unicorn/prefer-iterator-to-array -- Iterator#toArray() needs a lib newer than the ES2022 one this Worker compiles against (see `mergeCoverage` in `worker/src/mcp/coverage.ts`).
   const gaps = [...crawl.gaps.values()];
-  return { threads, complete: crawl.complete, gaps, pages: crawl.pages };
+  return {
+    threads,
+    complete: crawl.complete,
+    gaps,
+    pages: crawl.pages,
+    ...(crawl.linkedRetries.length > 0 && { linkedRetries: crawl.linkedRetries }),
+    ...(crawl.folderCounts.length > 0 && { folderCounts: crawl.folderCounts }),
+  };
 }

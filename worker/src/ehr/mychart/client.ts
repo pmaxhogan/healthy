@@ -42,7 +42,7 @@ import { isLoginPage } from "./discovery.ts";
 import { loadPortalDocuments } from "./documents.ts";
 import { bodyMentions, findAntiforgeryField, formFields, inputFields } from "./html.ts";
 import { isOpenIdHandoff, mountedUrl, normaliseMount, pathOf, portalFetch } from "./http.ts";
-import { loadMessageCenter } from "./messages.ts";
+import { linkedStatusOf, loadMessageCenter } from "./messages.ts";
 import { loadUpcomingOrders } from "./orders.ts";
 import { loadReferrals } from "./referrals.ts";
 import { parseVisitDetails } from "./visit-details.ts";
@@ -947,12 +947,58 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     return page.value;
   };
 
+  /**
+  Load the Home page's item feed the way the page does (read-only), and log
+  what it says about the linked organisations, as counts. A hypothesis under
+  test, see `refreshLinked` in `messages.ts`: never a sign-in, never a
+  failure of the read -- an answer that is not JSON is logged and dropped,
+  and only a bounce to the login page (a dead session) propagates.
+  */
+  const refreshLinked = async (token: string): Promise<void> => {
+    // The zone only shapes the feed's display strings, which are not read.
+    const response = await xhrPost(PATHS.homeFeed, "MixedItemFeed", token, { timeZone: "UTC" });
+    if (response.status !== 200 || !looksLikeJson(response)) {
+      assertSession(response, "MixedItemFeed");
+      logger.warn("portal.messages.linked_feed_unread", { status: response.status });
+      return;
+    }
+    let feed: unknown;
+    try {
+      feed = JSON.parse(response.body);
+    } catch {
+      logger.warn("portal.messages.linked_feed_unread", { status: response.status });
+      return;
+    }
+    logger.info("portal.messages.linked_status", { ...linkedStatusOf(feed) });
+  };
+
   const loadMessages = async (): Promise<PortalMessagesResult> => {
     const token = await messageToken();
     const result = await loadMessageCenter({
       post: (path, label, body) => messageCenterJson(token, path, label, body),
       nonce: () => crypto.randomUUID().replaceAll("-", ""),
+      refreshLinked: () => refreshLinked(token),
     });
+    const folderCounts = result.folderCounts ?? [];
+    for (const count of folderCounts) {
+      // The portal's own total beside what the read listed: whether the two
+      // agree on a large folder is not yet known, so it is logged, not judged.
+      logger.info("portal.messages.folder_total", { ...count });
+    }
+    const retries = result.linkedRetries ?? [];
+    if (retries.length > 0) {
+      const recovered = retries.filter((retry) => retry.cured).length;
+      // The test of the hypothesis: how often a re-read after the feed load
+      // brings the linked organisations back.
+      logger.info("portal.messages.linked_retry", {
+        // Not `code`: the logger redacts that key (a sign-in code is one).
+        outcome:
+          recovered === retries.length ? "external_org_recovered" : "external_org_still_missing",
+        retried: retries.length,
+        recovered,
+        failed: retries.filter((retry) => retry.failed === true).length,
+      });
+    }
     logger.info("portal.messages", {
       threads: result.threads.length,
       messages: result.threads.reduce((sum, thread) => sum + thread.messages.length, 0),
