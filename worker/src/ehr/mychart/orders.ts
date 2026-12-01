@@ -185,15 +185,19 @@ export async function loadUpcomingOrders(
   }
   const identities = await identitiesOf(
     "ord",
-    parsed.map((order) => [
-      order.name,
-      order.orderedOn ?? "",
-      order.category ?? "",
-      order.organization ?? "",
-    ]),
+    // Not the clinician or the organisation: both are looked up in maps the
+    // answer carries, and a lookup that comes back blank once must not re-key
+    // the order.
+    parsed.map((order) => [order.name, order.orderedOn ?? "", order.category ?? ""]),
     // The object's key order is its per-session tokens': twins are numbered by
-    // their whole parsed content instead.
-    await Promise.all(parsed.map((order) => tiebreakOf([JSON.stringify(order)]))),
+    // their parsed content instead (not the clinician's name, for the same reason).
+    await Promise.all(
+      parsed.map((order) => {
+        const content: Record<string, unknown> = { ...order };
+        delete content.orderedBy;
+        return tiebreakOf([JSON.stringify(content)]);
+      }),
+    ),
   );
   const items = parsed.map((order, index) => ({ identity: identities.at(index) ?? "", ...order }));
   return { items, complete: listComplete(gaps), gaps, requests: 1 };

@@ -7,9 +7,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   documentDigestInput,
+  hasBlanks,
   orderDigestInput,
   pageReadMayEndBaseline,
   referralDigestInput,
+  steadyDocument,
+  steadyOrder,
 } from "../../../src/db/portal-page-changes.ts";
 
 import type {
@@ -123,5 +126,63 @@ describe("pageReadMayEndBaseline", () => {
 
   it("waits on a read that could not prove its list whole", () => {
     expect(pageReadMayEndBaseline({ complete: false, gaps: [] })).toBe(false);
+  });
+});
+
+describe("blank never overwrites known", () => {
+  const known: PortalDocument = { ...DOCUMENT, fileExtension: "PDF", unread: false };
+  /** The flake a live read showed: extension blank, download-only flipped on. */
+  const flaky: PortalDocument = {
+    ...known,
+    downloadOnly: true,
+    handle: { dcsId: "WP-24dcs-a-24x", docId: "WP-24doc-a-24x", organizationId: "" },
+  };
+  delete flaky.fileExtension;
+
+  it("keeps a document's stored extension and offer flags when a read blanks the extension", () => {
+    const steadied = steadyDocument(flaky, known);
+    expect(steadied.fileExtension).toBe("PDF");
+    expect(steadied).not.toHaveProperty("downloadOnly");
+    expect(steadied.handle?.fileExtension).toBe("PDF");
+    expect(documentDigestInput(steadied)).toBe(documentDigestInput(known));
+  });
+
+  it("trusts no offer flag read beside a blank extension when nothing is stored", () => {
+    const steadied = steadyDocument(flaky, undefined);
+    expect(steadied).not.toHaveProperty("fileExtension");
+    expect(steadied).not.toHaveProperty("downloadOnly");
+  });
+
+  it("takes a read with its extension as it is, flags and all", () => {
+    const read: PortalDocument = { ...known, fileExtension: "TIF", downloadOnly: true };
+    expect(steadyDocument(read, known)).toStrictEqual(read);
+  });
+
+  it("keeps a letter's author and department, and an order's clinician and organisation", () => {
+    const letter: PortalDocument = {
+      ...DOCUMENT,
+      kind: "letter",
+      author: "Dr. Ada Example",
+      department: "Example Clinic Department",
+    };
+    const blank: PortalDocument = { ...letter };
+    delete blank.author;
+    delete blank.department;
+    expect(steadyDocument(blank, letter)).toMatchObject({
+      author: "Dr. Ada Example",
+      department: "Example Clinic Department",
+    });
+    const order: PortalOrder = {
+      ...ORDER,
+      orderedBy: "Dr. Ada Example",
+      external: true,
+      organization: "Sample Partner Health",
+    };
+    const blankOrder: PortalOrder = { ...order };
+    delete blankOrder.orderedBy;
+    delete blankOrder.organization;
+    expect(steadyOrder(blankOrder, order)).toStrictEqual(order);
+    expect(hasBlanks(blankOrder)).toBe(true);
+    expect(hasBlanks(order)).toBe(false);
   });
 });

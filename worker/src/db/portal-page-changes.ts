@@ -14,6 +14,14 @@ item's status (`now_unread`) and must never also read as `updated` when it
 goes the other way. A change to what these take in moves every stored digest
 of its type and needs `CHANGE_DIGEST_REVISION` raised.
 
+### Blank never overwrites known
+
+A field a read leaves blank where the stored copy has a value is no
+information, not a change (`steadyDocument`, `steadyOrder`): a live read has
+blanked a document's extension for one call. The fields that can do that are
+kept out of identities altogether (`worker/src/ehr/mychart/documents.ts`,
+`orders.ts`).
+
 ### Baselines
 
 A page's type leaves baseline on the first read that saw its whole list and
@@ -66,6 +74,77 @@ export function orderDigestInput(order: PortalOrder): string {
 /** What a document's change digest is taken over: never its handles or its read flag. */
 export function documentDigestInput(document: PortalDocument): string {
   return canonicalJson(without(document, ["identity", "handle", "unread"]));
+}
+
+// --- blank never overwrites known --------------------------------------------------
+
+/**
+One read's document with what it left blank filled from the stored copy.
+
+A live read has returned a My Documents row with its extension blank and its
+download-only flag flipped for one call, the next call as before. So a
+document whose extension is blank is a read that says nothing about how the
+file is offered: its extension and offer flags (`downloadOnly`,
+`previewOnly`) are the stored copy's, and its handle's extension too -- one
+blank read is not a change and rewrites nothing. A letter's author and
+department are looked up in maps the answer carries, so a blank one keeps the
+stored name likewise. With nothing stored, a blank extension keeps no offer
+flag (a flag read alongside it cannot be trusted either).
+*/
+export function steadyDocument(
+  read: PortalDocument,
+  prior: PortalDocument | undefined,
+): PortalDocument {
+  if (read.kind === "document" && read.fileExtension === undefined) {
+    return steadyOffer(read, prior);
+  }
+  return read.kind === "letter" ? steadyLetter(read, prior) : read;
+}
+
+/** A My Documents row read with a blank extension: how it is offered is the stored copy's. */
+function steadyOffer(read: PortalDocument, prior: PortalDocument | undefined): PortalDocument {
+  const out: PortalDocument = { ...read };
+  for (const field of ["fileExtension", "downloadOnly", "previewOnly"] as const) {
+    Reflect.deleteProperty(out, field);
+    const known: unknown = prior === undefined ? undefined : Reflect.get(prior, field);
+    if (known !== undefined) Reflect.set(out, field, known);
+  }
+  if (out.handle !== undefined && out.fileExtension !== undefined) {
+    out.handle = { ...out.handle, fileExtension: out.fileExtension };
+  }
+  return out;
+}
+
+/** A letter with a blank author or department keeps the stored one. */
+function steadyLetter(read: PortalDocument, prior: PortalDocument | undefined): PortalDocument {
+  const author = read.author ?? prior?.author;
+  const department = read.department ?? prior?.department;
+  return {
+    ...read,
+    ...(author !== undefined && { author }),
+    ...(department !== undefined && { department }),
+  };
+}
+
+/** One read's order with a blank looked-up name (clinician, organisation) kept from the stored copy. */
+export function steadyOrder(read: PortalOrder, prior: PortalOrder | undefined): PortalOrder {
+  const out: PortalOrder = { ...read };
+  if (out.orderedBy === undefined && prior?.orderedBy !== undefined)
+    out.orderedBy = prior.orderedBy;
+  if (out.external && out.organization === undefined && prior?.organization !== undefined) {
+    out.organization = prior.organization;
+  }
+  return out;
+}
+
+/** True when a read left blank what `steadyDocument` / `steadyOrder` would fill in. */
+export function hasBlanks(item: PortalDocument | PortalOrder): boolean {
+  if ("kind" in item) {
+    return item.kind === "document"
+      ? item.fileExtension === undefined
+      : item.kind === "letter" && (item.author === undefined || item.department === undefined);
+  }
+  return item.orderedBy === undefined || (item.external && item.organization === undefined);
 }
 
 /** The gap reasons that may stand on a read that ends a baseline. See the module comment. */

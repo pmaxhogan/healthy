@@ -1073,6 +1073,12 @@ Three rules shape what is there:
   identical in what identifies them are numbered by the rest of their content
   (never by a read flag), so identities do not swap between sessions; only
   twins identical in that too fall back to the portal's own order.
+- **One blank read is not a change.** A live read has returned a My Documents
+  row with its extension blank and its download-only flag flipped for one
+  call. So an item's identity never includes a field like that (a document's
+  extension or offer flags, a letter's author or department, an order's
+  clinician or organisation: all looked up or presentational), and a read that
+  leaves one blank keeps the stored value: no rewrite, no `updated`.
 - **Another organisation's items are kept, never flagged missing.** An order
   or a result scan another organisation linked to the chart placed is marked
   `firstParty: false` with `via`, as messages are.

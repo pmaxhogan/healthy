@@ -625,3 +625,33 @@ describe("My Documents, paged by a position the session keeps", () => {
     expect(await missingDocuments(repos, healthSystemId)).toBe(0);
   });
 });
+
+describe("a document whose extension one read leaves blank", () => {
+  it("is no new item, no update and no rewrite, and keeps its extension", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const handle = { dcsId: "WP-24dcs-a-24x", docId: "WP-24doc-a-24x", organizationId: "" };
+    // As the loader builds it: the handle carries the extension the row does.
+    const known = document({ unread: false, handle: { ...handle, fileExtension: "PDF" } });
+    await storeDocuments(repos, healthSystemId, load([known], []));
+    time.advance(3600);
+    // Tracking began on the first read; this one is the flake.
+    const flaky: PortalDocument = { ...known, downloadOnly: true };
+    delete flaky.fileExtension;
+    flaky.handle = handle;
+    const report = await storeDocuments(repos, healthSystemId, load([flaky], []));
+    time.advance(3600);
+    const after = await storeDocuments(repos, healthSystemId, load([known], []));
+
+    expect(report).toMatchObject({ written: 0, unchanged: 1, handles: 0, changes: 0 });
+    expect(after).toMatchObject({ written: 0, unchanged: 1, handles: 0, changes: 0 });
+    const logged = await repos.ctx.db
+      .prepare("SELECT COUNT(*) AS n FROM item_changes")
+      .first<{ n: number }>();
+    expect(logged?.n).toBe(0);
+    const [stored] = await repos.portalPages.listDocuments(healthSystemId);
+    expect(stored?.payload.fileExtension).toBe("PDF");
+    expect(stored?.payload).not.toHaveProperty("downloadOnly");
+  });
+});

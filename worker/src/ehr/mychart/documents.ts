@@ -162,16 +162,13 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
     author: str(users.get(str(letter, "empId")), "name"),
     department: str(departments.get(str(letter, "depId")), "name"),
   }));
-  // No tie-break: a letter carries nothing else but its read flag and its
-  // per-session tokens, so identical twins keep the portal's order.
+  // Keyed on the letter's own fields only. Its author and department are
+  // looked up in maps the same answer carries, and a lookup that comes back
+  // blank once must not re-key the letter: they only number twins.
   const identities = await identitiesOf(
     "let",
-    rows.map(({ letter, author, department }) => [
-      str(letter, "dateISO"),
-      str(letter, "reason"),
-      department,
-      author,
-    ]),
+    rows.map(({ letter }) => [str(letter, "dateISO"), str(letter, "reason")]),
+    await Promise.all(rows.map(({ author, department }) => tiebreakOf([department, author]))),
   );
   return rows.map(({ letter, author, department }, index) => {
     const viewed = own(letter, "viewed");
@@ -283,25 +280,17 @@ async function allDocuments(post: PagePost, gaps: PageGap[]): Promise<Json[]> {
 
 async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalDocument[]> {
   const entries = await allDocuments(post, gaps);
+  // Keyed on what the document is, never on how the portal offers it: a live
+  // read has returned a row's extension blank (and its download-only flag
+  // flipped) for one call, so `docExt` and the offer flags are in neither the
+  // key nor the twins' numbering (`worker/src/db/portal-page-changes.ts`
+  // `steadyDocument` keeps the last known values instead).
   const identities = await identitiesOf(
     "doc",
-    entries.map((entry) => [
-      str(entry, "docType"),
-      str(entry, "docDesc"),
-      str(entry, "dateRaw"),
-      str(entry, "docExt"),
-      str(entry, "blobCat"),
-    ]),
-    // The rest of the entry, never its `new` flag: see `identitiesOf`.
+    entries.map((entry) => [str(entry, "docType"), str(entry, "docDesc"), str(entry, "dateRaw")]),
+    // Never its `new` flag either: see `identitiesOf`.
     await Promise.all(
-      entries.map((entry) =>
-        tiebreakOf([
-          str(entry, "date"),
-          String(bool(entry, "downloadOnly")),
-          String(bool(entry, "onlyAllowedPreview")),
-          String(bool(entry, "pendingRequiredSignatures")),
-        ]),
-      ),
+      entries.map((entry) => tiebreakOf([str(entry, "date"), str(entry, "blobCat")])),
     ),
   );
   return entries.map((entry, index) => myDocument(entry, identities.at(index) ?? ""));

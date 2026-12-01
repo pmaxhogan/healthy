@@ -210,6 +210,24 @@ describe("loadPortalDocuments: My Documents", () => {
     expect(done.items.filter((item) => item.kind === "document")).toHaveLength(2);
   });
 
+  it("keys a document the same when one read blanks its extension and flips its offer flags", async () => {
+    const steady = documentsState({ documents: [{ n: 1 }, { n: 2 }] });
+    const flaky = documentsState({ documents: [{ n: 1 }, { n: 2 }] });
+    const rows = (
+      flaky.answers.get(PATHS.otherDocuments) as { documents: Record<string, unknown>[] }
+    ).documents;
+    const row = rows.at(1);
+    if (row === undefined) throw new Error("no row");
+    row.docExt = "";
+    row.downloadOnly = true;
+    const before = await load(steady);
+    const after = await load(flaky);
+    expect(after.items.map((item) => item.identity)).toStrictEqual(
+      before.items.map((item) => item.identity),
+    );
+    expect(after.items.at(1)).not.toHaveProperty("fileExtension");
+  });
+
   it("fewer than 25 documents is complete", async () => {
     const state = documentsState({
       documents: Array.from({ length: 24 }, (_, index) => ({ n: index + 1 })),

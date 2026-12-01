@@ -52,9 +52,12 @@ import {
 } from "../item-vocabulary.ts";
 import {
   documentDigestInput,
+  hasBlanks,
   orderDigestInput,
   pageReadMayEndBaseline,
   referralDigestInput,
+  steadyDocument,
+  steadyOrder,
 } from "../portal-page-changes.ts";
 
 import { makePageItemStore } from "./portal-page-items.ts";
@@ -318,6 +321,26 @@ export function makePortalPagesRepo(ctx: Ctx) {
         firstSeenAt: row.firstSeenAt,
         lastChangedAt: row.lastChangedAt,
       })),
+    );
+  };
+
+  /**
+  One read item with what it left blank filled from the stored copy of the
+  same row (`worker/src/db/portal-page-changes.ts`): opened only when the read
+  has such a blank and a row is stored.
+  */
+  const steadied = async <T extends PortalDocument | PortalOrder>(
+    store: typeof documents,
+    healthSystemId: string,
+    read: T,
+    stored: ReadonlyMap<string, KnownItem>,
+    steady: (read: T, prior: T | undefined) => T,
+  ): Promise<T> => {
+    if (!hasBlanks(read)) return read;
+    const row = stored.get(await store.keyOf(healthSystemId, read.identity));
+    return steady(
+      read,
+      row === undefined ? undefined : await store.openPayload<T>(healthSystemId, row),
     );
   };
 
@@ -661,13 +684,14 @@ export function makePortalPagesRepo(ctx: Ctx) {
       const { stored, state } = orders.parseRead(
         await batch<unknown>(ctx.db, orders.readStatements(healthSystemId)),
       );
-      return orders.planItems(
-        healthSystemId,
-        load.items.map((order) => orderInput(order)),
-        stored,
-        load.complete ? () => true : null,
-        { state, endsBaseline: pageReadMayEndBaseline(load) },
-      );
+      const inputs: PageItemInput<PortalOrder>[] = [];
+      for (const read of load.items) {
+        inputs.push(orderInput(await steadied(orders, healthSystemId, read, stored, steadyOrder)));
+      }
+      return orders.planItems(healthSystemId, inputs, stored, load.complete ? () => true : null, {
+        state,
+        endsBaseline: pageReadMayEndBaseline(load),
+      });
     },
 
     /**
@@ -713,7 +737,10 @@ export function makePortalPagesRepo(ctx: Ctx) {
         }
       }
       const inputs: PageItemInput<PortalDocument>[] = [];
-      for (const document of load.items) inputs.push(await documentInput(healthSystemId, document));
+      for (const read of load.items) {
+        const document = await steadied(documents, healthSystemId, read, stored, steadyDocument);
+        inputs.push(await documentInput(healthSystemId, document));
+      }
       // After the shortfall check: a short read is not complete, so it cannot end the baseline.
       const planned = await documents.planItems(
         healthSystemId,
