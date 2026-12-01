@@ -26,11 +26,17 @@ export const JQ_EXAMPLES = {
   list_health_systems: [
     ".[] | {healthSystem, healthSystemId, status, lastSyncAt}",
     '.[] | select(.status != "connected" or .needsReauthSince != null)',
+    ".[] | select(.healthy == false) | {healthSystem, healthSystemId, problems}",
+    "any(.[]; .healthy == false)",
   ],
   get_sync_status: [
     '.[] | select(.kind == "resource_sync" and .status != "ok" and .status != "unsupported") | {healthSystem, resourceType, status, lastError}',
     '.[] | select(.kind == "resource_sync") | select(any(.warnings[]; .severity != "info")) | {healthSystem, resourceType, warnings: [.warnings[] | select(.severity != "info")]}',
     String.raw`map(select(.kind == "resource_sync")) | group_by(.healthSystemId)[] | {healthSystem: .[0].healthSystem, notOk: [.[] | select(.status != "ok") | "\(.resourceType): \(.status)"]}`,
+    '.[] | select(.kind == "alert" or .kind == "failing_streak" or (.kind == "health_system" and .healthy == false)) | {kind, healthSystem, what: (.alertKind // .check // (.problems | join(","))), since: (.openedAt // .firstFailedAt // .needsReauthSince // .lastFullRefreshAt)}',
+    '.[] | select(.kind == "failing_streak") | {healthSystem, check, failures, firstFailedAt, lastErrorCode}',
+    '.[] | select(.kind == "sync_activity") | {running, runningSince, lastRunFinishedAt, nextScheduledAt}',
+    '.[] | select(.kind == "resource_sync" and .ageHours != null) | {healthSystem, resourceType, ageHours, hoursLeft: (.staleAfterHours - .ageHours)}',
   ],
   sync_health_systems: [
     ".[] | {healthSystem, sync, outcome, code, nextAllowedAt}",

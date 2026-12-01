@@ -35,7 +35,9 @@ import type {
   PortalMessageSyncEntry,
   PortalVisitRecord,
   HealthSystemInfo,
+  SyncActivity,
   SyncControls,
+  SyncHealth,
   SyncStatusEntry,
   ToolDeps,
 } from "../../../src/mcp/deps.ts";
@@ -99,6 +101,8 @@ interface FakeSync {
   refreshAnswer: MessageRefreshResult;
   /** Every message refresh run, by health system id, in order. */
   refreshes: string[];
+  /** What `activity` answers, before a queued refresh for a health system the caller sees is added. */
+  activity: SyncActivity;
 }
 
 function emptySync(): FakeSync {
@@ -115,6 +119,15 @@ function emptySync(): FakeSync {
     buckets: new Map(),
     refreshAnswer: { outcome: "refreshed", threads: 3, messages: 7, written: 1, complete: true },
     refreshes: [],
+    activity: {
+      refreshRunning: false,
+      calendarRunning: false,
+      runningSince: null,
+      lastRunFinishedAt: NOW - 600,
+      // 2026-06-01T00:07:00Z and 2026-06-01T02:23:00Z, the first fires after NOW.
+      nextHourlyAt: NOW + 7 * 60,
+      nextFullRefreshAt: NOW + 2 * 3600 + 23 * 60,
+    },
   };
 }
 
@@ -125,6 +138,13 @@ function fakeSyncControls(sync: FakeSync, now: () => number): SyncControls {
       ? Promise.reject(new Error("unreachable"))
       : Promise.resolve({ started: sync.startAnswers });
   return {
+    activity: (healthSystemIds) =>
+      Promise.resolve({
+        ...sync.activity,
+        refreshRunning:
+          sync.activity.refreshRunning ||
+          healthSystemIds.some((id) => sync.fullRefreshInFlight.has(id)),
+      }),
     backoffUntil: () => Promise.resolve(sync.backoffUntil),
     runInFlight: () => Promise.resolve(sync.runInFlight),
     fullRefreshInFlight: (id) => Promise.resolve(sync.fullRefreshInFlight.has(id)),
@@ -375,6 +395,8 @@ export interface FakeState {
   document: DocumentTextResult;
   /** The Health Connect store. No phone is paired unless a test adds one. */
   hc: FakeHc;
+  /** What is not healthy right now: open alerts and failing streaks. Nothing unless a test adds some. */
+  syncHealth: SyncHealth;
   /** The Google Health store. Disconnected and empty unless a test fills it. */
   googleHealth: FakeGoogleHealth;
   /** The sync engine, as `sync_health_systems` sees it. Idle unless a test says. */
@@ -398,6 +420,7 @@ export interface FakeOverrides {
   document?: DocumentTextResult;
   hc?: FakeHc;
   googleHealth?: FakeGoogleHealth;
+  syncHealth?: SyncHealth;
 }
 
 /** The Google Health store as the tool reads it. */
@@ -441,7 +464,8 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
       {
         healthSystemId: HEALTH_SYSTEM_A,
         resourceType: "Condition",
-        lastFullAt: NOW - 86_400,
+        // Three hours ago: inside one refresh cycle, so `ok` however the stale line moves.
+        lastFullAt: NOW - 3 * 3600,
         lastOk: true,
         lastErrorCode: null,
         warnings: [{ code: "4119", count: 1 }],
@@ -455,6 +479,7 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
       cached: false,
     },
     hc: overrides.hc ?? emptyHc(),
+    syncHealth: overrides.syncHealth ?? { alerts: [], streaks: [] },
     sync: emptySync(),
     now: NOW,
     audits: [],
@@ -521,6 +546,7 @@ export function fakeDeps(state: FakeState): ToolDeps {
     portalMessages: (healthSystemId) =>
       Promise.resolve(state.portalMessages.get(healthSystemId) ?? []),
     portalMessageSync: () => Promise.resolve(state.messageSync),
+    syncHealth: () => Promise.resolve(state.syncHealth),
     portalAttachmentContent: (healthSystemId, attachmentId) =>
       Promise.resolve(state.attachmentContent.get(`${healthSystemId}:${attachmentId}`) ?? null),
     counts: () => Promise.resolve(state.counts),

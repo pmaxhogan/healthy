@@ -315,6 +315,26 @@ beforeAll(async () => {
         ],
       ],
     ]),
+    syncHealth: {
+      alerts: [
+        {
+          kind: "sync_failing",
+          subject: `health_system:${HEALTH_SYSTEM_A}`,
+          reasonCode: "upstream_unavailable",
+          openedAt: NOW - 6 * 3600,
+        },
+      ],
+      streaks: [
+        {
+          subject: `health_system:${HEALTH_SYSTEM_A}`,
+          check: "refresh",
+          failures: 4,
+          firstFailedAt: NOW - 16 * 3600,
+          lastFailedAt: NOW - 600,
+          lastErrorCode: "upstream_unavailable",
+        },
+      ],
+    },
     messageSync: [
       {
         healthSystemId: HEALTH_SYSTEM_A,

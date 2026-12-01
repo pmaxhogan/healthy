@@ -333,15 +333,16 @@ spending the bucket. To switch the tool off, add a `tool` rule for
 Every tool that reads a resource type answers with `coverage`: one entry per
 (health system, resource type) it read, with a `status` of `ok`, `partial`
 (one category of a category-split search was refused), `stale` (no success in
-36 hours), `failed` (with `errorCode` and `errorMeaning`), `unsupported`,
+13 hours: three missed four-hourly refreshes and an hour for the next), `failed` (with `errorCode` and `errorMeaning`), `unsupported`,
 `never` or `not_applicable` (below). An entry whose last refresh recorded a code that is more than
 informational carries it under `notices` as `{code, count, meaning,
 severity}`; the informational ones (4101, 4119, 59204) are left out there, as
 they are on nearly every search.
 
-`get_sync_status` is the detail behind all of it, and it has many rows: one
-`kind: "health_system"` row per health system, then one `kind:
-"resource_sync"` row **per resource type per health system** - a couple of
+`get_sync_status` is the detail behind all of it, and it has many rows, in this
+order: one `kind: "health_system"` row per health system; the **health rows**
+(below), which say whether anything is wrong right now and since when; then one
+`kind: "resource_sync"` row **per resource type per health system** - a couple of
 dozen per health system. A `resource_sync` row is:
 
 | Field                            | Meaning                                                                                |
@@ -349,14 +350,68 @@ dozen per health system. A `resource_sync` row is:
 | `healthSystem`, `healthSystemId` | Which health system                                                                    |
 | `resourceType`                   | The FHIR type                                                                          |
 | `status`                         | The same vocabulary as `coverage`                                                      |
-| `lastFullAt`                     | Last successful full refresh (ISO instant), or null                                    |
+| `lastFullAt`                     | Last full-refresh attempt for the type (ISO instant), or null                          |
+| `ageHours`                       | Whole hours since `lastFullAt`; null when there has been none                          |
+| `staleAfterHours`                | The age at which `status` turns `stale` (13)                                           |
 | `lastOk`                         | Whether the last attempt succeeded                                                     |
 | `lastErrorCode`, `lastError`     | The last attempt's error code, and `{code, meaning, severity}` for it (or null)        |
 | `warnings`                       | Every code the health system reported last time, as `{code, count, meaning, severity}` |
 
 Filter it with `jq` rather than reading every row - the tool's own `jq`
 description has examples: only the rows that are not `ok`/`unsupported`, only
-rows with a non-`info` warning, and one line per health system.
+rows with a non-`info` warning, one line per health system, and everything that
+is not healthy right now with when it started.
+
+#### Is anything wrong right now, and since when
+
+One call answers it, for a script that has no memory of the last one:
+
+- **`healthy` and `problems`** on every `health_system` row, in
+  `list_health_systems` and `get_sync_status` alike. `healthy` is false exactly
+  when `problems` is not empty; the codes are stable: `needs_reauth` (the FHIR
+  connection needs the owner to sign in again), `portal_needs_reauth`,
+  `portal_not_signed_in` (a portal account exists and has never signed in),
+  `sync_failing` (an open `sync_failing` alert for the health system or its
+  portal), `stale` (a connected health system whose last full refresh is older
+  than `staleAfterHours`, or one that has none; or a signed-in portal not read
+  for six hours) and `last_sync_failed` (the connection's or the portal's last
+  attempt left an error code). A disabled health system is never unhealthy.
+  `any(.[]; .healthy == false)` is the whole check.
+- **`kind: "alert"`** rows, one per OPEN alert: `{alertKind, subject,
+healthSystem?, healthSystemId?, reasonCode, openedAt}`. `alertKind` is
+  `reconnect`, `sync_failing` or `hc_parked`; `subject` says what it is about
+  (`health_system`, `portal`, `google`, `sync` or `device`, never an id), and the
+  health system's name and id come with it when it has one. `openedAt` is when it
+  started. `reasonCode` is null on an alert older than the column.
+- **`kind: "failing_streak"`** rows, one per pass that has failed since it last
+  worked: `{subject, healthSystem?, healthSystemId?, check, failures,
+firstFailedAt, lastFailedAt, lastErrorCode}`. `check` is `calendar`,
+  `refresh`, `visits` or `messages`. A streak is there before it has failed
+  enough times to become an alert (three attempts over at least ninety minutes),
+  so it is the earlier warning.
+- **One `kind: "sync_activity"`** row: `{running: {refresh, calendar},
+runningSince, lastRunFinishedAt, nextScheduledAt: {hourly, fullRefresh}}`.
+  `running` is true while a run is open (a row in the run log started within the
+  last half hour) or queued, `refresh` for the four-hourly full refresh and
+  `calendar` for the hourly pass and everything else that syncs. `runningSince` is
+  the oldest open run's start, null when none. `nextScheduledAt` is computed
+  from the two cron schedules and is UTC.
+
+An alert or streak whose health system the owner's policy hides is left out, like
+the health system's own rows. The ones that belong to no health system (`google`,
+`sync`) stay; a phone's (`device`) goes when `hc_sync_status` is denied.
+
+```json
+{ "kind": "alert", "alertKind": "sync_failing", "healthSystem": "Example Health",
+  "healthSystemId": "hs_x", "subject": "health_system",
+  "reasonCode": "upstream_unavailable", "openedAt": "2026-06-01T00:00:00.000Z" }
+{ "kind": "failing_streak", "healthSystemId": "hs_x", "subject": "health_system",
+  "check": "refresh", "failures": 4, "firstFailedAt": "2026-05-31T08:00:00.000Z",
+  "lastFailedAt": "2026-05-31T23:50:00.000Z", "lastErrorCode": "upstream_unavailable" }
+{ "kind": "sync_activity", "running": { "refresh": false, "calendar": true },
+  "runningSince": "2026-06-01T00:05:00.000Z", "lastRunFinishedAt": "2026-05-31T23:10:00.000Z",
+  "nextScheduledAt": { "hourly": "2026-06-01T01:07:00.000Z", "fullRefresh": "2026-06-01T02:23:00.000Z" } }
+```
 
 **`unsupported`** means the health system's FHIR server does not offer that
 resource type to patient apps (its CapabilityStatement leaves it out), so it

@@ -62,6 +62,13 @@ export function makeSyncFailuresRepo(ctx: Ctx) {
       return changes > 0;
     },
 
+    /** Every streak running, whoever's: the list of what is failing at this moment. */
+    async list(): Promise<SyncFailureRow[]> {
+      return all<SyncFailureRow>(
+        ctx.db.prepare("SELECT * FROM sync_failures ORDER BY first_failed_at, subject, check_name"),
+      );
+    },
+
     /** Every streak a subject has running. */
     async listForSubject(subject: string): Promise<SyncFailureRow[]> {
       return all<SyncFailureRow>(

@@ -81,6 +81,9 @@ export const MCP_INSTRUCTIONS =
   "or `partial:<type>:<healthSystemId>` (a partial portal-message read adds " +
   "`partial:<type>:<healthSystemId>:<reason>` per reason) -- whether or not `items` is empty, so " +
   "a gap in one health system cannot hide behind another health system's data. " +
+  "To ask whether anything is wrong right now and since when, call get_sync_status " +
+  "(its `alert`, `failing_streak` and `sync_activity` rows) or list_health_systems " +
+  "(`healthy` and `problems` on each row). " +
   "Check `coverage` and `warnings` -- especially `incomplete_no_data_is_not_absence` " +
   "on an empty `items` -- before concluding something does not exist: it may " +
   "mean the last refresh failed or has not run.";

@@ -64,7 +64,7 @@ export { refreshPortalMessages } from "./portal-messages-refresh.ts";
 /** How long an open run row counts as a run in flight; older ones are swept. */
 export { STALE_RUN_SECONDS } from "./run.ts";
 export { refreshConnectionToken } from "./keepalive.ts";
-export { handleScheduled } from "./scheduled.ts";
+export { CRON_FULL_REFRESH, CRON_HOURLY, handleScheduled } from "./scheduled.ts";
 
 // For the MCP's on-demand reads (a Binary, a Practitioner the cache has not seen):
 // a FHIR client with the connection's token management already wired in.

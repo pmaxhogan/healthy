@@ -11,15 +11,17 @@ it too or the deny-list would leak the shape of what it is hiding.
 */
 
 import { toIso } from "../../lib/time.ts";
+import { isToolDenied } from "../../policy/rules.ts";
 import { explainSyncCode, explainSyncWarnings } from "../../sync/sync-state-codes.ts";
 import { sharedOnlyArgs } from "../args.ts";
 import { effectiveLimit, selectHealthSystems } from "../collect.ts";
 import { syncStatusOf } from "../coverage.ts";
 import { respond } from "../respond.ts";
+import { activityRow, alertRows, freshnessOf, streakRows, verdictOf } from "../sync-health.ts";
 
 import { readTool } from "./register.ts";
 
-import type { HealthSystemInfo, ToolDeps } from "../deps.ts";
+import type { HealthSystemInfo, SyncHealth, ToolDeps } from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** A unix-second column as an ISO instant, or null when it never happened. */
@@ -27,7 +29,12 @@ function iso(seconds: number | null): string | null {
   return seconds === null ? null : toIso(seconds);
 }
 
-function healthSystemItem(healthSystem: HealthSystemInfo): Record<string, unknown> {
+function healthSystemItem(
+  healthSystem: HealthSystemInfo,
+  health: SyncHealth,
+  now: number,
+): Record<string, unknown> {
+  const verdict = verdictOf(healthSystem, health, now);
   return {
     kind: "health_system",
     healthSystem: healthSystem.displayName,
@@ -45,6 +52,8 @@ function healthSystemItem(healthSystem: HealthSystemInfo): Record<string, unknow
     portalState: healthSystem.portal?.state ?? "no_portal",
     portalLastOkAt: iso(healthSystem.portal?.lastOkAt ?? null),
     portalLastErrorCode: healthSystem.portal?.lastErrorCode ?? null,
+    healthy: verdict.healthy,
+    problems: verdict.problems,
   };
 }
 
@@ -57,7 +66,11 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
       description:
         "The health systems this server holds a record from, with the id and " +
         "display name every other tool's `health_systems` argument accepts, and whether " +
-        "each connection is healthy.",
+        "each connection is healthy. `healthy` is one derived boolean and `problems` " +
+        "the stable codes behind a false one -- needs_reauth, portal_needs_reauth, " +
+        "portal_not_signed_in, sync_failing, stale, last_sync_failed -- so " +
+        '`any(.[]; .healthy == false)` answers "is anything wrong". A disabled health ' +
+        "system is never unhealthy. `get_sync_status` says since when.",
       schema: sharedOnlyArgs("list_health_systems"),
     },
     async (args, run) => {
@@ -66,10 +79,11 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         run.rules,
         args.healthSystems,
       );
+      const health = await deps.syncHealth();
       return respond({
         tool: "list_health_systems",
         rules: run.rules,
-        items: healthSystems.map((healthSystem) => healthSystemItem(healthSystem)),
+        items: healthSystems.map((healthSystem) => healthSystemItem(healthSystem, health, run.now)),
         limit: effectiveLimit(args.limit),
         jq: args.jq,
         healthSystemIds: healthSystems.map((healthSystem) => healthSystem.id),
@@ -84,13 +98,24 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
     {
       name: "get_sync_status",
       description:
-        "How fresh the cached record is -- the detail behind every other tool's " +
-        "`coverage`. Many rows: first one `kind: health_system` row per health " +
-        "system (as list_health_systems gives), then one `kind: resource_sync` row " +
-        "per resource type per health system, typically two dozen each. A " +
-        "resource_sync row has `healthSystem`, `healthSystemId`, `resourceType`, " +
-        "`status` (coverage's vocabulary: ok, partial, stale, failed, unsupported, " +
-        "never), `lastFullAt` (last successful refresh), `lastOk`, `lastErrorCode` " +
+        "How fresh the cached record is, and whether anything is wrong right now -- " +
+        "the detail behind every other tool's `coverage`. Many rows, in this order: " +
+        "one `kind: health_system` row per health system (as list_health_systems " +
+        "gives, with `healthy` and `problems`); one `kind: alert` row per OPEN alert " +
+        "(`alertKind` reconnect, sync_failing or hc_parked; `subject` health_system, " +
+        "portal, google, sync or device, with `healthSystem` and `healthSystemId` " +
+        "when it has one; `reasonCode`; `openedAt`, when it started); one " +
+        "`kind: failing_streak` row per pass that has failed since it last worked " +
+        "(`check` calendar, refresh, visits or messages; `failures`; `firstFailedAt`; " +
+        "`lastFailedAt`; `lastErrorCode`); exactly one `kind: sync_activity` row " +
+        "(`running` {refresh, calendar}, `runningSince`, `lastRunFinishedAt` and " +
+        "`nextScheduledAt` {hourly, fullRefresh}, all UTC); then one " +
+        "`kind: resource_sync` row per resource type per health system, typically " +
+        "two dozen each. A resource_sync row has `healthSystem`, `healthSystemId`, " +
+        "`resourceType`, `status` (coverage's vocabulary: ok, partial, stale, " +
+        "failed, unsupported, never), `lastFullAt` (the last refresh attempt), " +
+        "`ageHours` (hours since it, null when never) and `staleAfterHours` (when " +
+        "`status` turns stale), `lastOk`, `lastErrorCode` " +
         "and `lastError` ({code, meaning, severity}, or null), and `warnings`: " +
         "what the health system reported on the last refresh, as " +
         "{code, count, meaning, severity}. Severity `info` (e.g. 4101 no " +
@@ -102,8 +127,8 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "harmless; a tool's `coverage` also says `not_applicable` for a source " +
         "the health system does not have at all (no patient portal, so no portal " +
         "messages) and, on a `partial` message read, `parts` naming why, each " +
-        "with whether it is an `expected` limitation. Filter with `jq` rather " +
-        "than reading every row.",
+        "with whether it is an `expected` limitation. A health system the owner " +
+        "hides has no row of any kind. Filter with `jq` rather than reading every row.",
       schema: sharedOnlyArgs("get_sync_status"),
     },
     async (args, run) => {
@@ -116,9 +141,23 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         healthSystems.map((healthSystem) => [healthSystem.id, healthSystem.displayName]),
       );
       const status = await deps.syncStatus();
+      const health = await deps.syncHealth();
+      const healthSystemIds = healthSystems.map((healthSystem) => healthSystem.id);
+      const activity = await deps.sync.activity(healthSystemIds);
 
       const items: Record<string, unknown>[] = healthSystems.map((healthSystem) =>
-        healthSystemItem(healthSystem),
+        healthSystemItem(healthSystem, health, run.now),
+      );
+      // What is wrong right now and since when, then what the engine is doing. A
+      // health system the owner hides has no alert, streak or running job here.
+      const context = {
+        visible: names,
+        devicesVisible: !isToolDenied(run.rules, "hc_sync_status"),
+      };
+      items.push(
+        ...alertRows(health.alerts, context),
+        ...streakRows(health.streaks, context),
+        activityRow(activity),
       );
       for (const entry of status) {
         const name = names.get(entry.healthSystemId);
@@ -133,6 +172,7 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
           resourceType: entry.resourceType,
           status: syncStatusOf(entry, run.now),
           lastFullAt: iso(entry.lastFullAt),
+          ...freshnessOf(entry.lastFullAt, run.now),
           lastOk: entry.lastOk,
           lastErrorCode: entry.lastErrorCode,
           lastError:
@@ -149,7 +189,7 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         items,
         limit: effectiveLimit(args.limit),
         jq: args.jq,
-        healthSystemIds: healthSystems.map((healthSystem) => healthSystem.id),
+        healthSystemIds,
         now: run.now,
       });
     },

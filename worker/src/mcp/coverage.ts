@@ -101,11 +101,15 @@ export interface CoverageEntry {
 How long a resource type may go since its last successful full refresh
 before coverage calls it `stale` instead of `ok`.
 
-The refresh runs once every 24 hours (`worker/src/sync/scheduled.ts`); 36 gives it
-a day and a half of slack -- a single missed or delayed cycle -- before flagging
-it, so ordinary timing jitter is not reported as a gap.
+The full refresh runs every four hours (`worker/src/sync/scheduled.ts`,
+`CRON_FULL_REFRESH`); 13 is three missed runs and an hour for the fourth to be
+under way. One or two missed or late cycles are ordinary (a rate limit backoff, a
+chunked refresh that took its time) and are not reported; three in a row is a gap
+worth saying so. This was 36 hours, set when the comment above it said the
+refresh ran once a day, and it let a refresh that had been dead for a day and a
+half read as `ok`.
 */
-export const STALE_AFTER_SECONDS = 36 * 60 * 60;
+export const STALE_AFTER_SECONDS = 13 * 60 * 60;
 
 /** The warning added when `items` came back empty and coverage says why it might not be everything. */
 export const INCOMPLETE_WARNING = "incomplete_no_data_is_not_absence";

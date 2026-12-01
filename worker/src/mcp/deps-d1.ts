@@ -34,7 +34,10 @@ import { parseBatch } from "../hc/wire.ts";
 import { makeLogger } from "../lib/log.ts";
 import { nowSeconds } from "../lib/time.ts";
 import { buildRules } from "../policy/rules.ts";
+import { nextCronRun } from "../sync/cron-next.ts";
 import {
+  CRON_FULL_REFRESH,
+  CRON_HOURLY,
   STALE_RUN_SECONDS,
   calendarSyncBusy,
   fullRefreshBusy,
@@ -68,7 +71,9 @@ import type {
   PortalMessageSyncEntry,
   PortalVisitRecord,
   HealthSystemInfo,
+  SyncActivity,
   SyncControls,
+  SyncHealth,
   SyncStatusEntry,
   ToolDeps,
 } from "./deps.ts";
@@ -131,6 +136,7 @@ interface CallCache {
   visits: Map<string, Promise<PortalVisitRecord[]>>;
   messages: Map<string, Promise<LoadedMessages>>;
   messageSync: Promise<PortalMessageSyncEntry[]> | null;
+  syncHealth: Promise<SyncHealth> | null;
   timezone: Promise<string> | null;
   /** Health Connect reads, by reader name and arguments. */
   hc: Map<string, Promise<unknown>>;
@@ -154,6 +160,7 @@ function emptyCache(): CallCache {
     visits: new Map(),
     messages: new Map(),
     messageSync: null,
+    syncHealth: null,
     timezone: null,
     hc: new Map(),
   };
@@ -285,6 +292,26 @@ async function loadMessageSync(repos: Repos): Promise<PortalMessageSyncEntry[]> 
     complete: row.complete,
     gaps: row.gaps,
   }));
+}
+
+async function loadSyncHealth(repos: Repos): Promise<SyncHealth> {
+  const [alerts, streaks] = await Promise.all([repos.alerts.listOpen(), repos.syncFailures.list()]);
+  return {
+    alerts: alerts.map((alert) => ({
+      kind: alert.kind,
+      subject: alert.subject,
+      reasonCode: alert.reason_code,
+      openedAt: alert.opened_at,
+    })),
+    streaks: streaks.map((streak) => ({
+      subject: streak.subject,
+      check: streak.check_name,
+      failures: streak.failures,
+      firstFailedAt: streak.first_failed_at,
+      lastFailedAt: streak.last_failed_at,
+      lastErrorCode: streak.last_error_code,
+    })),
+  };
 }
 
 async function loadHealthSystems(repos: Repos): Promise<HealthSystemInfo[]> {
@@ -431,6 +458,11 @@ const SIGN_IN_ACTIVE_PHASES: ReadonlySet<string> = new Set([
   "validating",
 ]);
 
+/** A `run_log` kind that is the full-scope refresh rather than a calendar sync. */
+function isRefreshRun(kind: string): boolean {
+  return kind === "full" || kind === "refresh";
+}
+
 /**
 The real {@link SyncControls}.
 
@@ -444,6 +476,28 @@ and `worker/src/mcp/message-refresh.ts` do.
 function makeSyncControls(repos: Repos, engine: SyncEngine, caller: CallerIdentity): SyncControls {
   const { ctx } = repos;
   return {
+    async activity(healthSystemIds): Promise<SyncActivity> {
+      const now = ctx.now();
+      const [open, lastRunFinishedAt, calendarQueued, refreshQueued] = await Promise.all([
+        repos.runLog.listOpen(now - STALE_RUN_SECONDS),
+        repos.runLog.lastFinishedAt(),
+        engine.calendarSyncBusy(ctx),
+        Promise.all(
+          healthSystemIds.map((healthSystemId) => engine.fullRefreshBusy(ctx, { healthSystemId })),
+        ),
+      ]);
+      // `refresh` is the four-hourly full-scope refresh; `calendar` is everything
+      // else that syncs (the hourly pass, a manual one, a portal read).
+      return {
+        refreshRunning: open.some((run) => isRefreshRun(run.kind)) || refreshQueued.some(Boolean),
+        calendarRunning: open.some((run) => !isRefreshRun(run.kind)) || calendarQueued,
+        runningSince: open[0]?.startedAt ?? null,
+        lastRunFinishedAt,
+        nextHourlyAt: nextCronRun(CRON_HOURLY, now),
+        nextFullRefreshAt: nextCronRun(CRON_FULL_REFRESH, now),
+      };
+    },
+
     async backoffUntil(): Promise<number | null> {
       const until = await getSetting(ctx, "sync_backoff_until");
       return until !== null && until > ctx.now() ? until : null;
@@ -596,6 +650,11 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
     portalMessageSync(): Promise<PortalMessageSyncEntry[]> {
       cache.messageSync ??= loadMessageSync(repos);
       return cache.messageSync;
+    },
+
+    syncHealth(): Promise<SyncHealth> {
+      cache.syncHealth ??= loadSyncHealth(repos);
+      return cache.syncHealth;
     },
 
     counts(): Promise<CacheCount[]> {

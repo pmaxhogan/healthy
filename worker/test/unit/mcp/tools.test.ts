@@ -559,6 +559,8 @@ describe("get_sync_status", () => {
     expect(row?.resourceType).toBe("Condition");
     expect(row?.lastOk).toBe(true);
     expect(row?.status).toBe("ok");
+    // How old the refresh is, and when it would turn stale.
+    expect(row).toMatchObject({ ageHours: 3, staleAfterHours: 13 });
     expect(row?.lastError).toBeNull();
     expect(row?.warnings).toStrictEqual([
       {
@@ -711,7 +713,7 @@ describe("coverage", () => {
       {
         healthSystemId: HEALTH_SYSTEM_A,
         resourceType: "CarePlan",
-        lastFullAt: NOW - 90_000, // 25 hours -- more than a day, still not stale
+        lastFullAt: NOW - 12 * 3600, // three four-hourly runs back: late, not yet stale
         lastOk: true,
         lastErrorCode: null,
         warnings: [],
@@ -719,7 +721,7 @@ describe("coverage", () => {
       {
         healthSystemId: HEALTH_SYSTEM_B,
         resourceType: "CarePlan",
-        lastFullAt: NOW - 300_000, // over three days
+        lastFullAt: NOW - 14 * 3600, // past the thirteen hours (three missed runs and an hour)
         lastOk: true,
         lastErrorCode: null,
         warnings: [],

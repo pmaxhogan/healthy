@@ -274,6 +274,12 @@ no credential, URL or portal identifier. Health system ids in, booleans and
 instants out.
 */
 export interface SyncControls {
+  /**
+  What the sync engine is doing now and when it next runs, for `get_sync_status`.
+  `healthSystemIds` bounds whose queued refreshes count as running: the ones the
+  caller may see.
+  */
+  activity(healthSystemIds: readonly string[]): Promise<SyncActivity>;
   /** Unix seconds a rate-limit backoff runs to, or null when none is set. */
   backoffUntil(): Promise<number | null>;
   /**
@@ -313,6 +319,54 @@ export interface SyncControls {
   Never signs in; never throws. See `worker/src/sync/portal-messages-refresh.ts`.
   */
   refreshMessages(healthSystemId: string): Promise<MessageRefreshResult>;
+}
+
+/**
+What the sync engine is doing, and when it next fires (both schedules are UTC).
+Nothing from a record: booleans and instants.
+*/
+export interface SyncActivity {
+  /** A full refresh is open (a `run_log` row) or queued for a health system the caller sees. */
+  refreshRunning: boolean;
+  /** A calendar sync (the hourly one, a manual one or a portal read) is open or queued. */
+  calendarRunning: boolean;
+  /** Unix seconds the oldest open run began, or null when none is open. */
+  runningSince: number | null;
+  /** Unix seconds the most recent run of any kind finished, or null when none has. */
+  lastRunFinishedAt: number | null;
+  /** Unix seconds the next hourly sync is due. */
+  nextHourlyAt: number;
+  /** Unix seconds the next full refresh is due. */
+  nextFullRefreshAt: number;
+}
+
+/** One open alert: what is wrong and since when. `subject` is the alert's own key. */
+export interface OpenAlertEntry {
+  kind: "reconnect" | "hc_parked" | "sync_failing";
+  /** `health_system:<id>`, `portal:<id>`, `google`, `sync` or `device:<id>`. */
+  subject: string;
+  /** The stable code it was opened with; null on a row older than that column. */
+  reasonCode: string | null;
+  /** Unix seconds. */
+  openedAt: number;
+}
+
+/** One failing streak: a pass that has failed since it last worked. */
+export interface FailingStreakEntry {
+  /** As {@link OpenAlertEntry.subject}, minus `device`. */
+  subject: string;
+  check: "calendar" | "refresh" | "visits" | "messages";
+  failures: number;
+  /** Unix seconds. */
+  firstFailedAt: number;
+  lastFailedAt: number;
+  lastErrorCode: string;
+}
+
+/** What is not healthy right now, as the sync's own bookkeeping records it. */
+export interface SyncHealth {
+  alerts: OpenAlertEntry[];
+  streaks: FailingStreakEntry[];
 }
 
 export interface ToolDeps {
@@ -357,6 +411,8 @@ export interface ToolDeps {
   portalMessages(healthSystemId: string): Promise<PortalMessageRecord[]>;
   /** Every health system's last Message Center read, for `get_messages`' coverage. */
   portalMessageSync(): Promise<PortalMessageSyncEntry[]>;
+  /** Open alerts and failing streaks, for `get_sync_status` and `list_health_systems`. */
+  syncHealth(): Promise<SyncHealth>;
   /**
   One stored attachment's file, by the `id` a message item reported, from
   `portal_message_attachment_chunks`. Null when that health system holds no

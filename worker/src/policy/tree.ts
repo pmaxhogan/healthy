@@ -579,6 +579,14 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     meaning: ["string", "What the code means"],
     severity: ["string", "info, warning, error or unknown"],
   },
+  "N.SyncRunning": {
+    refresh: ["boolean", "A full refresh is running or queued"],
+    calendar: ["boolean", "A calendar sync (hourly, manual or portal read) is running or queued"],
+  },
+  "N.SyncSchedule": {
+    hourly: ["string", "When the next hourly sync is due"],
+    fullRefresh: ["string", "When the next full refresh is due"],
+  },
   "N.SyncWarning": {
     code: "string",
     count: "integer",
@@ -1622,6 +1630,42 @@ const HEALTH_SYSTEM_ROW = {
   portalState: ["string", "Patient-portal session: active, needs_reauth, none or no_portal"],
   portalLastOkAt: ["string", "When the patient portal last answered"],
   portalLastErrorCode: "string",
+  healthy: ["boolean", "False when problems is not empty"],
+  problems: [
+    "string[]",
+    "needs_reauth, portal_needs_reauth, portal_not_signed_in, sync_failing, stale or last_sync_failed",
+  ],
+} as const;
+
+const ALERT_ROW = {
+  kind: ["string", "alert"],
+  alertKind: ["string", "reconnect, sync_failing or hc_parked"],
+  ...TAGS,
+  subject: ["string", "What it is about: health_system, portal, google, sync or device"],
+  reasonCode: ["string", "The stable code it was opened with"],
+  openedAt: ["string", "When it started"],
+} as const;
+
+const FAILING_STREAK_ROW = {
+  kind: ["string", "failing_streak"],
+  ...TAGS,
+  subject: ["string", "What it is about: health_system, portal, google or sync"],
+  check: ["string", "Which pass is failing: calendar, refresh, visits or messages"],
+  failures: ["integer", "Attempts that failed with no success between them"],
+  firstFailedAt: ["string", "When the streak began"],
+  lastFailedAt: "string",
+  lastErrorCode: "string",
+} as const;
+
+const SYNC_ACTIVITY_ROW = {
+  kind: ["string", "sync_activity"],
+  running: ["N.SyncRunning", "Whether a full refresh or a calendar sync is running or queued"],
+  runningSince: ["string", "When the oldest open run began"],
+  lastRunFinishedAt: ["string", "When the most recent run of any kind finished"],
+  nextScheduledAt: [
+    "N.SyncSchedule",
+    "When the hourly sync and the full refresh are next due, UTC",
+  ],
 } as const;
 
 const SYNC_REQUEST_ROW = {
@@ -1659,6 +1703,8 @@ const RESOURCE_SYNC_ROW = {
   resourceType: "string",
   status: ["string", "ok, partial, stale, failed, unsupported or never"],
   lastFullAt: "string",
+  staleAfterHours: ["number", "Hours after which status turns stale"],
+  ageHours: ["number", "Hours since lastFullAt"],
   lastOk: "boolean",
   lastErrorCode: "string",
   lastError: ["N.SyncCode", "The last error, explained"],
@@ -2287,6 +2333,27 @@ const SHAPES: readonly ShapeDef[] = [
     fields: RESOURCE_SYNC_ROW,
   },
   {
+    id: "system:alert",
+    label: "Open alert row",
+    resourceType: null,
+    vocabulary: "normalized",
+    fields: ALERT_ROW,
+  },
+  {
+    id: "system:failing_streak",
+    label: "Failing streak row",
+    resourceType: null,
+    vocabulary: "normalized",
+    fields: FAILING_STREAK_ROW,
+  },
+  {
+    id: "system:sync_activity",
+    label: "Sync activity row",
+    resourceType: null,
+    vocabulary: "normalized",
+    fields: SYNC_ACTIVITY_ROW,
+  },
+  {
     id: "system:sync_request",
     label: "Sync request row",
     resourceType: null,
@@ -2341,7 +2408,13 @@ const TOOL_SHAPES = {
     "hc:summary",
   ],
   list_health_systems: ["system:health_system"],
-  get_sync_status: ["system:health_system", "system:resource_sync"],
+  get_sync_status: [
+    "system:health_system",
+    "system:alert",
+    "system:failing_streak",
+    "system:sync_activity",
+    "system:resource_sync",
+  ],
   sync_health_systems: ["system:sync_request"],
   refresh_messages: ["system:message_refresh"],
   get_patient_profile: collectionShapes("Patient"),

@@ -126,6 +126,31 @@ export function makeRunLogRepo(ctx: Ctx) {
       return row?.open ?? 0;
     },
 
+    /**
+    The runs opened at or after `startedSince` that have not closed, oldest
+    first: what is in flight now. Older open rows are the dead ones `sweepStale`
+    closes, so they are not listed. Kind and start only, never a summary.
+    */
+    async listOpen(startedSince: number): Promise<{ kind: RunKind; startedAt: number }[]> {
+      const rows = await all<Pick<RunLogRow, "kind" | "started_at">>(
+        ctx.db
+          .prepare(
+            `SELECT kind, started_at FROM run_log
+              WHERE finished_at IS NULL AND started_at >= ? ORDER BY started_at, id`,
+          )
+          .bind(startedSince),
+      );
+      return rows.map((row) => ({ kind: row.kind, startedAt: row.started_at }));
+    },
+
+    /** When the most recent run of any kind finished, or null when none has. */
+    async lastFinishedAt(): Promise<number | null> {
+      const row = await one<{ at: number | null }>(
+        ctx.db.prepare("SELECT MAX(finished_at) AS at FROM run_log"),
+      );
+      return row?.at ?? null;
+    },
+
     async get(id: string): Promise<RunEntry | null> {
       const row = await one<RunLogRow>(
         ctx.db.prepare("SELECT * FROM run_log WHERE id = ?").bind(id),
