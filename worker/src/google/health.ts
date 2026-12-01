@@ -592,14 +592,17 @@ export interface GoogleHealthClient {
     spec: GhDailyType,
     range: { start: string | null; endExclusive: string },
     onPage: (days: GhDay[]) => Promise<void>,
-  ): Promise<{ pages: number; days: number }>;
+  ): Promise<{ pages: number; days: number; points: number }>;
   /**
-  Whether a daily type has any day before `before`: one request of one point.
-  What a backfill walking back in windows asks to know when to stop. Only
-  "is there one" is relied on, never which day comes back: nothing here
-  assumes the order Google lists points in.
+  Whether a daily type has anything before `before`: one request of one point.
+  What a backfill walking back in windows asks to know when to stop, judged on
+  the RAW answer, never only on what parsed: `older` when a point dated before
+  `before` came back, `none` only when nothing at all came back and no further
+  page was offered, `unknown` for anything else (a point that did not parse, a
+  page token, a server ignoring the filter). Nothing here assumes the order
+  Google lists points in, and nothing is deleted on its answer.
   */
-  hasBefore(spec: GhDailyType, before: string): Promise<boolean>;
+  probeOlder(spec: GhDailyType, before: string): Promise<"older" | "none" | "unknown">;
   /** `rollUpDaily` over one window of at most 90 days, [start, endExclusive). */
   rollUpWindow(spec: GhRollupType, start: string, endExclusive: string): Promise<GhDay[]>;
 }
@@ -851,6 +854,7 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
       const seenTokens = new Set<string>();
       let pageToken: string | null = null;
       let pages = 0;
+      let points = 0;
       let idle = 0;
       for (;;) {
         const startedMs = Date.now();
@@ -860,6 +864,8 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
           `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, range, LIST_PAGE_SIZE, pageToken)}`,
         );
         pages += 1;
+        const raw = Array.isArray(page.dataPoints) ? page.dataPoints.length : 0;
+        points += raw;
         const fresh = listDays([page], spec).filter((day) => {
           // A day outside what was asked for is not progress, whatever a server
           // sends: it is what bounds a read to the days of its window.
@@ -873,13 +879,13 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
           type: spec.type,
           page: pages,
           // Raw points as well as new days: many points a day would show here.
-          points: Array.isArray(page.dataPoints) ? page.dataPoints.length : 0,
+          points: raw,
           days: fresh.length,
           ms: Date.now() - startedMs,
         });
         if (fresh.length > 0) await onPage(fresh);
         const next = typeof page.nextPageToken === "string" ? page.nextPageToken : "";
-        if (next === "") return { pages, days: seenDates.size };
+        if (next === "") return { pages, days: seenDates.size, points };
         // One empty page is allowed; two in a row asking for more is a server
         // paging for ever.
         idle = fresh.length === 0 ? idle + 1 : 0;
@@ -897,15 +903,17 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
       }
     },
 
-    async hasBefore(spec, before) {
+    async probeOlder(spec, before) {
       const operation = `list ${spec.dataType}`;
       const page = await call(
         sender,
         operation,
         `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, { start: null, endExclusive: before }, 1, null)}`,
       );
-      // Only a day before `before` counts, whatever the server sent.
-      return listDays([page], spec).some((day) => day.date < before);
+      if (listDays([page], spec).some((day) => day.date < before)) return "older";
+      const raw = Array.isArray(page.dataPoints) ? page.dataPoints.length : 0;
+      const more = typeof page.nextPageToken === "string" && page.nextPageToken !== "";
+      return raw === 0 && !more ? "none" : "unknown";
     },
 
     async rollUpWindow(spec, start, endExclusive) {

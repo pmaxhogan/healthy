@@ -567,7 +567,7 @@ describe("readDaily", () => {
       "fetch 3",
       "page 2026-02-28",
     ]);
-    expect(read).toStrictEqual({ pages: 3, days: 3 });
+    expect(read).toStrictEqual({ pages: 3, days: 3, points: 3 });
   });
 
   it("stops a server that pages for ever, whatever its tokens, and says why", async () => {
@@ -594,21 +594,27 @@ describe("readDaily", () => {
   });
 });
 
-describe("hasBefore", () => {
-  it("asks for one point before the date, and says only whether there is one", async () => {
+describe("probeOlder", () => {
+  it("judges on the raw answer: older, none only when nothing came back, unknown otherwise", async () => {
     const answers = [
       { dataPoints: [oxygen("2025-11-20")] },
-      // A server ignoring the filter: a day on or after the date is not older.
+      // A server ignoring the filter: a day on or after the date proves nothing.
       { dataPoints: [oxygen("2026-02-01")] },
+      // A point that will not parse is still a point: maybe more.
+      { dataPoints: [{ dailyOxygenSaturation: { date: date("2025-10-01") } }] },
+      // No point, but a further page offered: maybe more.
+      { nextPageToken: "more" },
       {},
     ];
     const { client: made, calls } = client((_call, index) =>
       jsonResponse(200, answers[index] ?? {}),
     );
+    const spec = daily("DailyOxygenSaturation");
 
-    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(true);
-    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(false);
-    await expect(made.hasBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(false);
+    const probe = () => made.probeOlder(spec, "2026-01-01");
+    const said = [await probe(), await probe(), await probe(), await probe(), await probe()];
+
+    expect(said).toStrictEqual(["older", "unknown", "unknown", "unknown", "none"]);
     const url = new URL(calls[0]?.url ?? "https://x.example.test");
     expect(url.searchParams.get("pageSize")).toBe("1");
     expect(url.searchParams.get("filter")).toBe('daily_oxygen_saturation.date < "2026-01-01"');

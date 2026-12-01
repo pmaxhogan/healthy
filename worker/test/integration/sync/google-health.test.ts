@@ -216,26 +216,30 @@ describe("runGoogleHealthSync", () => {
     expect(summary.errors).toStrictEqual([]);
     expect(summary.synced).toHaveLength(7);
     // Never the whole history in one read: a window back from today, a probe for
-    // anything older, the window before it, and a probe that finds nothing.
+    // anything older, the windows before it, each with its probe.
     const spo2 = stub.seen
       .filter((call) => call.path.includes("daily-oxygen-saturation"))
       .map((call) => call.filter);
     const field = "daily_oxygen_saturation.date";
     const firstFrom = addDays(END, -90);
     const secondFrom = addDays(firstFrom, -90);
+    const thirdFrom = addDays(secondFrom, -90);
     expect(spo2).toStrictEqual([
       `${field} >= "${firstFrom}" AND ${field} < "${END}"`,
       `${field} < "${firstFrom}"`,
       `${field} >= "${secondFrom}" AND ${field} < "${firstFrom}"`,
       `${field} < "${secondFrom}"`,
+      // Nothing older, but the window just read had a point: one more window,
+      // empty, and a probe that agrees, before the history counts as whole.
+      `${field} >= "${thirdFrom}" AND ${field} < "${secondFrom}"`,
+      `${field} < "${thirdFrom}"`,
     ]);
-    // The interval types start at the oldest day a daily summary has.
+    // The interval types walk back from today to the oldest day a daily summary has.
     const azm = stub.seen.filter((call) => call.path.includes("active-zone-minutes"));
-    expect(azm[0]?.body?.range).toStrictEqual({
-      start: { date: gdate(OLD) },
-      end: { date: gdate(addDays(OLD, 90)) },
-    });
-    expect(azm).toHaveLength(2);
+    expect(azm.map((call) => call.body?.range)).toStrictEqual([
+      { start: { date: gdate(addDays(END, -90)) }, end: { date: gdate(END) } },
+      { start: { date: gdate(OLD) }, end: { date: gdate(addDays(END, -90)) } },
+    ]);
 
     const repos = syncRepos(ctx);
     const stored = await repos.googleHealth.days(
@@ -533,5 +537,94 @@ describe("a metric with a long history, or a server that pages for ever", () => 
     expect(
       spo2.some((call) => (call.filter ?? "").includes(`< "${paused?.backfill_before ?? ""}"`)),
     ).toBe(true);
+  });
+});
+
+describe("when a history counts as whole", () => {
+  it("never deletes stored days on the probe's answer, and needs an empty window to agree", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const repos = syncRepos(ctx);
+    // A day stored long ago that no read of this walk covers.
+    await repos.googleHealth.upsertDays(
+      "DailyOxygenSaturation",
+      [{ date: "2020-01-01", values: { averagePct: 97 } }],
+      T0 - 86_400,
+    );
+    const stub = googleStub({ spo2: [YESTERDAY], azm: [] });
+
+    await runGoogleHealthSync(ctx, deps(stub.fetchImpl), { full: true });
+
+    const days = await repos.googleHealth.days(["DailyOxygenSaturation"], "1900-01-01", END);
+    expect(days.map((day) => day.date)).toStrictEqual(["2020-01-01", YESTERDAY]);
+    // The window with a day in it, its probe, then one more (empty) window and probe.
+    const spo2 = stub.seen.filter((call) => call.path.includes("daily-oxygen-saturation"));
+    expect(spo2).toHaveLength(4);
+  });
+
+  it("keeps walking past a probe that cannot tell, until two windows in a row are empty", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const stub = googleStub({ spo2: [], azm: [] });
+    const fetchImpl: typeof fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const probe = url.searchParams.get("pageSize") === "1";
+      if (probe && url.pathname.includes("daily-oxygen-saturation")) {
+        stub.seen.push({
+          method: "GET",
+          path: url.pathname,
+          filter: null,
+          body: null,
+          authorization: null,
+        });
+        // A page token and no point: "maybe more", never "nothing older".
+        return Promise.resolve(Response.json({ nextPageToken: "more" }));
+      }
+      return stub.fetchImpl(input, init);
+    };
+
+    await runGoogleHealthSync(ctx, deps(fetchImpl));
+
+    const spo2 = stub.seen.filter((call) => call.path.includes("daily-oxygen-saturation"));
+    // Two empty windows, each with its probe.
+    expect(spo2).toHaveLength(4);
+    const rows = await syncRepos(ctx).googleHealth.syncRows();
+    expect(
+      rows.find((row) => row.data_type === "DailyOxygenSaturation")?.backfilled_at,
+    ).not.toBeNull();
+  });
+
+  it("does not re-read the interval metrics' history every hour while a daily metric keeps failing", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const failingZones = (stub: ReturnType<typeof googleStub>): typeof fetch => {
+      let zones = 0;
+      return (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (!url.pathname.includes("daily-heart-rate-zones")) return stub.fetchImpl(input, init);
+        zones += 1;
+        return Promise.resolve(
+          Response.json({
+            dataPoints: [{ dailyHeartRateZones: { date: gdate(YESTERDAY), heartRateZones: [] } }],
+            nextPageToken: `zones-${String(zones)}`,
+          }),
+        );
+      };
+    };
+    const firstStub = googleStub({ spo2: [YESTERDAY, OLD], azm: [] });
+    await runGoogleHealthSync(ctx, deps(failingZones(firstStub)));
+
+    const later = syncCtx({ now: () => T0 + 3600 });
+    const stub = googleStub({ spo2: [YESTERDAY, OLD], azm: [] });
+    await runGoogleHealthSync(later, deps(failingZones(stub)));
+
+    // The recent window only: the walk already reached the oldest daily day.
+    const azm = stub.seen.filter((call) => call.path.includes("active-zone-minutes"));
+    expect(azm.map((call) => call.body?.range)).toStrictEqual([
+      { start: { date: gdate(RECENT) }, end: { date: gdate(END) } },
+    ]);
+    const rows = await syncRepos(later).googleHealth.syncRows();
+    // Not whole while a daily metric's walk is not.
+    expect(rows.find((row) => row.data_type === "ActiveZoneMinutes")?.backfilled_at).toBeNull();
   });
 });
