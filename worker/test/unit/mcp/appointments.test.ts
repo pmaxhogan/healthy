@@ -238,6 +238,36 @@ describe("one visit, one item", () => {
     });
   });
 
+  it("keeps the portal's earlier first sighting when FHIR's Encounter absorbs the visit", async () => {
+    const portalSaw = NOW - 30 * 86_400;
+    const fhirSaw = NOW - 86_400;
+    world.state.stamps.set("Encounter/enc-future", {
+      firstSeenAt: fhirSaw,
+      lastChangedAt: fhirSaw,
+    });
+    world.state.portalVisits.set(HEALTH_SYSTEM_A, [
+      {
+        ...stored(
+          visit({
+            csn: "csn-dup",
+            start: "2026-07-01T09:03:00+00:00",
+            practitioner: "Rivers, Ada MD",
+          }),
+        ),
+        stamps: { firstSeenAt: portalSaw, lastChangedAt: NOW - 3600 },
+      },
+    ]);
+
+    const answer = await callTool(world.client, "get_appointments");
+    const july = answer.items.find((item) => String(item.start).startsWith("2026-07-01"));
+
+    expect(july).toMatchObject({
+      source: "fhir",
+      firstSeenAt: new Date(portalSaw * 1000).toISOString(),
+      lastChangedAt: new Date((NOW - 3600) * 1000).toISOString(),
+    });
+  });
+
   it("keeps two visits apart when they are further apart than the tolerance", async () => {
     world.state.portalVisits.set(HEALTH_SYSTEM_A, [
       stored(visit({ csn: "csn-later", start: "2026-07-01T09:30:00+00:00" })),

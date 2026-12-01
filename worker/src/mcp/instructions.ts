@@ -21,7 +21,8 @@ export const MCP_INSTRUCTIONS =
   "dates, so an old result that first appeared today is today's change; every " +
   "item also carries `firstSeenAt` and `lastChangedAt`, and a " +
   "`changes_window_gap` warning means a source could not be checked for that " +
-  "window. For 'what conditions do I have', " +
+  "window (on get_changes alone, `limit` counts changes before `jq` runs). For " +
+  "'what conditions do I have', " +
   'use get_conditions with category ["problem-list-item"] or collapse: true. ' +
   "Patient-portal secure messages (inbox conversations with a care team, and " +
   "the letters and notices the portal sends) come from get_messages, one item " +

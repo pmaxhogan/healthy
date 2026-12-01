@@ -93,29 +93,40 @@ INSERT OR IGNORE INTO item_registry
 SELECT health_system_id, 'portal_visit', csn, NULL, NULL, NULL, NULL, NULL
   FROM portal_visits;
 
--- Tracking begins now for every pair that has had a successful pass:
---   - a FHIR type whose last full-refresh pass succeeded, or one with cached
---     rows (only a successful pass writes them -- except Encounter, which the
---     hourly calendar sync also writes from a partial window, so Encounter
---     counts only on a successful pass);
---   - a Message Center that has been read successfully;
---   - a portal whose visit list has been read: the account has answered a
---     signed-in read, or visits are stored. Not "visits are stored" alone: a
---     portal with no upcoming visits would then treat its first one as baseline.
+-- Tracking begins now for every pair whose items are registered above: a pair
+-- whose last good pass is not reflected in the registry (its cache was purged
+-- by an outage, or cleared by a disconnect) must stay in baseline, or its next
+-- pass would report the whole chart as new.
+--   - a FHIR type whose last full-refresh pass succeeded within the cache's
+--     eight-day lifetime, for a health system that still has live cached rows;
+--   - a FHIR type with live cached rows (only a successful pass writes them --
+--     except Encounter, which the hourly calendar sync also writes from a
+--     partial window, so Encounter counts only through the first rule);
+--   - a Message Center that has been read successfully (its messages are never
+--     purged, and are cleared together with that sync row);
+--   - a portal with stored visits, or one that has answered a signed-in read,
+--     is active and has no failing visit-list streak. Not "visits are stored"
+--     alone: a portal with no upcoming visits would then treat its first one
+--     as baseline.
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
-SELECT health_system_id, resource_type, CAST(strftime('%s', 'now') AS INTEGER)
-  FROM fhir_sync_state
- WHERE last_ok = 1
-   AND resource_type IN ('Patient', 'Encounter', 'Condition', 'Observation',
-                         'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
-                         'Immunization', 'Procedure', 'DiagnosticReport',
-                         'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
-                         'Coverage', 'ServiceRequest', 'Specimen');
+SELECT s.health_system_id, s.resource_type, CAST(strftime('%s', 'now') AS INTEGER)
+  FROM fhir_sync_state s
+ WHERE s.last_ok = 1
+   AND s.last_full_at > CAST(strftime('%s', 'now') AS INTEGER) - 8 * 86400
+   AND EXISTS (SELECT 1 FROM fhir_cache c
+                WHERE c.health_system_id = s.health_system_id
+                  AND c.expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+   AND s.resource_type IN ('Patient', 'Encounter', 'Condition', 'Observation',
+                           'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
+                           'Immunization', 'Procedure', 'DiagnosticReport',
+                           'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
+                           'Coverage', 'ServiceRequest', 'Specimen');
 
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
 SELECT DISTINCT health_system_id, resource_type, CAST(strftime('%s', 'now') AS INTEGER)
   FROM fhir_cache
- WHERE resource_type IN ('Patient', 'Condition', 'Observation',
+ WHERE expires_at > CAST(strftime('%s', 'now') AS INTEGER)
+   AND resource_type IN ('Patient', 'Condition', 'Observation',
                          'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
                          'Immunization', 'Procedure', 'DiagnosticReport',
                          'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
@@ -127,10 +138,14 @@ SELECT health_system_id, 'portal_message', CAST(strftime('%s', 'now') AS INTEGER
  WHERE last_ok_at IS NOT NULL;
 
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
-SELECT health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)
-  FROM portal_accounts
- WHERE last_ok_at IS NOT NULL;
-
-INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
 SELECT DISTINCT health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)
   FROM portal_visits;
+
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT a.health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)
+  FROM portal_accounts a
+ WHERE a.last_ok_at IS NOT NULL
+   AND a.session_state = 'active'
+   AND NOT EXISTS (SELECT 1 FROM sync_failures f
+                    WHERE f.subject = 'portal:' || a.health_system_id
+                      AND f.check_name = 'visits');

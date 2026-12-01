@@ -16,9 +16,9 @@ Three tables (migration 0023), none of them holding anything clinical:
 Nothing here commits on its own. A source repo (`fhir-cache.ts` `upsertMany`,
 `portal-messages.ts` and `portal-visits.ts` `record`) reads the registry in the
 SAME read batch as its own known-rows query ({@link makeItemChangesRepo}
-`stateStatements`), decides with {@link decideChanges}, and puts the registry
+`stateStatements`), decides with `decideChanges`, and puts the registry
 and log statements for an item in the same `db.batch` -- the same group of
-statements -- as that item's own upsert ({@link packGroups} never splits a
+statements -- as that item's own upsert (`packGroups` never splits a
 group). So an item and the record of its change commit together, and a
 replayed pass finds the registry already moved and emits nothing twice.
 
@@ -54,13 +54,26 @@ removal.
 
 ### Adding a type
 
-Add one line to {@link ITEM_TYPES}, then in the type's own repo `record`:
-include `stateStatements(hs, [type])` in its read batch, `parseState` the
-results, build one {@link Observation} per item (status through
-{@link statusCode}, digest through `digest()`), `decideChanges`, push
-`statementsFor` beside each item's own upsert, and `trackingStatement` LAST
-when `!state.tracked.has(type)`. Then teach `worker/src/mcp/changes.ts` how to
-find the item `get_changes` names (a resolver beside the existing ones).
+1. One line in `ITEM_TYPES` (`worker/src/db/item-vocabulary.ts`).
+2. In the type's own repo `record`: `makeItemChangesRepo(ctx)`; put
+   `stateStatements(hs, [type])` in the same read batch as its known-rows
+   query, and `parseState` the two results.
+3. One `Observation` per item (`worker/src/db/change-decisions.ts`): the stored
+   key, `statusCode(...)` of a fixed-vocabulary status, `digest(...)` of a
+   stable JSON of the parsed item, `reappeared` when the row was missing; and
+   one `Removal` per row the read newly marks missing.
+4. `decideChanges`, then `statementsFor` beside each item's own upsert in one
+   group, `packGroups`, and `trackingStatement` LAST when
+   `!state.tracked.has(type)` -- one `record` call must be one whole read.
+5. LEFT JOIN `item_registry` in its read path for the stamps
+   (`portal-visits.ts` `STAMPED_SELECT`), and a resolver plus a resource-type
+   mapping in `worker/src/mcp/changes.ts` so `get_changes` can find the item
+   through its own tool's policy.
+
+`fhir-cache.ts`, `portal-messages.ts` and `portal-visits.ts` are the worked
+examples. A change to what a digest is taken over -- a normalizer's output, or
+a portal parser's (a visit's digest is the parsed `PortalVisit` itself) --
+needs `CHANGE_DIGEST_REVISION` raised.
 */
 
 import { blinderFor } from "../blind.ts";

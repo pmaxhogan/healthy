@@ -40,6 +40,16 @@ const JQ_CORE =
 
 const JQ_SEMANTICS = `${JQ_CORE} With \`raw: true\` each item carries its FHIR resource under \`.raw\`.`;
 
+/**
+The same for `get_changes`, which cuts to `limit` BEFORE the program runs, so
+the `cursor` it returns always names the last change it handed over.
+*/
+const JQ_SEMANTICS_CHANGES =
+  "Optional jq program (jq 1.8) run server-side on the `items` array, after the " +
+  "owner's exposure policy; on this tool `limit` is applied first, to the changes, so " +
+  "that `cursor` stays exact. Each value it emits becomes one item, so stream with " +
+  "`.[] | ...` rather than wrapping the result in `[...]`.";
+
 /** The same sentence for a tool with no `raw` argument and a byte budget after `limit`. */
 const JQ_SEMANTICS_PAGED = `${JQ_CORE} The byte budget (\`max_bytes\`) is applied to what the program emits.`;
 
@@ -58,9 +68,14 @@ It runs in `respond()` (worker/src/mcp/respond.ts) on data the exposure policy
 has already filtered, and before `limit`. The length ceiling bounds the
 caller's program, not any data; worker/src/mcp/jq/engine.ts has the other bounds.
 */
-export function jqArg(tool: ToolName, semantics: "raw" | "paged" | "plain" = "raw") {
+export function jqArg(tool: ToolName, semantics: "raw" | "paged" | "plain" | "changes" = "raw") {
   const examples = JQ_EXAMPLES[tool].map((example) => `\`${example}\``).join("; ");
-  const leads = { raw: JQ_SEMANTICS, paged: JQ_SEMANTICS_PAGED, plain: JQ_CORE };
+  const leads = {
+    raw: JQ_SEMANTICS,
+    paged: JQ_SEMANTICS_PAGED,
+    plain: JQ_CORE,
+    changes: JQ_SEMANTICS_CHANGES,
+  };
   const lead = leads[semantics];
   return { jq: jqSchema(`${lead} Examples for this tool: ${examples}.`) } as const;
 }

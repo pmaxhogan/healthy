@@ -480,3 +480,74 @@ describe("get_changes cursor over real D1", () => {
     expect(new Set(seen).size).toBe(3);
   });
 });
+
+/** Migration 0023's INSERTs, with its wall clock replaced by the harness's. */
+function seedingStatements(now: number): string[] {
+  const migration = env.TEST_MIGRATIONS.find((entry) => entry.name.startsWith("0023_"));
+  if (migration === undefined) throw new Error("migration 0023 is missing");
+  return migration.queries
+    .map((query) => query.replaceAll(/--[^\n]*/gu, "").trim())
+    .filter((query) => query.startsWith("INSERT OR IGNORE"))
+    .map((query) => query.split("CAST(strftime('%s', 'now') AS INTEGER)").join(String(now)));
+}
+
+/** Forget the registry, as before 0023, and run its seeding at the harness's clock. */
+async function reseed(h: Harness): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM item_changes"),
+    env.DB.prepare("DELETE FROM item_registry"),
+    env.DB.prepare("DELETE FROM item_tracking"),
+  ]);
+  for (const query of seedingStatements(h.time.now())) await env.DB.prepare(query).run();
+}
+
+async function trackedTypes(healthSystemId: string): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT item_type FROM item_tracking WHERE health_system_id = ? ORDER BY item_type",
+  )
+    .bind(healthSystemId)
+    .all<{ item_type: string }>();
+  return results.map((row) => row.item_type);
+}
+
+describe("migration 0023's seeding", () => {
+  it("registers what is cached as the baseline, so the next refresh reports nothing", async () => {
+    const h = await setup();
+    await refresh(h);
+    h.time.advance(3600);
+    await reseed(h);
+
+    expect(await trackedTypes(h.healthSystemId)).toEqual(
+      expect.arrayContaining(["Condition", "Observation", "Patient"]),
+    );
+    h.time.advance(3600);
+    await refresh(h);
+
+    expect(await changeRows()).toStrictEqual([]);
+  });
+
+  it("leaves a health system whose cache is gone in baseline, so it does not flood", async () => {
+    const h = await setup();
+    await refresh(h);
+    // Disconnected before the migration: the cache is cleared, the sync state is not.
+    await syncRepos(h.ctx).fhirCache.clearHealthSystem(h.healthSystemId);
+    h.time.advance(3600);
+    await reseed(h);
+
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual([]);
+    h.time.advance(3600);
+    await refresh(h);
+
+    expect(await changeRows()).toStrictEqual([]);
+    expect(await trackedTypes(h.healthSystemId)).toEqual(expect.arrayContaining(["Condition"]));
+  });
+
+  it("leaves a cache an outage let expire in baseline too", async () => {
+    const h = await setup();
+    await refresh(h);
+    h.time.advance(10 * DAY);
+    await reseed(h);
+
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual([]);
+  });
+});

@@ -480,7 +480,10 @@ describe("jq examples", () => {
       for (const example of examples) {
         expect(jq.description, tool.name).toContain(`\`${example}\``);
       }
-      expect(jq.description, tool.name).toContain("before `limit`");
+      // get_changes cuts to `limit` before its program runs, so its cursor stays exact.
+      expect(jq.description, tool.name).toContain(
+        tool.name === "get_changes" ? "`limit` is applied first" : "before `limit`",
+      );
     }
   });
 

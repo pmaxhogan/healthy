@@ -105,7 +105,17 @@ const CHANGE_ARGS = toolArgs({
         "`portal_message` or `portal_visit`.",
     ),
   kinds: z.array(z.enum(CHANGE_KINDS)).min(1).optional().describe("Only these kinds of change."),
-  ...jqArg(CHANGES_TOOL),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe(
+      "Maximum changes to return. No default and no maximum. Unlike the other tools it " +
+        "counts changes BEFORE `jq` runs, so `cursor` names the last change handed over " +
+        "and the next call, passing it, goes on from there.",
+    ),
+  ...jqArg(CHANGES_TOOL, "changes"),
 });
 
 /** The item types a call covers. */

@@ -129,6 +129,102 @@ const FIXTURES: Record<string, unknown> = {
     intent: "order",
     code: { text: "Example referral" },
   },
+  Patient: {
+    resourceType: "Patient",
+    id: "pat-1",
+    name: [{ family: "Testperson", given: ["Test"] }],
+    gender: "other",
+    birthDate: "1990-01-01",
+  },
+  MedicationDispense: {
+    resourceType: "MedicationDispense",
+    id: "disp-1",
+    status: "completed",
+    medicationCodeableConcept: { text: "Example tablet" },
+    whenHandedOver: "2026-02-03",
+    quantity: { value: 30, unit: "tablet" },
+  },
+  AllergyIntolerance: {
+    resourceType: "AllergyIntolerance",
+    id: "alg-1",
+    clinicalStatus: { coding: [{ code: "active" }] },
+    code: { text: "Example substance" },
+    criticality: "low",
+    reaction: [{ manifestation: [{ text: "Example reaction" }] }],
+  },
+  Immunization: {
+    resourceType: "Immunization",
+    id: "imm-1",
+    status: "completed",
+    vaccineCode: { text: "Example vaccine" },
+    occurrenceDateTime: "2026-01-02",
+  },
+  Procedure: {
+    resourceType: "Procedure",
+    id: "proc-1",
+    status: "completed",
+    code: { text: "Example procedure" },
+    performedDateTime: "2026-01-03",
+  },
+  DiagnosticReport: {
+    resourceType: "DiagnosticReport",
+    id: "dr-1",
+    status: "final",
+    code: { text: "Example panel" },
+    category: [{ coding: [{ code: "LAB" }] }],
+    effectiveDateTime: "2026-01-04",
+    presentedForm: [{ url: "Binary/bin-1", contentType: "text/html", title: "Example report" }],
+  },
+  DocumentReference: {
+    resourceType: "DocumentReference",
+    id: "doc-1",
+    status: "current",
+    type: { text: "Example note" },
+    date: "2026-01-05T00:00:00Z",
+    content: [{ attachment: { contentType: "text/html", url: "Binary/bin-2" } }],
+  },
+  CarePlan: {
+    resourceType: "CarePlan",
+    id: "cp-1",
+    status: "active",
+    intent: "plan",
+    title: "Example plan",
+    category: [{ text: "Example category" }],
+  },
+  CareTeam: {
+    resourceType: "CareTeam",
+    id: "ct-1",
+    status: "active",
+    name: "Example team",
+    participant: [{ role: [{ text: "Example role" }], member: { display: "Example Member" } }],
+  },
+  Goal: {
+    resourceType: "Goal",
+    id: "goal-1",
+    lifecycleStatus: "active",
+    description: { text: "Example goal" },
+    startDate: "2026-01-06",
+  },
+  Device: {
+    resourceType: "Device",
+    id: "dev-1",
+    status: "active",
+    type: { text: "Example device" },
+  },
+  Coverage: {
+    resourceType: "Coverage",
+    id: "cov-1",
+    status: "active",
+    beneficiary: { reference: "Patient/pat-1" },
+    payor: [{ display: "Example Payer" }],
+    subscriberId: "SYNTHETIC-1",
+  },
+  Specimen: {
+    resourceType: "Specimen",
+    id: "spec-1",
+    status: "available",
+    type: { text: "Example specimen" },
+  },
 };
 
 const PINNED_REVISION = 1;
@@ -139,9 +235,29 @@ const PINNED: Record<string, string> = {
   Encounter: "fe848a5136d01cee66360de2997746c8cac95d42f0a980ce43f9d94078e77355",
   MedicationRequest: "b8c48c0975dff0e9dc4bb5bfdc1ace77433b39e31f02aada5390eb68da2a2b4b",
   ServiceRequest: "ab201767cd7c30a5f28dae2671e40211881711fe43e43505fc902e44316ef944",
+  Patient: "b9b6eaa7e1ed22087ab675d2aabafbd3b613cb1459c4c3deb7c924320ecb5c15",
+  MedicationDispense: "01f24cbd170fd6fb61676fc1dc4d1554fec2f3ff41889883e71e3403f22ce7b2",
+  AllergyIntolerance: "533c1ab284159063cd473bb84b674fed72009146fe8f3ece6e4545c7250ab1e3",
+  Immunization: "46526354cefcee95a9c2cd001492949d24dde9709fa8e5bdd7b293c98e0a7302",
+  Procedure: "224eaf1acaa9da32b9cff534149d1cd1910550778a98138fcfe9037d31190c5b",
+  DiagnosticReport: "520ff5647cbb632ae58f6d13cb6540615f1e662635ca4e612a86d80f8bb866d3",
+  DocumentReference: "c8397038a19cffcd9c4eed91cdbed7a1de38eb7ef0402252db5daecd7bd23d85",
+  CarePlan: "531be69d6095dd280937dd43498784f592d487b7669c59d591d0a719712098a6",
+  CareTeam: "38873c726abf181928cc90a537a95db89dd9b9feeeb23cad6200f0deef251191",
+  Goal: "d21c528f755fa218a55f4276c3acceaa6010deaaca879ae2ffdd6f3e41a58691",
+  Device: "1e6c2496a32d81f8f81ddf67f982b12a596b7383ebc3b9849e4088fca1b82763",
+  Coverage: "883bc1213b80e797b188e0050aa204261d22635406a67ea89c32a2b8a6cf50d5",
+  Specimen: "e98357d6eb718ee0f1492c5d284f13b09ed31cd51fa35666258c88b81360dcf5",
 };
 
 describe("CHANGE_DIGEST_REVISION", () => {
+  it("pins a fixture for every tracked FHIR type, each read by its real normalizer", () => {
+    expect(new Set(Object.keys(FIXTURES))).toStrictEqual(new Set<string>(TRACKED_FHIR_TYPES));
+    for (const resource of Object.values(FIXTURES)) {
+      expect(fhirDigestInput(resource)).not.toContain("unnormalized");
+    }
+  });
+
   it("is raised whenever a normalizer's output for a pinned fixture changes", () => {
     const actual = Object.fromEntries(
       Object.entries(FIXTURES).map(([type, resource]) => [

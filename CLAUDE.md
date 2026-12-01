@@ -126,7 +126,9 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   the hourly calendar sync calls with a partial Encounter window), the record
   call for a portal type.
 - **Bump `CHANGE_DIGEST_REVISION`** (`worker/src/db/item-vocabulary.ts`)
-  whenever a normalizer changes what it emits for a tracked type; the next
+  whenever a normalizer changes what it emits for a tracked type, or the portal
+  visit parser changes what a `PortalVisit` holds (a visit's digest is the
+  parsed visit itself); the next
   pass then re-takes every digest silently instead of reporting every item
   `updated`. `test/unit/fhir/change-facts.test.ts` fails, naming the constant,
   when a pinned fixture's output moves.

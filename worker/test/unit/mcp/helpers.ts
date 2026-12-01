@@ -34,6 +34,7 @@ import type {
   ChangeLogEntry,
   ChangeTrackingEntry,
   DocumentTextResult,
+  ItemStamps,
   PortalMessageRecord,
   PortalMessageSyncEntry,
   PortalVisitRecord,
@@ -404,6 +405,8 @@ export interface FakeState {
   changes: ChangeLogEntry[];
   /** When change tracking began per (health system, item type). */
   tracking: ChangeTrackingEntry[];
+  /** Change-registry stamps by a cached row's key (`<Type>/<id>`). Rows not here carry none. */
+  stamps: Map<string, ItemStamps>;
   document: DocumentTextResult;
   /** Every `documentText` request the tools made, in order. */
   documentRequests: DocumentTextRequest[];
@@ -487,6 +490,7 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
     ],
     changes: [],
     tracking: [],
+    stamps: new Map(),
     document: overrides.document ?? {
       ok: true,
       documentId: "doc-1",
@@ -529,6 +533,11 @@ function fromPool(pool: Pool | undefined, resourceType: string): unknown[] {
   return Array.isArray(found) ? (found as unknown[]) : [];
 }
 
+/** The key a fake cached row is registered under. */
+function keyOf(resourceType: string, resource: unknown): string {
+  return `${resourceType}/${String((resource as { id?: unknown }).id)}`;
+}
+
 /** A `ToolDeps` over `state`. Mutate `state` between calls to change the world. */
 export function fakeDeps(state: FakeState): ToolDeps {
   const rows = (healthSystemId: string, resourceType: string): CachedRow[] =>
@@ -537,7 +546,8 @@ export function fakeDeps(state: FakeState): ToolDeps {
       lastUpdated: null,
       fetchedAt: NOW,
       // What the change registry would call it: `get_changes` joins on it.
-      key: `${resourceType}/${String((resource as { id?: unknown }).id)}`,
+      key: keyOf(resourceType, resource),
+      stamps: state.stamps.get(keyOf(resourceType, resource)),
     }));
 
   return {
