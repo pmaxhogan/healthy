@@ -310,26 +310,25 @@ describe("get_changes: messages", () => {
 });
 
 describe("get_changes: could not look", () => {
-  it("warns for a pair whose last good pass is older than the window", async () => {
+  it("warns for a pair whose last good pass is older than its stale threshold", async () => {
     world.state.tracking = [
       { healthSystemId: HEALTH_SYSTEM_A, itemType: "Condition", trackingSince: NOW - 10 * 86_400 },
     ];
-    // The fake's Condition pass for HS-1 succeeded a day ago.
+    // The fake's Condition pass for HS-1 succeeded three hours ago: a healthy
+    // record, so a window shorter than the refresh cadence says nothing.
     const recent = await ask({ since: HOUR_AGO, types: ["Condition"] });
-    const older = await ask({
-      since: new Date((NOW - 2 * 86_400) * 1000).toISOString(),
-      types: ["Condition"],
-    });
+    world.state.syncStatus = world.state.syncStatus.map((entry) => ({
+      ...entry,
+      lastFullAt: NOW - 14 * 3600,
+    }));
+    const stale = await ask({ since: HOUR_AGO, types: ["Condition"] });
 
-    expect(recent.warnings).toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
-    expect(older.warnings).not.toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
-    expect(envelope(older).trackingSince).toStrictEqual([
-      {
-        healthSystemId: HEALTH_SYSTEM_A,
-        type: "Condition",
-        trackingSince: new Date((NOW - 10 * 86_400) * 1000).toISOString(),
-      },
-    ]);
+    expect(recent.warnings).not.toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
+    expect(stale.warnings).toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
+    expect(envelope(recent).trackingSince).toStrictEqual({
+      default: new Date((NOW - 10 * 86_400) * 1000).toISOString(),
+      exceptions: [],
+    });
   });
 
   it("warns when tracking began after the window did", async () => {
@@ -341,6 +340,9 @@ describe("get_changes: could not look", () => {
       types: ["Condition"],
     });
 
-    expect(answer.warnings).toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
+    expect(answer.warnings).toContain(
+      `changes_window_before_tracking:${HEALTH_SYSTEM_A}:Condition`,
+    );
+    expect(answer.warnings).not.toContain(`changes_window_gap:${HEALTH_SYSTEM_A}:Condition`);
   });
 });

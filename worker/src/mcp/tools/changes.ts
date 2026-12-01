@@ -20,10 +20,23 @@ handed. A `jq` filter narrows what comes back; it does not move the cursor.
 
 ### Could not look is not nothing changed
 
-`changes_window_gap:<healthSystemId>:<type>` is warned for every (health
-system, type) whose last successful pass is older than the window's start,
-whose last pass failed, or whose tracking began after it: for those, an empty
-answer proves nothing. `since: "last_call"` is not offered: the audit row is
+Two warnings, defined (with the collapse of one health system's pairs into
+`<code>:<healthSystemId>:*`) in `worker/src/mcp/changes-window.ts`:
+`changes_window_before_tracking:<healthSystemId>:<type>` (the window begins
+before that pair's tracking did, or the pair is still in baseline) and
+`changes_window_gap:<healthSystemId>:<type>` (the pair could not be checked
+recently: its last pass failed, or is older than the source's stale
+threshold). For those, an empty answer proves nothing.
+
+### A small answer by default
+
+A caller that reads once a day pays for every byte, and a record of five
+health systems has about a hundred (health system, type) pairs. So `coverage`
+lists only the pairs that need attention (with `coverageSummary` counting all
+of them by status), and `trackingSince` is the instant most pairs share plus
+the exceptions. `detail: "all"` returns the full lists.
+
+`since: "last_call"` is not offered: the audit row is
 written when a call ends, in whole seconds, and records nothing of the
 previous call's filters or `limit`, so it cannot say what that call actually
 saw. A scheduled caller passes its own last run time (minus some overlap) as
@@ -41,8 +54,14 @@ import {
   TRACKED_FHIR_TYPES,
 } from "../../db/item-vocabulary.ts";
 import { applyPolicy } from "../../policy/filter.ts";
-import { UNSUPPORTED_ERROR_CODE } from "../../sync/sync-state-codes.ts";
 import { jqArg, toolArgs } from "../args.ts";
+import {
+  coverageSummary,
+  problemCoverage,
+  trackingList,
+  trackingSummary,
+  windowWarnings,
+} from "../changes-window.ts";
 import {
   CHANGES_TOOL,
   decodeCursor,
@@ -60,14 +79,9 @@ import { portalCoverage } from "./appointments.ts";
 import { readTool } from "./register.ts";
 
 import type { PolicyRules } from "../../policy/rules.ts";
+import type { WindowInput } from "../changes-window.ts";
 import type { ChangeCursor, ChangeRow } from "../changes.ts";
-import type {
-  ChangeTrackingEntry,
-  HealthSystemInfo,
-  PortalMessageSyncEntry,
-  SyncStatusEntry,
-  ToolDeps,
-} from "../deps.ts";
+import type { ToolDeps } from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** Told to a caller who asked for `raw`: a change is not a resource. */
@@ -116,113 +130,24 @@ const CHANGE_ARGS = toolArgs({
         "counts changes BEFORE `jq` runs, so `cursor` names the last change handed over " +
         "and the next call, passing it, goes on from there.",
     ),
+  detail: z
+    .enum(["problems", "all"])
+    .optional()
+    .describe(
+      'What `coverage` and `trackingSince` carry. "problems" (the default) keeps the answer ' +
+        "small: `coverage` lists only the pairs that need attention (not ok, unsupported or " +
+        "not_applicable), `coverageSummary` counts every pair by status, and `trackingSince` " +
+        "is {default, exceptions}: the instant most pairs began tracking, then the pairs that " +
+        "began at another instant or are still in baseline (null; their changes are not " +
+        'reported yet). "all" returns the full `coverage` list and one `trackingSince` row ' +
+        "per pair that has begun tracking.",
+    ),
   ...jqArg(CHANGES_TOOL, "changes"),
 });
 
 /** The item types a call covers. */
 function typesOf(requested: readonly string[] | undefined): string[] {
   return requested === undefined ? ITEM_TYPE_NAMES : [...new Set(requested)];
-}
-
-/** Unix seconds of a pass, or null. */
-type Seconds = number | null;
-
-/** True when a pair cannot vouch for the window: see the module comment. */
-function gapIn(windowStart: number, lastOkAt: Seconds, failed: boolean, since: Seconds): boolean {
-  return (
-    failed || lastOkAt === null || lastOkAt < windowStart || since === null || since > windowStart
-  );
-}
-
-interface GapInput {
-  healthSystems: readonly HealthSystemInfo[];
-  types: readonly string[];
-  rules: PolicyRules;
-  windowStart: number;
-  syncStatus: readonly SyncStatusEntry[];
-  messageSync: readonly PortalMessageSyncEntry[];
-  tracking: readonly ChangeTrackingEntry[];
-}
-
-/**
-`changes_window_gap:<healthSystemId>:<type>` for every pair that has ever
-been read and cannot vouch for the window. A pair never attempted is already
-`never_synced` in coverage; an organisation that does not offer a type is not
-a gap.
-*/
-function gapWarnings(input: GapInput): string[] {
-  const lookups: GapLookups = {
-    tracked: new Map(
-      input.tracking.map((entry) => [
-        `${entry.healthSystemId}\u{0}${entry.itemType}`,
-        entry.trackingSince,
-      ]),
-    ),
-    states: new Map(
-      input.syncStatus.map((state) => [`${state.healthSystemId}\u{0}${state.resourceType}`, state]),
-    ),
-    messages: new Map(input.messageSync.map((entry) => [entry.healthSystemId, entry])),
-  };
-  const out: string[] = [];
-  for (const healthSystem of input.healthSystems) {
-    for (const type of input.types) {
-      if (input.rules.resources.has(resourceTypeOfItem(type))) continue;
-      if (pairGap(input.windowStart, lookups, healthSystem, type)) {
-        out.push(`changes_window_gap:${healthSystem.id}:${type}`);
-      }
-    }
-  }
-  return out;
-}
-
-interface GapLookups {
-  tracked: ReadonlyMap<string, number>;
-  states: ReadonlyMap<string, SyncStatusEntry>;
-  messages: ReadonlyMap<string, PortalMessageSyncEntry>;
-}
-
-/** Whether one pair cannot vouch for the window; false for a pair that was never read. */
-function pairGap(
-  windowStart: number,
-  lookups: GapLookups,
-  healthSystem: HealthSystemInfo,
-  type: string,
-): boolean {
-  const pair = `${healthSystem.id}\u{0}${type}`;
-  const since = lookups.tracked.get(pair) ?? null;
-  if (type === PORTAL_MESSAGE_TYPE) {
-    const sync = lookups.messages.get(healthSystem.id);
-    return (
-      sync !== undefined && gapIn(windowStart, sync.lastOkAt, sync.lastErrorCode !== null, since)
-    );
-  }
-  if (type === PORTAL_VISIT_TYPE) {
-    const { portal } = healthSystem;
-    return (
-      portal !== null && gapIn(windowStart, portal.lastOkAt, portal.state === "needs_reauth", since)
-    );
-  }
-  const state = lookups.states.get(pair);
-  if (state === undefined || state.lastErrorCode === UNSUPPORTED_ERROR_CODE) return false;
-  return gapIn(windowStart, state.lastOk ? state.lastFullAt : null, !state.lastOk, since);
-}
-
-/** Per (health system, type) the call covers and the policy does not hide: when tracking began. */
-function trackingRows(
-  healthSystems: readonly HealthSystemInfo[],
-  types: readonly string[],
-  rules: PolicyRules,
-  tracking: readonly ChangeTrackingEntry[],
-): Record<string, unknown>[] {
-  const wanted = new Set(healthSystems.map((healthSystem) => healthSystem.id));
-  const covered = new Set(types.filter((type) => !rules.resources.has(resourceTypeOfItem(type))));
-  return tracking
-    .filter((entry) => wanted.has(entry.healthSystemId) && covered.has(entry.itemType))
-    .map((entry) => ({
-      healthSystemId: entry.healthSystemId,
-      type: entry.itemType,
-      trackingSince: new Date(entry.trackingSince * 1000).toISOString(),
-    }));
 }
 
 /**
@@ -265,13 +190,21 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         "`id` (and `threadId` for a message) exactly as `tool` takes them, `label`, " +
         "`status`/`previousStatus`, `at`, `firstSeenAt`, `lastChangedAt`, " +
         "`healthSystem`. Read the full item with `tool`. The answer's `cursor` " +
-        "continues after this answer; `trackingSince` says, per health system and " +
-        "type, when tracking began (nothing before it is reported). A warning " +
-        "`changes_window_gap:<healthSystemId>:<type>` means that pair has not had a " +
-        "successful sync since the window began (or its last one failed): there, " +
-        "no change is not evidence of none. A change that was undone between two " +
-        "syncs is never seen. A daily caller that records what it raised passes " +
-        "`since` = now minus 48 hours (which survives one missed run) and drops the " +
+        "continues after this answer. By default the answer is small: `coverage` lists " +
+        "only the pairs that need attention and `coverageSummary` counts all of them by " +
+        "status; `trackingSince` is {default, exceptions}: when most (health system, type) " +
+        "pairs began tracking, then each pair that began at another instant or is still " +
+        "in baseline (null: its changes are not reported yet). Nothing before tracking " +
+        'began is reported. Pass `detail: "all"` for the full `coverage` list and one ' +
+        "`trackingSince` row per pair. Two warnings say an empty answer proves nothing: " +
+        "`changes_window_before_tracking:<healthSystemId>:<type>` (the window begins " +
+        "before that pair's tracking did, or it is still in baseline) and " +
+        "`changes_window_gap:<healthSystemId>:<type>` (that pair could not be checked " +
+        "recently: its last sync failed or is older than its stale threshold); " +
+        "`<code>:<healthSystemId>:*` stands for every type the call covers for that " +
+        "health system. A change that was undone between two syncs is never seen. A " +
+        "daily caller that records what it raised passes `since` = now minus 48 hours " +
+        "(which survives one missed run) and drops the " +
         "`changeId`s it already raised: a `changeId` is stable across calls. One that " +
         "records nothing passes 25 hours, and a missed run loses that day.",
       schema: CHANGE_ARGS,
@@ -330,6 +263,17 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         deps.portalMessageSync(),
         deps.changeTracking(),
       ]);
+      const detail = args.detail ?? "problems";
+      const windowInput: WindowInput = {
+        healthSystems: selected,
+        types,
+        rules: run.rules,
+        windowStart,
+        now: run.now,
+        syncStatus,
+        messageSync,
+        tracking,
+      };
       const fhirTypes = types.filter((type) =>
         (TRACKED_FHIR_TYPES as readonly string[]).includes(type),
       );
@@ -362,21 +306,17 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
             resolved.untooled,
             ([type, count]) => `changes_without_tool:${type}:${String(count)}`,
           ),
-          ...gapWarnings({
-            healthSystems: selected,
-            types,
-            rules: run.rules,
-            windowStart,
-            syncStatus,
-            messageSync,
-            tracking,
-          }),
+          ...windowWarnings(windowInput),
         ],
-        coverage,
+        coverage: detail === "all" ? coverage : problemCoverage(coverage),
         selfLimited: { total: visible.length, truncated: cut },
         extra: {
           cursor: next,
-          trackingSince: trackingRows(selected, types, run.rules, tracking),
+          trackingSince:
+            detail === "all"
+              ? trackingList(selected, types, run.rules, tracking)
+              : trackingSummary(windowInput),
+          coverageSummary: coverageSummary(coverage),
         },
         now: run.now,
       });

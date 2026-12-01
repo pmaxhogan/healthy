@@ -71,7 +71,7 @@ How long since a health system's Message Center was last read before its
 messages are called `stale`. The portal pass runs hourly; six hours is the
 slack the portal's visits get too.
 */
-const MESSAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
+export const MESSAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
 
 /** Who a message is from, as a FHIR reference type: what the policy judges a name by. */
 const SENDER_TYPE: Readonly<Record<MessageAuthorRole, string>> = {

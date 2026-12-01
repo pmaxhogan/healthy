@@ -19,9 +19,14 @@ export const MCP_INSTRUCTIONS =
   "since my last look', use get_changes with `since` (or the `cursor` its last " +
   "answer gave): it filters on when the sync DETECTED a change, never on clinical " +
   "dates, so an old result that first appeared today is today's change; every " +
-  "item also carries `firstSeenAt` and `lastChangedAt`, and a " +
-  "`changes_window_gap` warning means a source could not be checked for that " +
-  "window (on get_changes alone, `limit` counts changes before `jq` runs). For " +
+  "item also carries `firstSeenAt` and `lastChangedAt`. Its answer is small by " +
+  "default (`coverage` lists only the pairs that need attention, `coverageSummary` " +
+  'counts them all; pass `detail: "all"` for the full lists), a ' +
+  "`changes_window_gap` warning means a source could not be checked recently, " +
+  "and `changes_window_before_tracking` that the window begins before tracking " +
+  "did (a `*` in either stands for every type of that health system); an empty " +
+  "answer proves nothing for those (on get_changes alone, `limit` counts changes " +
+  "before `jq` runs). For " +
   "'what conditions do I have', " +
   'use get_conditions with category ["problem-list-item"] or collapse: true. ' +
   "Patient-portal secure messages (inbox conversations with a care team, and " +

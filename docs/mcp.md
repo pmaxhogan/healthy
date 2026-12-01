@@ -340,7 +340,7 @@ record's own dates.
 that UTC day's first instant) or `cursor` (the `cursor` a previous answer
 returned). Optional `types` (a FHIR resource type such as `Condition` or
 `Observation`, or `portal_message`, `portal_visit`), `kinds`,
-`healthSystems`, `jq` and `limit`. `since` is inclusive; `cursor` is
+`healthSystems`, `detail` (`problems`, the default, or `all`), `jq` and `limit`. `since` is inclusive; `cursor` is
 exclusive.
 
 **One item per change**, oldest first:
@@ -385,16 +385,104 @@ and `generatedAt`, plus:
   names the last change returned when `limit` cut the answer, otherwise the
   newest change in the log when it was read, even one this call's filters
   left out, so a filtered walk does not stall. `limit` is applied before `jq`
-  so the cursor always names a change the caller was handed.
-- `trackingSince`: per health system and type, when change tracking began.
-  Nothing before it is reported. The same value is on every `coverage` entry.
-- `changes_window_gap:<healthSystemId>:<type>` in `warnings` for every pair
-  that cannot vouch for the window: its last successful sync is older than
-  `since` (or than the previous answer, for a cursor), its last sync failed,
-  or tracking began after the window did. There, "no changes" is not evidence
-  of none. `changes_without_tool:<type>:<n>` counts, per item type, changes left out because no tool
-  serves their item (Specimen, and an Observation outside the lab, vital-sign
-  and social-history categories).
+  so the cursor always names a change the caller was handed. It also carries
+  where the next window starts: the time of this answer when it was complete,
+  this answer's own window start when `limit` cut it.
+- `coverageSummary`: how many (health system, type) pairs are in each
+  coverage status (`{"ok": 90, "partial": 4, "unsupported": 4, "failed": 1,
+"not_applicable": 1}`; a status nothing is in is left out).
+- `coverage` and `trackingSince` depend on the argument **`detail`**:
+  - `"problems"` (the default) keeps a record of five health systems and
+    twenty types to a few hundred bytes when nothing changed. `coverage`
+    lists only the pairs that need attention (every status but `ok`,
+    `unsupported` and `not_applicable`); `trackingSince` is
+    `{ "default": <instant>, "exceptions": [...] }`: the instant most pairs
+    began tracking (the earliest on a tie), then one
+    `{healthSystemId, type, trackingSince}` for each pair that began at another
+    instant, or has been read but is still in baseline (`trackingSince: null`:
+    its changes are not being reported yet). A pair the organisation does not
+    offer, or that was never read, is in neither. Nothing before a pair's
+    tracking is reported.
+  - `"all"` returns the full `coverage` list (as every other tool does) and
+    `trackingSince` as one `{healthSystemId, type, trackingSince}` row per pair
+    that has begun tracking, as it was before `detail` existed.
+- Two warnings in `warnings` say that an empty answer proves nothing:
+  - `changes_window_before_tracking:<healthSystemId>:<type>`: the window
+    (`since`, or the window start the cursor carries) begins before that
+    pair's tracking did, or the pair has been read and is still in baseline.
+    Changes before tracking are never reported.
+  - `changes_window_gap:<healthSystemId>:<type>`: the pair could not be
+    checked recently: its last pass failed (or the portal needs signing in
+    again), or it has no successful pass, or its last successful pass is older
+    than now minus the source's stale threshold (13 hours for FHIR, 6 hours
+    for portal messages and visits: the thresholds coverage turns `stale` at).
+    The window start is not part of the rule, because a change is logged when
+    the sync detects it: a window shorter than the sync cadence (30 minutes
+    against the four-hourly refresh) raises nothing on a healthy record, and
+    for a window longer than the threshold the rule is the same as "older than
+    the window start or stale".
+  - When two or more pairs of one health system carry the same code and every
+    pair of that health system the call covers carries it, one
+    `<code>:<healthSystemId>:*` stands for all of them (`*` is every type this
+    call covers for that health system, so a call with `types` set collapses
+    over those).
+- `changes_without_tool:<type>:<n>` counts, per item type, changes left out
+  because no tool serves their item (Specimen, and an Observation outside the
+  lab, vital-sign and social-history categories).
+
+A synthetic answer with no change on a healthy record (334 bytes as sent):
+
+```json
+{
+  "items": [],
+  "total": 0,
+  "matched": 0,
+  "cursor": "c1.0.1780272000",
+  "trackingSince": { "default": "2026-05-02T00:00:00.000Z", "exceptions": [] },
+  "coverageSummary": { "ok": 98, "unsupported": 2 },
+  "coverage": [],
+  "warnings": [],
+  "truncated": false,
+  "generatedAt": "2026-06-01T00:00:00.000Z"
+}
+```
+
+One with a change, a pair still in baseline and a gapped pair (a health
+system whose portal messages are failing, and whose Procedure sync failed;
+only the parts that differ are shown):
+
+```json
+{
+  "items": [
+    {
+      "changeId": "chg_41",
+      "type": "Condition",
+      "kind": "new",
+      "label": "Sprained ankle",
+      "healthSystemId": "hs_2",
+      "tool": "get_conditions",
+      "...": "..."
+    }
+  ],
+  "total": 1,
+  "trackingSince": {
+    "default": "2026-05-02T00:00:00.000Z",
+    "exceptions": [{ "healthSystemId": "hs_3", "type": "Goal", "trackingSince": null }]
+  },
+  "coverageSummary": { "ok": 96, "failed": 2, "unsupported": 2 },
+  "coverage": [
+    { "healthSystemId": "hs_2", "resourceType": "Procedure", "status": "failed", "...": "..." },
+    { "healthSystemId": "hs_2", "resourceType": "portal_message", "status": "failed", "...": "..." }
+  ],
+  "warnings": [
+    "changes_window_before_tracking:hs_3:Goal",
+    "changes_window_gap:hs_2:Procedure",
+    "changes_window_gap:hs_2:portal_message",
+    "sync_failed:Procedure:hs_2:5001",
+    "sync_failed:portal_message:hs_2:session_expired"
+  ]
+}
+```
 
 **The outage guarantee.** Every change carries the time it was detected, and
 the registry it is decided against is never purged with the cache. A sync
@@ -423,8 +511,8 @@ newly connected health system, and for any source added later. "Whole" means:
   later. If a linked organisation's back catalogue later appears (its summary
   starts arriving), those messages are reported as new, once.
 
-Until a pair's baseline ends, nothing of it is reported (`trackingSince` is
-null and `changes_window_gap` says so).
+Until a pair's baseline ends, nothing of it is reported (its `trackingSince`
+is null in `exceptions` and `changes_window_before_tracking` says so).
 
 **Through the item's own policy.** A change is reported only when its item
 survives the policy of the tool that serves it (tool, resource and

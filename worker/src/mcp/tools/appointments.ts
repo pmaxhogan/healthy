@@ -50,7 +50,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 /** How long since the portal last answered a signed-in read before its visits are
 called `stale` rather than `ok`. The sync runs hourly and the keepalive every
 ten minutes; six hours gives several missed runs of slack before flagging. */
-const PORTAL_STALE_AFTER_SECONDS = 6 * 60 * 60;
+export const PORTAL_STALE_AFTER_SECONDS = 6 * 60 * 60;
 
 /**
 A synthetic coverage entry per health system for the portal half of
