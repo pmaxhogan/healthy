@@ -8,11 +8,11 @@
 // `wrangler secret put` over stdin. Prompts go to stderr so that
 // `--print-only > file` captures the hash and nothing else.
 
-import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { createInterface } from "node:readline/promises";
 
 import { hashPassword } from "./hash-password.ts";
+import { runWrangler } from "./lib/wrangler.ts";
 
 const SECRET_NAME = "PASSWORD_HASH";
 const MIN_LENGTH = 12;
@@ -113,21 +113,11 @@ if (process.argv.includes("--print-only")) {
   process.exit(0);
 }
 
-// `shell: true` is required on Windows, where wrangler is a .cmd shim that Node
-// refuses to spawn directly (EINVAL).
-const result = spawnSync("npx", ["wrangler", "secret", "put", SECRET_NAME], {
-  input: hash,
-  stdio: ["pipe", "inherit", "inherit"],
-  shell: true,
-});
-
-if (result.error) {
-  console.error(`Failed to run wrangler: ${result.error.message}`);
+try {
+  runWrangler(["secret", "put", SECRET_NAME], { input: hash, captureStdout: false });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
-}
-if (result.status !== 0) {
-  console.error(`wrangler secret put ${SECRET_NAME} exited with ${String(result.status)}`);
-  process.exit(result.status ?? 1);
 }
 
 console.error(`${SECRET_NAME} updated.`);

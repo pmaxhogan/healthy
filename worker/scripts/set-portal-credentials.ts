@@ -21,7 +21,7 @@
 // that path needs a browser session, and a portal password -- which is a login
 // to a whole medical record, not an API credential -- should not be typed into
 // one more window than necessary. This script is the no-browser equivalent, and
-// it is the same shape as `worker/scripts/set-health_system-secret.ts`: it shells out to
+// it is the same shape as `worker/scripts/set-health-system-secret.ts`: it shells out to
 // `wrangler d1 execute` the way `npm run migrate:remote` does.
 //
 // Neither value is ever a command-line argument, so neither lands in shell
@@ -35,9 +35,6 @@
 // migrate:local` has to have been run at least once first or there is no
 // `portal_accounts` table to write to.
 
-import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
-import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -46,6 +43,7 @@ import { isRecord } from "../src/fhir/bundle.ts";
 import { ID_PATTERN } from "../src/lib/ids.ts";
 import { nowSeconds } from "../src/lib/time.ts";
 
+import { runWrangler } from "./lib/wrangler.ts";
 import { parseDotEnv } from "./set-health-system-secret.ts";
 
 // Matches wrangler.jsonc's `d1_databases[0].database_name`.
@@ -213,36 +211,6 @@ function resolveDataKey(): string {
   if (fromDevVars !== undefined && fromDevVars !== "") return fromDevVars;
 
   throw new Error("DATA_KEY was not found in the environment or in .dev.vars");
-}
-
-/**
-Wrangler's own CLI entry point, resolved from this repo's `node_modules`.
-
-Invoked through Node directly rather than `npx ... { shell: true }`: the
-`--command` argument is a whole SQL string with spaces and quotes in it, and
-on Windows a shell re-splits it into several arguments. See the same comment
-in `set-health_system-secret.ts`.
-*/
-const WRANGLER_BIN = path.join(
-  path.dirname(createRequire(import.meta.url).resolve("wrangler/package.json")),
-  "bin",
-  "wrangler.js",
-);
-
-function runWrangler(args: readonly string[]): string {
-  const result = spawnSync(process.execPath, [WRANGLER_BIN, ...args], {
-    encoding: "utf8",
-    // stderr is inherited so wrangler's own auth prompts are visible; stdout is
-    // captured because that is where --json puts the result set.
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  if (result.error) {
-    throw new Error(`failed to run wrangler: ${result.error.message}`, { cause: result.error });
-  }
-  if (result.status !== 0) {
-    throw new Error(`wrangler ${args.join(" ")} exited with ${String(result.status)}`);
-  }
-  return result.stdout;
 }
 
 /** The first result set's rows out of `wrangler d1 execute --json` output. */

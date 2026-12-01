@@ -22,13 +22,13 @@
 // re-registered. `--put` refuses to overwrite an existing key for that reason.
 // A Worker secret cannot be read back -- keep a copy somewhere safe.
 
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
 import { deriveOrgClientSecret } from "../src/db/org-secret.ts";
 
+import { runWrangler } from "./lib/wrangler.ts";
 import { parseDotEnv } from "./set-health-system-secret.ts";
 
 import type { HealthSystemEnvironment } from "../src/db/rows.ts";
@@ -126,30 +126,9 @@ function resolveKey(): string {
   throw new Error(`${SECRET_NAME} was not found in the environment or in .dev.vars`);
 }
 
-/**
-Runs wrangler through the shell, which Windows needs: wrangler is a .cmd shim
-that Node refuses to spawn directly. Safe here because every argument is a
-single fixed token.
-*/
-function wrangler(args: readonly string[], input?: string): string {
-  const result = spawnSync("npx", ["wrangler", ...args], {
-    ...(input !== undefined && { input }),
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "inherit"],
-    shell: true,
-  });
-  if (result.error) {
-    throw new Error(`failed to run wrangler: ${result.error.message}`, { cause: result.error });
-  }
-  if (result.status !== 0) {
-    throw new Error(`wrangler ${args.join(" ")} exited with ${String(result.status)}`);
-  }
-  return result.stdout;
-}
-
 /** True when the deployed Worker already has the key. Throws rather than guess. */
 function keyAlreadyDeployed(): boolean {
-  const parsed: unknown = JSON.parse(wrangler(["secret", "list", "--format", "json"]));
+  const parsed: unknown = JSON.parse(runWrangler(["secret", "list", "--format", "json"]));
   if (!Array.isArray(parsed)) {
     throw new TypeError("wrangler secret list did not return a list");
   }
@@ -174,7 +153,7 @@ function generateKey(put: boolean): void {
     console.error(`Not uploaded. Re-run with --put, or:  wrangler secret put ${SECRET_NAME}`);
     return;
   }
-  wrangler(["secret", "put", SECRET_NAME], key);
+  runWrangler(["secret", "put", SECRET_NAME], { input: key });
   console.error(`${SECRET_NAME} uploaded.`);
 }
 

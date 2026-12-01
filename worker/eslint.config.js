@@ -192,9 +192,9 @@ export default tseslint.config(
       // positives on all four.
       "import-x/no-unresolved": "off",
 
-      // `// TODO(waveN):` markers are a deliberate, reviewed part of this
-      // repository: the build is staged in waves, and each marker names the
-      // wave that fills it in. They are the plan, not forgotten work.
+      // A `// TODO:` marker is a deliberate, reviewed note in this repository,
+      // not forgotten work (the brands carve-out below carries one, naming the
+      // refactor that deletes it); the rule would flag each of them.
       "sonarjs/todo-tag": "off",
 
       // Flags every computed member access (`obj[key]`) and cannot see types, so
@@ -298,9 +298,6 @@ export default tseslint.config(
       // These *are* CLI apps. A non-zero exit code is their error channel, and
       // throwing instead would print a stack trace over the prompt.
       "unicorn/no-process-exit": "off",
-      // They shell out to `npx wrangler` deliberately: wrangler is a devDependency
-      // of this repo, so resolving it through PATH is the intended behaviour.
-      "sonarjs/no-os-command-from-path": "off",
     },
   },
 

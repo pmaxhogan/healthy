@@ -97,10 +97,13 @@ export default {
   },
 
   /**
-  Both cron expressions land here and the sync engine dispatches on the string:
-  `7 * * * *` is the hourly appointment sync plus the token keepalive, and
-  `23 2,6,10,14,18,22 * * *` is the four-hourly full-scope refresh of the MCP read cache. UTC, both
-  of them -- never translated to local time in a comment, because that would
+  All three cron expressions land here and the sync engine dispatches on the string:
+  `7 * * * *` is the hourly appointment sync plus the token keepalive,
+  `23 2,6,10,14,18,22 * * *` is the four-hourly full-scope refresh of the MCP read cache, and
+  the every-ten-minutes expression (see `triggers.crons` in wrangler.jsonc, which cannot be
+  quoted here: its `*` then `/` would close this comment) is the portal-session keepalive that
+  also wakes the Health Connect ingest runners.
+  UTC, all of them -- never translated to local time in a comment, because that would
   leak the timezone.
   */
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

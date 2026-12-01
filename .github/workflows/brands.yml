@@ -16,7 +16,7 @@ concurrency:
   group: brands-refresh
   cancel-in-progress: false
 
-# main requires 4 status checks (check, gitleaks, codeql, dependency-review)
+# main requires 5 status checks (check, gitleaks, codeql, dependency-review, android)
 # plus a CodeQL code scanning result for the commit, so a push authenticated
 # with GITHUB_TOKEN straight to main is rejected (GH013) -- none of that ever
 # runs for such a commit (this is why run 36459691246 failed). This job pushes

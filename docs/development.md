@@ -109,6 +109,29 @@ CI additionally runs `gitleaks/gitleaks-action` over the repository's
 **full history** on every push and pull request, independent of what
 pre-commit already caught on the tip.
 
+## Working on macOS
+
+Everything runs the same as on Linux. Install the tools with Homebrew (`brew install
+gitleaks`; Node from your usual manager, at the version in `.node-version`; a JDK 21
+and the Android SDK only if you touch `android/`, see
+[setup-android.md](setup-android.md#building-from-source)).
+
+**Wrangler and a second Cloudflare account.** Wrangler reads `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` from the environment, and they take precedence over both
+`wrangler login` and the `account_id` in `wrangler.jsonc`. If your shell exports them
+for a different Cloudflare account (a work profile, say), every wrangler command for
+this project talks to the wrong account: it either fails with an authentication error
+or, worse, touches the wrong resources. Run those commands with the two unset:
+
+```sh
+env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID npx wrangler d1 migrations list healthy --local
+```
+
+The `npm run` scripts that call wrangler (`migrate:*`, `deploy`, `set-password`,
+`gen-data-key`, `set-health-system-secret`) inherit the shell's environment, so prefix
+them the same way, for example `env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID
+npm run migrate:remote`.
+
 ## Test projects
 
 Three separate vitest projects, configured in `worker/vitest.config.ts`:
@@ -267,14 +290,15 @@ passing required checks, with no one reading it.
 **"Once CI passes" means the branch's required checks, and only those.**
 `gh pr merge --auto` waits for the base branch's required status checks and never
 bypasses them; a job that is not on that list gates nothing. The CI workflow has
-three jobs (`check`, `gitleaks` and `android`). For a Gradle bump to be gated by the
-Android tests and lint, the `android` job has to be made a required check in the
-repository's branch protection settings, which this repository does not define.
-Until it is, a Gradle pull request can merge on the strength of `check` alone,
-which does not run Gradle.
+four jobs (`check`, `coverage`, `gitleaks` and `android`). Branch protection on `main`
+requires five checks: `check`, `gitleaks`, `android` and the two that have their own
+workflows, `codeql` and `dependency-review`. `android` is on the list, so a Gradle
+pull request is gated by the Android tests and lint, which `check` does not run.
+`coverage` runs on pull requests only and is deliberately not required.
 
 In `release.yml` the workflow is read-only and the release job alone has
-`contents: write`; every workflow checks out with `actions/checkout@v5`.
+`contents: write`; every action in every workflow is pinned to a full commit SHA with a trailing
+`# vX.Y.Z` comment, which Dependabot keeps current.
 
 A merge made with the workflow's token does not start push-triggered workflows, so
 `release.yml` also runs daily and releases any `main` commit not yet tagged.

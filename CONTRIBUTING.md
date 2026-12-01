@@ -41,7 +41,7 @@ the pre-commit hook scans staged changes with it.
 This repository is public and the application handles health information. **No
 commit may contain personal data**, including:
 
-- health-system, clinic, or health system names
+- health-system, hospital, clinic, or practitioner names
 - FHIR base URLs, organisation ids, or portal URLs
 - email addresses, patient identifiers, or anything from a real record
 - the Cloudflare Access team domain or application AUD

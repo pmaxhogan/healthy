@@ -87,8 +87,3 @@ export interface Env {
   TRELLO_MUST_LIST_ID?: string;
   TRELLO_DONE_LIST_ID?: string;
 }
-
-// TODO(wave1): config helpers land here alongside their first caller --
-// isDevMode(env), requireSecret(env, name) that throws rather than silently
-// degrading, and the settings-table accessors. They are omitted for now so the
-// module stays free of code nothing calls.

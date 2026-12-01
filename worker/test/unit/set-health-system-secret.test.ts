@@ -120,7 +120,7 @@ describe("parseArgs", () => {
 });
 
 describe("parseDotEnv", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "set-health_system-secret-test-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "set-health-system-secret-test-"));
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
   });

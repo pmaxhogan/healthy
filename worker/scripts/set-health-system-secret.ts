@@ -19,10 +19,7 @@
 // other Worker secret in this repo lives locally. Only the row id and
 // "updated" are ever printed; the secret and the key never are.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -30,6 +27,8 @@ import { aadFor, sealShort } from "../src/db/crypto.ts";
 import { isRecord } from "../src/fhir/bundle.ts";
 import { ID_PATTERN } from "../src/lib/ids.ts";
 import { nowSeconds } from "../src/lib/time.ts";
+
+import { runWrangler } from "./lib/wrangler.ts";
 
 // Matches wrangler.jsonc's `d1_databases[0].database_name`, the same name
 // `migrate:local` / `migrate:remote` pass to `wrangler d1 migrations apply`.
@@ -130,7 +129,7 @@ The client secret: `HEALTH_SYSTEM_CLIENT_SECRET` if set, otherwise stdin.
 Reading from stdin rather than a prompt (unlike `set-password.ts`) is
 deliberate -- the caller in practice pipes it in from a gitignored file or a
 secrets manager, e.g. `HEALTH_SYSTEM_CLIENT_SECRET="$(...)" npm run ...` or
-`npm run set-health_system-secret -- ... < secret.txt`. Either way it is never a
+`npm run set-health-system-secret -- ... < secret.txt`. Either way it is never a
 process argument, so it never lands in shell history or `ps`.
 */
 async function readSecret(): Promise<string> {
@@ -176,43 +175,6 @@ function resolveDataKey(): string {
   if (fromDevVars !== undefined && fromDevVars !== "") return fromDevVars;
 
   throw new Error("DATA_KEY was not found in the environment or in .dev.vars");
-}
-
-/**
-Wrangler's own CLI entry point, resolved from this repo's `node_modules`
-rather than run via `npx`/PATH.
-
-`set-password.ts` and `gen-data-key.ts` shell out with
-`spawnSync("npx", ["wrangler", ...], { shell: true })`, which is only safe
-because every argument they pass is a single token. This script's
-`--command` argument is a whole SQL string with spaces and quotes in it,
-and `shell: true` on Windows joins argv with spaces and hands it to
-`cmd.exe`, which re-splits on those spaces -- so `--command "SELECT ... "`
-arrives at wrangler as several separate arguments instead of one. Invoking
-Node directly on wrangler's own entry script sidesteps the shell (and its
-quoting) entirely: argv reaches wrangler exactly as this process built it.
-*/
-const WRANGLER_BIN = path.join(
-  path.dirname(createRequire(import.meta.url).resolve("wrangler/package.json")),
-  "bin",
-  "wrangler.js",
-);
-
-/** Runs wrangler with `args`, returning stdout. See `WRANGLER_BIN` for why this does not shell out. */
-function runWrangler(args: readonly string[]): string {
-  const result = spawnSync(process.execPath, [WRANGLER_BIN, ...args], {
-    encoding: "utf8",
-    // stderr is inherited so wrangler's own progress/auth prompts are visible;
-    // stdout is captured because that is where --json puts the result set.
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  if (result.error) {
-    throw new Error(`failed to run wrangler: ${result.error.message}`, { cause: result.error });
-  }
-  if (result.status !== 0) {
-    throw new Error(`wrangler ${args.join(" ")} exited with ${String(result.status)}`);
-  }
-  return result.stdout;
 }
 
 /** Parses wrangler's `--json` output into the first result set's row, as `unknown`. */
@@ -306,7 +268,7 @@ The AAD one health system's `client_secret_enc` cell is sealed under.
 Must equal `secretAad` in `worker/src/db/repos/health-systems.ts` exactly -- that
 private helper is what `healthSystemsRepo.getClientSecret` calls `open()` with,
 so a value this script writes is only ever legible to the Worker if this
-matches it byte for byte. See `worker/test/unit/set-health_system-secret.test.ts` for
+matches it byte for byte. See `worker/test/unit/set-health-system-secret.test.ts` for
 the round trip that catches a future divergence.
 */
 export function healthSystemSecretAad(healthSystemId: string): string {
@@ -357,8 +319,8 @@ async function main(): Promise<void> {
   console.log(`${args.healthSystemId} updated`);
 }
 
-// Only run when this file is executed directly (`tsx worker/scripts/set-health_system-secret.ts`
-// / `npm run set-health_system-secret`), not when the unit tests import it for its
+// Only run when this file is executed directly (`tsx worker/scripts/set-health-system-secret.ts`
+// / `npm run set-health-system-secret`), not when the unit tests import it for its
 // pure helpers -- the same guard `worker/scripts/hash-password.ts` uses.
 const entry = process.argv[1];
 if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {

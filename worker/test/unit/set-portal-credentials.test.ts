@@ -2,7 +2,7 @@
 // under the wrong one is written successfully, read back successfully, and then
 // fails to open inside the Worker at sign-in time, with a `crypto` error that
 // says nothing about why. So the AADs are pinned against `aadFor` directly, the
-// same way `set-health_system-secret.test.ts` pins its one.
+// same way `set-health-system-secret.test.ts` pins its one.
 
 import { describe, expect, it } from "vitest";
 
