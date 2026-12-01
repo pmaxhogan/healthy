@@ -30,6 +30,7 @@ import type {
   McpSyncKind,
   McpSyncRequestEntry,
   McpSyncRequestLimits,
+  SyncFailureRow,
 } from "../db/rows.ts";
 import type { SyncWarning } from "../db/schemas.ts";
 import type {
@@ -479,7 +480,7 @@ export interface OpenAlertEntry {
 export interface FailingStreakEntry {
   /** As {@link OpenAlertEntry.subject}, minus `device`. */
   subject: string;
-  check: "calendar" | "refresh" | "visits" | "messages";
+  check: SyncFailureRow["check_name"];
   failures: number;
   /** Unix seconds. */
   firstFailedAt: number;

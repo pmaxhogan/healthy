@@ -4,6 +4,7 @@
 // tests seed against the real clock -- the same one the handler will read -- and
 // place their appointments relative to it.
 
+import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { AppError } from "../../../src/lib/errors.ts";
@@ -139,6 +140,73 @@ describe("handleScheduled", () => {
 
     const runs = await syncRepos(h.ctx).runLog.listRecent({ kind: "calendar" });
     expect(runs[0]?.ok).toBe(false);
+  });
+});
+
+async function streaks(): Promise<{ subject: string; check_name: string; failures: number }[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT subject, check_name, failures FROM sync_failures ORDER BY subject, check_name",
+  ).all<{ subject: string; check_name: string; failures: number }>();
+  return results;
+}
+
+describe("handleScheduled, one step at a time", () => {
+  it("runs the steps after one that throws, and counts the ones that threw", async () => {
+    const h = await setup();
+    // The sweep's own evidence that it ran: the Google grant needs reauth.
+    await env.DB.prepare("UPDATE google_account SET status = 'needs_reauth'").run();
+    // Neither the keepalive nor the calendar sync can open its run row.
+    await env.DB.prepare("ALTER TABLE run_log RENAME TO run_log_hidden").run();
+    try {
+      await expect(
+        handleScheduled(syncEnv(), CRON_HOURLY, executionContext().ectx, h.upstreams.deps),
+      ).resolves.toBeUndefined();
+    } finally {
+      await env.DB.prepare("ALTER TABLE run_log_hidden RENAME TO run_log").run();
+    }
+
+    expect(await streaks()).toStrictEqual([
+      { subject: "sync", check_name: "calendar", failures: 1 },
+      { subject: "sync", check_name: "keepalive", failures: 1 },
+    ]);
+    // The sweep still ran after both.
+    await expect(syncRepos(h.ctx).alerts.listOpen()).resolves.toMatchObject([
+      { kind: "reconnect", subject: "google" },
+    ]);
+  });
+
+  it("ends a step's streak on the next run in which it works", async () => {
+    const h = await setup();
+    await syncRepos(h.ctx).syncFailures.fail("sync", "keepalive", "internal");
+    await syncRepos(h.ctx).syncFailures.fail("sync", "alert_sweep", "internal");
+
+    await handleScheduled(syncEnv(), CRON_HOURLY, executionContext().ectx, h.upstreams.deps);
+
+    expect(await streaks()).toStrictEqual([]);
+  });
+
+  it("prunes every table it can, and counts a prune that failed", async () => {
+    const h = await setup();
+    await env.DB.prepare(
+      `INSERT INTO oauth_states (state, kind, code_verifier_enc, created_at, expires_at)
+       VALUES ('expired-state', 'google', 'not-a-verifier', 0, 1)`,
+    ).run();
+    await env.DB.prepare("ALTER TABLE mcp_audit RENAME TO mcp_audit_hidden").run();
+    const context = executionContext();
+    try {
+      await handleScheduled(syncEnv(), CRON_FULL_REFRESH, context.ectx, h.upstreams.deps);
+      expect(context.deferred).toHaveLength(1);
+      await Promise.all(context.deferred);
+    } finally {
+      await env.DB.prepare("ALTER TABLE mcp_audit_hidden RENAME TO mcp_audit").run();
+    }
+
+    // The audit table could not be pruned; the states after it still were.
+    const states = await env.DB.prepare("SELECT COUNT(*) AS n FROM oauth_states").first<{
+      n: number;
+    }>();
+    expect(states?.n).toBe(0);
+    expect(await streaks()).toStrictEqual([{ subject: "sync", check_name: "prune", failures: 1 }]);
   });
 });
 

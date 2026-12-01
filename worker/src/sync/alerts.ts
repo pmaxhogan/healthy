@@ -434,23 +434,35 @@ export async function noteSyncFailure(
       ctx.log.debug("alert.already_open", { subject: key });
       return;
     }
-    const carded = await attachCard(ctx, repos, deps, opened, async (origin) => {
-      const url = statusPageUrl(origin, subject);
-      const card = buildSyncFailingCard({
-        kind: failingKindOf(subject),
-        healthSystemName: await displayNameOf(repos, subject),
-        check,
-        errorCode,
-        failures: streak.failures,
-        failingSince: new Date(streak.first_failed_at * 1000),
-        pageUrl: url,
-      });
-      return { title: card.title, description: card.description, url };
-    });
+    const carded = await cardSyncFailing(ctx, repos, deps, opened, subject, streak);
     if (carded) ctx.log.info("alert.opened", { subject: key, reasonCode: errorCode });
   } catch (error) {
     ctx.log.error("alert.open_failed", { subject: key, ...errorFields(error) });
   }
+}
+
+/** Make sure a Trello card tracks a `sync_failing` alert, built from its streak. Throws. */
+async function cardSyncFailing(
+  ctx: Ctx,
+  repos: Repos,
+  deps: SyncDeps,
+  opened: { alert: AlertRow; created: boolean },
+  subject: FailingSubject,
+  streak: SyncFailureRow,
+): Promise<boolean> {
+  return attachCard(ctx, repos, deps, opened, async (origin) => {
+    const url = statusPageUrl(origin, subject);
+    const card = buildSyncFailingCard({
+      kind: failingKindOf(subject),
+      healthSystemName: await displayNameOf(repos, subject),
+      check: streak.check_name,
+      errorCode: streak.last_error_code,
+      failures: streak.failures,
+      failingSince: new Date(streak.first_failed_at * 1000),
+      pageUrl: url,
+    });
+    return { title: card.title, description: card.description, url };
+  });
 }
 
 /**
@@ -524,8 +536,9 @@ async function dropSyncFailing(ctx: Ctx, subject: AlertSubject, deps: SyncDeps):
 const SWEEP_REASON = "needs_reauth";
 
 /**
-Make sure everything that is waiting for the owner has its alert, and that
-nothing switched off still has one for failing.
+Make sure everything that is waiting for the owner has its alert, that
+nothing switched off still has one for failing, and that every open alert
+has its card.
 
 The scheduled sync stops trying a connection or a portal account the moment
 it is marked `needs_reauth`, so the code that marks it is the only code that
@@ -537,11 +550,31 @@ after every scheduled sync and asks, for each thing in that state, for its
 alert. `openReconnectAlert` is idempotent, so a subject that already has its
 row and card costs one SELECT.
 
-Never throws.
+Then every open alert with no card -- of any kind: a parked phone's whose card
+could not be created when its batch was set aside, a failing sync's opened
+while Trello was down -- is given one (`retryMissingCards`). Each alert's
+retry is on its own, so one that cannot be carded does not hold up the rest.
+
+Never throws. The scheduled run calls `sweepAlerts`, which does the same and
+throws when the sweep cannot read what to sweep, so it can count that
+(`alert_sweep`).
 */
 export async function sweepReconnectAlerts(ctx: Ctx, deps: SyncDeps = {}): Promise<void> {
   try {
-    const repos = makeRepos(ctx);
+    await sweepAlerts(ctx, deps);
+  } catch {
+    // Logged where it was caught; see `sweepAlerts`.
+  }
+}
+
+/**
+`sweepReconnectAlerts`, rethrowing. Every alert it opens or cards on the way is
+still caught where it is made; only a failure to read what to sweep escapes,
+logged as `alert.sweep_failed`.
+*/
+export async function sweepAlerts(ctx: Ctx, deps: SyncDeps = {}): Promise<void> {
+  const repos = makeRepos(ctx);
+  try {
     const healthSystems = await repos.healthSystems.list();
     for (const healthSystem of healthSystems) {
       const healthSystemId = healthSystem.id;
@@ -571,6 +604,86 @@ export async function sweepReconnectAlerts(ctx: Ctx, deps: SyncDeps = {}): Promi
     }
   } catch (error) {
     ctx.log.error("alert.sweep_failed", errorFields(error));
+    throw error;
+  }
+  try {
+    await retryMissingCards(ctx, repos, deps);
+  } catch (error) {
+    ctx.log.error("alert.sweep_failed", errorFields(error));
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// An alert row with no card: Trello was down, or unconfigured, when it opened.
+// ---------------------------------------------------------------------------
+
+/** `alerts.subject` back to the subject it was made from; null for one this cannot card. */
+function failingSubjectOf(key: string): FailingSubject | null {
+  const colon = key.indexOf(":");
+  const head = colon === -1 ? key : key.slice(0, colon);
+  const id = colon === -1 ? "" : key.slice(colon + 1);
+  let subject: FailingSubject | null = null;
+  if (key === RUN_SUBJECT) subject = "run";
+  else if (key === GOOGLE_SUBJECT) subject = "google";
+  else if (id !== "" && head === "health_system") subject = { healthSystemId: id };
+  else if (id !== "" && head === "portal") subject = { healthSystemId: id, portal: true };
+  return subject;
+}
+
+/**
+Give a card to an open alert that has none.
+
+Every kind's own opener already does exactly this for a row it finds open and
+uncarded, so this only calls the right one with what the row recorded. The one
+exception is `sync_failing`, whose opener also counts a failure: here the card
+is built from the streak as it stands, and nothing is counted.
+*/
+async function cardFor(ctx: Ctx, repos: Repos, deps: SyncDeps, alert: AlertRow): Promise<void> {
+  switch (alert.kind) {
+    case "hc_parked": {
+      const deviceId = alert.subject.slice(alert.subject.indexOf(":") + 1);
+      await openParkedAlert(ctx, deviceId, alert.reason_code ?? "internal", deps);
+      return;
+    }
+    case "reconnect": {
+      const subject = failingSubjectOf(alert.subject);
+      if (subject === null || subject === "run") return;
+      await openReconnectAlert(ctx, subject, alert.reason_code ?? SWEEP_REASON, deps);
+      return;
+    }
+    case "sync_failing": {
+      const subject = failingSubjectOf(alert.subject);
+      if (subject === null) return;
+      const streaks = await repos.syncFailures.listForSubject(alert.subject);
+      const streak = streaks.find((row) => isPersistent(row, ctx.now())) ?? streaks[0];
+      // No streak left: the next pass that works closes the alert, card or not.
+      if (streak === undefined) return;
+      await cardSyncFailing(ctx, repos, deps, { alert, created: false }, subject, streak);
+      return;
+    }
+    default: {
+      return;
+    }
+  }
+}
+
+/**
+Retry the card of every open alert that has none. Its own `try` per alert: one
+that cannot be carded must not keep the others from theirs. Throws only when
+the open alerts cannot be listed. Nothing to do, and no query, when Trello is
+not configured.
+*/
+async function retryMissingCards(ctx: Ctx, repos: Repos, deps: SyncDeps): Promise<void> {
+  if (trelloFor(ctx, resolveDeps(deps).trelloFetch) === null) return;
+  const open = await repos.alerts.listOpen();
+  for (const alert of open) {
+    if (alert.trello_card_id !== null) continue;
+    try {
+      await cardFor(ctx, repos, deps, alert);
+    } catch (error) {
+      ctx.log.error("alert.card_retry_failed", { subject: alert.subject, ...errorFields(error) });
+    }
   }
 }
 

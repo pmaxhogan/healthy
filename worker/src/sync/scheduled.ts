@@ -8,9 +8,12 @@ disclose where the owner lives, which this repository must not do):
     Google, then the Encounter-only calendar sync. The keepalive runs first on
     purpose: if a grant has died, the sync's own token calls would each discover
     it separately, and the alert is more useful before the sync than during it.
-    Then the Google Health metrics (`google-health-sync.ts`), when the
-    owner's Google grant includes them. Last, the alert sweep (`sweepReconnectAlerts`): anything left waiting for
-    the owner that has no alert yet gets one.
+    Then the alert sweep (`sweepAlerts`): anything left waiting for
+    the owner that has no alert yet gets one, and an alert whose card could not
+    be created is given one. Last, the Google Health metrics
+    (`google-health-sync.ts`), when the owner's Google grant includes them:
+    after the sweep, because it is the slowest step to fail (a metric's retries
+    can take minutes) and the sweep must not wait behind it.
   - `23 2,6,10,14,18,22 * * *` - every four hours. The full-scope refresh of
     the MCP's read cache, then a calendar sync, because the refresh has just
     filled the cache the sync's reference resolution reads from and will
@@ -28,18 +31,31 @@ schedule added to `wrangler.jsonc` without a branch here is then a visible
 no-op instead of a silent one, or worse, an accidental full refresh every
 minute.
 
+### Every step on its own
+
+Each step runs in its own `try` (`runStep`), so one that throws -- a D1 error
+while the keepalive opens its run row, say -- costs that step and nothing
+after it. A step that throws is counted as a failure of the `sync` subject's
+pass of the same name (`keepalive`, `calendar`, `refresh`, `alert_sweep`,
+`prune`) through the failing-sync machinery in `alerts.ts`, so three of them
+over an hour and a half open a card instead of leaving only a log line. The
+calendar sync and the full refresh count their own outcomes (`noteRunOutcome`)
+when they return, so for them only a throw is counted here, and never twice.
+The Google Health step never throws; what it reports is counted against the
+`google` subject's `google_health` pass.
+
 `handleScheduled` never throws. A cron handler that rejects gets retried by the
 platform, and re-running a whole sync because the *log write* at the end failed
-would be worse than losing the log line. Both entry points already record their
-own `run_log` row.
+would be worse than losing the log line.
 */
 
 import { makeCtx } from "../db/client.ts";
 import { makeRepos } from "../db/index.ts";
+import { RUN_SUBJECT } from "../db/repos/alerts.ts";
 import { pokeIngestRunners } from "../hc/store/poke.ts";
 import { errorFields, makeLogger } from "../lib/log.ts";
 
-import { sweepReconnectAlerts } from "./alerts.ts";
+import { noteSyncFailure, noteSyncOk, sweepAlerts } from "./alerts.ts";
 import { runCalendarSync } from "./calendar-sync.ts";
 import { runFullRefresh } from "./full-refresh.ts";
 import { runGoogleHealthSync } from "./google-health-sync.ts";
@@ -48,6 +64,7 @@ import { runPortalKeepalive } from "./portal-keepalive.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { SyncCheck } from "./alerts.ts";
 import type { SyncDeps } from "./deps.ts";
 
 /** The hourly appointment sync and token keepalive. */
@@ -59,6 +76,18 @@ export const CRON_PORTAL_KEEPALIVE = "*/10 * * * *";
 
 /** How long `mcp_audit` rows are kept. The repo's own default; stated for clarity. */
 const AUDIT_RETENTION_DAYS = 365;
+
+/** What one invocation's steps share. */
+interface CronRun {
+  ctx: Ctx;
+  cron: string;
+  deps: SyncDeps;
+  /**
+  The `sync` subject's passes failing as this invocation began, read once, so a
+  step that works costs a write only when it ends a streak.
+  */
+  failing: ReadonlySet<string>;
+}
 
 /**
 Dispatch one scheduled invocation.
@@ -77,22 +106,31 @@ export async function handleScheduled(
   try {
     switch (cron) {
       case CRON_HOURLY: {
-        await runTokenKeepalive(ctx, deps);
-        await runCalendarSync(ctx, { trigger: "calendar", deps });
-        // After the calendar, and it never throws: a Google Health failure is
-        // recorded per metric and must not hold up anything else.
-        await runGoogleHealthSync(ctx, deps);
+        const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
+        await runStep(run, "keepalive", () => runTokenKeepalive(ctx, deps));
+        await runStep(run, "calendar", () => runCalendarSync(ctx, { trigger: "calendar", deps }), {
+          countsItself: true,
+        });
         // After the work, so that whatever this hour parked is carded this hour.
-        await sweepReconnectAlerts(ctx, deps);
+        await runStep(run, "alert_sweep", () => sweepAlerts(ctx, deps));
+        // Last: see the module comment. It never throws; its outcome is counted
+        // against Google by `noteGoogleHealth`.
+        await noteGoogleHealth(ctx, await runGoogleHealthSync(ctx, deps), deps);
         return;
       }
       case CRON_FULL_REFRESH: {
-        await runFullRefresh(ctx, { trigger: "full", deps });
-        await runCalendarSync(ctx, { trigger: "calendar", deps });
-        await sweepReconnectAlerts(ctx, deps);
+        const run: CronRun = { ctx, cron, deps, failing: await failingSteps(ctx) };
+        await runStep(run, "refresh", () => runFullRefresh(ctx, { trigger: "full", deps }), {
+          countsItself: true,
+        });
+        await runStep(run, "calendar", () => runCalendarSync(ctx, { trigger: "calendar", deps }), {
+          countsItself: true,
+        });
+        await runStep(run, "alert_sweep", () => sweepAlerts(ctx, deps));
         // Last, and after the work: pruning is housekeeping, and a failure here
-        // must not look like a failed sync.
-        ectx.waitUntil(prune(ctx));
+        // must not look like a failed sync. It is still a step: a prune that
+        // fails every time is retention that has stopped.
+        ectx.waitUntil(runStep(run, "prune", () => prune(ctx)));
         return;
       }
       case CRON_PORTAL_KEEPALIVE: {
@@ -113,6 +151,70 @@ export async function handleScheduled(
   }
 }
 
+/** The `sync` subject's failing passes, or none when they cannot be read. */
+async function failingSteps(ctx: Ctx): Promise<ReadonlySet<string>> {
+  try {
+    const rows = await makeRepos(ctx).syncFailures.listForSubject(RUN_SUBJECT);
+    return new Set(rows.map((row) => row.check_name));
+  } catch (error) {
+    ctx.log.warn("cron.failing_unread", errorFields(error));
+    return new Set();
+  }
+}
+
+/**
+Run one step; a throw is logged and counted, and never stops the next step.
+
+`countsItself` is for the two runs that record their own outcome (calendar sync,
+full refresh): only a throw out of them is counted here. Never throws.
+*/
+async function runStep(
+  run: CronRun,
+  check: SyncCheck,
+  work: () => Promise<unknown>,
+  options: { countsItself?: boolean } = {},
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    const code = codeOf(error);
+    run.ctx.log.error("cron.step_failed", {
+      cron: run.cron,
+      step: check,
+      errorCode: code,
+      ...errorFields(error),
+    });
+    await noteSyncFailure(run.ctx, "run", check, code, run.deps);
+    return;
+  }
+  if (options.countsItself !== true && run.failing.has(check)) {
+    await noteSyncOk(run.ctx, "run", check, run.deps);
+  }
+}
+
+/**
+Count the Google Health read for the failing-sync alert, against Google.
+
+A read that was skipped (no grant, no scope) is neither. One that read every
+granted metric ends the streak; one in which any metric failed adds to it,
+with the first failure's code. Never throws.
+*/
+async function noteGoogleHealth(
+  ctx: Ctx,
+  summary: Awaited<ReturnType<typeof runGoogleHealthSync>>,
+  deps: SyncDeps,
+): Promise<void> {
+  if (summary.skipped !== null) return;
+  const failed = summary.errors[0];
+  if (failed === undefined) await noteSyncOk(ctx, "google", "google_health", deps);
+  else await noteSyncFailure(ctx, "google", "google_health", failed.code, deps);
+}
+
+function codeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "internal";
+}
+
 /**
 Retention: expired cache rows, expired OAuth states, year-old audit rows,
 expired inbound mail, and portal visits a year past their date.
@@ -120,17 +222,30 @@ expired inbound mail, and portal visits a year past their date.
 `mail_inbox` is pruned here as well as from the email handler, because the
 handler only runs when mail arrives: a mailbox that goes quiet would otherwise
 keep whatever the last message left in it indefinitely.
+
+Each purge is tried on its own, so one table that cannot be pruned does not
+stop the others; the first failure is rethrown at the end for `runStep` to
+count.
 */
 async function prune(ctx: Ctx): Promise<void> {
   const repos = makeRepos(ctx);
-  try {
-    const cache = await repos.fhirCache.purgeExpired();
-    const states = await repos.oauthStates.purgeExpired();
-    const audit = await repos.mcpAudit.prune(AUDIT_RETENTION_DAYS);
-    const mail = await repos.mailInbox.purgeExpired(ctx.now());
-    const visits = await repos.portalVisits.purgeExpired();
-    ctx.log.info("cron.pruned", { cache, states, audit, mail, visits });
-  } catch (error) {
-    ctx.log.warn("cron.prune_failed", errorFields(error));
+  const purges: [string, () => Promise<number>][] = [
+    ["cache", () => repos.fhirCache.purgeExpired()],
+    ["states", () => repos.oauthStates.purgeExpired()],
+    ["audit", () => repos.mcpAudit.prune(AUDIT_RETENTION_DAYS)],
+    ["mail", () => repos.mailInbox.purgeExpired(ctx.now())],
+    ["visits", () => repos.portalVisits.purgeExpired()],
+  ];
+  const pruned: Record<string, number> = {};
+  let firstFailure: Error | null = null;
+  for (const [table, purge] of purges) {
+    try {
+      pruned[table] = await purge();
+    } catch (error) {
+      ctx.log.warn("cron.prune_failed", { table, ...errorFields(error) });
+      firstFailure ??= error instanceof Error ? error : new Error("prune failed");
+    }
   }
+  ctx.log.info("cron.pruned", pruned);
+  if (firstFailure !== null) throw firstFailure;
 }

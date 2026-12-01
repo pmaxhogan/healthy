@@ -19,7 +19,10 @@ dates plus two days of headroom on the end, so no zone is needed and none is
 disclosed.
 
 Never throws: what failed is recorded per metric (`google_health_sync`) as a
-stable code, and the summary says what happened.
+stable code, and the summary says what happened. Each metric's attempt is
+stamped before its read is made (`recordStarted`), so a read that never
+returns -- the invocation killed around it -- still shows as an attempt newer
+than its last outcome.
 */
 
 import { makeRepos } from "../db/index.ts";
@@ -73,6 +76,10 @@ async function syncOne(
 ): Promise<void> {
   const repos = makeRepos(ctx);
   try {
+    // Before the read, not only after it: a read the invocation is killed in the
+    // middle of (its retries and timeouts can take minutes) would otherwise leave
+    // no trace at all, and every metric after it would look merely unattempted.
+    await repos.googleHealth.recordStarted(spec.type);
     let days: GhDay[];
     let start: string | null;
     if (spec.kind === "daily") {

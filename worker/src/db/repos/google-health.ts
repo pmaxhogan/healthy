@@ -139,6 +139,30 @@ export function makeGoogleHealthRepo(ctx: Ctx) {
       );
     },
 
+    /**
+    Stamp that a metric's read has begun, before the read is made.
+
+    Only `last_attempt_at`: the outcome columns keep what the last read that
+    finished left. A read whose invocation is killed mid-call (a cron past its
+    wall time) never reaches `recordAttempt`, and this stamp is then the only
+    trace it leaves -- an attempt newer than both the last success and the last
+    recorded error.
+    */
+    async recordStarted(dataType: string): Promise<void> {
+      const at = ctx.now();
+      await run(
+        ctx.db
+          .prepare(
+            `INSERT INTO google_health_sync (data_type, last_attempt_at, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT (data_type) DO UPDATE
+               SET last_attempt_at = excluded.last_attempt_at,
+                   updated_at = excluded.updated_at`,
+          )
+          .bind(dataType, at, at),
+      );
+    },
+
     /** Record one metric's read: a success (and whether it read the whole history), or a code. */
     async recordAttempt(
       dataType: string,

@@ -305,6 +305,43 @@ describe("runGoogleHealthSync", () => {
     expect(after.find((row) => row.data_type === "DailyVo2Max")?.last_error_code).toBeNull();
   });
 
+  it("stamps a metric's attempt before its read, so a read that never returns leaves a trace", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const stub = googleStub({ spo2: [], azm: [] });
+    // The VO2 max read hangs, as one would in an invocation killed around it.
+    const hang: { reached?: () => void; release?: () => void } = {};
+    const reached = new Promise<void>((resolve) => {
+      hang.reached = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      hang.release = resolve;
+    });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.includes("daily-vo2-max")) {
+        hang.reached?.();
+        await released;
+      }
+      return stub.fetchImpl(input, init);
+    };
+
+    const running = runGoogleHealthSync(ctx, deps(fetchImpl));
+    await reached;
+    const rows = await syncRepos(ctx).googleHealth.syncRows();
+    const vo2 = rows.find((row) => row.data_type === "DailyVo2Max");
+    // Attempted, with nothing recorded about how it went.
+    expect(vo2?.last_attempt_at).not.toBeNull();
+    expect(vo2?.last_ok_at).toBeNull();
+    expect(vo2?.last_error_code).toBeNull();
+    // The rollups come after it and have not begun.
+    expect(rows.some((row) => row.data_type === "ActiveZoneMinutes")).toBe(false);
+
+    hang.release?.();
+    const summary = await running;
+    expect(summary.errors).toStrictEqual([]);
+  });
+
   it("reads only the metrics the granted scopes cover", async () => {
     const ctx = syncCtx();
     await grant(ctx, `${CALENDAR_SCOPE} ${GOOGLE_HEALTH_SCOPES[0] ?? ""}`);

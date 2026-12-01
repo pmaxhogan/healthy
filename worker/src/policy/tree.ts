@@ -1799,7 +1799,10 @@ const FAILING_STREAK_ROW = {
   kind: ["string", "failing_streak"],
   ...TAGS,
   subject: ["string", "What it is about: health_system, portal, google or sync"],
-  check: ["string", "Which pass is failing: calendar, refresh, visits or messages"],
+  check: [
+    "string",
+    "Which pass is failing: calendar, refresh, visits, messages or google_health, or for sync a step of the scheduled run (keepalive, alert_sweep or prune)",
+  ],
   failures: ["integer", "Attempts that failed with no success between them"],
   firstFailedAt: ["string", "When the streak began"],
   lastFailedAt: "string",

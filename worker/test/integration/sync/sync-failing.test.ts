@@ -14,8 +14,10 @@ import {
   FAILING_MIN_SPAN_SECONDS,
   noteSyncFailure,
   noteSyncOk,
+  openParkedAlert,
   openReconnectAlert,
   resolveReconnectAlert,
+  sweepAlerts,
   sweepReconnectAlerts,
 } from "../../../src/sync/alerts.ts";
 import { runCalendarSync } from "../../../src/sync/calendar-sync.ts";
@@ -677,5 +679,113 @@ describe("the sweep", () => {
       .run();
 
     await expect(sweepReconnectAlerts(h.ctx, h.deps)).resolves.toBeUndefined();
+  });
+});
+
+describe("the sweep, for an alert whose card could not be created", () => {
+  it("cards a failing-sync alert opened while Trello was down, without counting a failure", async () => {
+    const h = await setup();
+    h.upstreams.failTrello(500);
+    await failThrice(h);
+    const repos = syncRepos(h.ctx);
+    await expect(repos.alerts.listOpen()).resolves.toMatchObject([
+      { kind: "sync_failing", subject: subjectA(h), trello_card_id: null },
+    ]);
+    const [before] = await repos.syncFailures.listForSubject(subjectA(h));
+
+    h.upstreams.failTrello(null);
+    await sweepReconnectAlerts(h.ctx, h.deps);
+    await sweepReconnectAlerts(h.ctx, h.deps);
+
+    expect(h.upstreams.trelloCards).toHaveLength(1);
+    expect(h.upstreams.trelloCards[0]?.name).toBe(`Healthy cannot sync ${NAME_A}`);
+    expect(h.upstreams.trelloCards[0]?.desc).toContain("3 runs in a row");
+    const [open] = await repos.alerts.listOpen();
+    expect(open?.trello_card_id).toBe("card-1");
+    // Carding is not a failure: the streak is exactly as it was.
+    await expect(repos.syncFailures.listForSubject(subjectA(h))).resolves.toStrictEqual([before]);
+  });
+
+  it("cards a parked phone's alert whose card failed when the batch was set aside", async () => {
+    const h = await setup();
+    h.upstreams.failTrello(500);
+    await openParkedAlert(h.ctx, "01DEVICEWHOSECARDFAILED0000", "apply_gave_up", h.deps);
+    const repos = syncRepos(h.ctx);
+    await expect(repos.alerts.listOpen()).resolves.toMatchObject([
+      { kind: "hc_parked", trello_card_id: null },
+    ]);
+
+    h.upstreams.failTrello(null);
+    await sweepReconnectAlerts(h.ctx, h.deps);
+
+    expect(h.upstreams.trelloCards).toHaveLength(1);
+    expect(h.upstreams.trelloCards[0]?.name).toBe("Uploads from a phone are waiting in Healthy");
+    await expect(repos.alerts.listOpen()).resolves.toMatchObject([
+      { kind: "hc_parked", trello_card_id: "card-1" },
+    ]);
+  });
+
+  it("retries every uncarded alert on its own, and leaves carded ones alone", async () => {
+    const h = await setup();
+    h.upstreams.failTrello(500);
+    await failThrice(h);
+    await openReconnectAlert(h.ctx, "google", "needs_reauth", h.deps);
+    h.upstreams.failTrello(null);
+    await openParkedAlert(h.ctx, "01DEVICEWITHACARDALREADY000", "apply_gave_up", h.deps);
+    expect(h.upstreams.trelloCards).toHaveLength(1);
+
+    await sweepReconnectAlerts(h.ctx, h.deps);
+
+    expect(h.upstreams.trelloCards).toHaveLength(3);
+    const open = await syncRepos(h.ctx).alerts.listOpen();
+    expect(open.every((alert) => alert.trello_card_id !== null)).toBe(true);
+  });
+
+  it("asks Trello for nothing when every open alert has its card", async () => {
+    const h = await setup();
+    await failThrice(h);
+    const calls = h.upstreams.trelloCalls.length;
+
+    await sweepReconnectAlerts(h.ctx, h.deps);
+
+    expect(h.upstreams.trelloCalls).toHaveLength(calls);
+  });
+
+  it("throws from sweepAlerts, for the scheduled run to count, when it cannot read what to sweep", async () => {
+    const h = await setup();
+    await breakConfig(h);
+
+    await expect(sweepAlerts(h.ctx, h.deps)).rejects.toThrow();
+    await expect(sweepReconnectAlerts(h.ctx, h.deps)).resolves.toBeUndefined();
+  });
+});
+
+describe("a step of the scheduled run that keeps failing", () => {
+  it("opens a card that names the step and says the rest of the run went on", async () => {
+    const h = await setup();
+    for (let index = 0; index < 3; index++) {
+      if (index > 0) h.time.advance(HOUR);
+      await noteSyncFailure(h.ctx, "run", "prune", "internal", h.deps);
+    }
+
+    await expect(syncRepos(h.ctx).alerts.listOpen()).resolves.toMatchObject([
+      { kind: "sync_failing", subject: "sync", reason_code: "internal" },
+    ]);
+    const card = h.upstreams.trelloCards[0];
+    expect(card?.name).toBe("A step of Healthy's scheduled sync keeps failing");
+    expect(card?.desc).toContain("The retention prune has failed 3 runs in a row");
+    expect(card?.desc).toContain("The rest of each run went on without it.");
+  });
+
+  it("names Google Health, not the calendar, for the wearable metrics read", async () => {
+    const h = await setup();
+    for (let index = 0; index < 3; index++) {
+      if (index > 0) h.time.advance(HOUR);
+      await noteSyncFailure(h.ctx, "google", "google_health", "upstream_unavailable", h.deps);
+    }
+
+    const card = h.upstreams.trelloCards[0];
+    expect(card?.name).toBe("Healthy cannot sync Google Health");
+    expect(card?.desc).toContain("Reading the wearable metrics for Google Health has failed");
   });
 });

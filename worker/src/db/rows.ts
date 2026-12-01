@@ -223,7 +223,15 @@ export interface SyncFailureRow {
   /** An `alerts.subject`: 'health_system:<id>', 'portal:<id>', 'google' or 'sync'. */
   subject: string;
   /** Which pass of the subject is failing; they run on different schedules. */
-  check_name: "calendar" | "refresh" | "visits" | "messages";
+  check_name:
+    | "calendar"
+    | "refresh"
+    | "visits"
+    | "messages"
+    | "keepalive"
+    | "google_health"
+    | "alert_sweep"
+    | "prune";
   /** Consecutive failed attempts. */
   failures: number;
   first_failed_at: number;

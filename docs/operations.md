@@ -37,6 +37,17 @@ deployment owner's timezone in a public repository.
   Health Connect ingest runner of every paired phone, as a safety net under the
   wake the upload route does itself (see below).
 
+Each step of a scheduled run is on its own: one that throws (a D1 error while
+the keepalive opens its run row, say) is logged as `cron.step_failed` with the
+step and a code, counted as a failure of that step (below), and the steps after
+it still run. On the hourly run the order is keepalive, appointment sync, alert
+sweep, then the Google Health read, last because it is the slowest to fail. The
+prune tries each table on its own, so one table that cannot be pruned does not
+stop the others, and a prune that fails three runs running opens a card instead
+of retention stopping quietly. The alert sweep also gives a card to every open
+alert that has none (Trello was down, or not yet configured, when it opened),
+of every kind.
+
 An unrecognised cron string is logged and ignored, not guessed at, so a
 schedule added to `worker/wrangler.jsonc` without matching code is a visible
 no-op rather than an accidental full refresh running on the wrong minute.
@@ -191,8 +202,11 @@ third failed run, and for the four-hourly refresh the third failed refresh.
 
 The streak is counted per subject and per pass in `sync_failures` (a row exists
 only while something is failing): `calendar` and `refresh` for a health system,
-`visits` and `messages` for its portal (`portal:<id>`), `calendar` for `google`,
-and `calendar` or `refresh` for `sync`, the run itself. A rate-limit backoff is
+`visits` and `messages` for its portal (`portal:<id>`), `calendar` and
+`google_health` (the wearable metrics; a read in which any granted metric
+failed counts) for `google`, and for `sync`, the run itself, `calendar` or
+`refresh` plus the scheduled run's own steps: `keepalive`, `alert_sweep` and
+`prune`. A rate-limit backoff is
 not an attempt. The card says which pass is failing and for whom, the stable
 error code, how many runs and since when (UTC), and that nothing needs
 reconnecting; a portal's card adds that "Sign in now" may help. It **completes

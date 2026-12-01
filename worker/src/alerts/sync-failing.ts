@@ -28,8 +28,38 @@ Which pass keeps failing. The same vocabulary as `sync_failures.check_name`:
 `calendar` is the hourly appointment sync (or, for Google, reading and
 writing the calendar itself), `refresh` the four-hourly read of the whole
 record, `visits` a portal's visit list and `messages` its message centre.
+`google_health` is Google's wearable metrics. The rest are steps of the
+scheduled run itself (`run`): the token keepalive, the alert sweep and the
+retention prune.
 */
-type SyncFailingCheck = "calendar" | "refresh" | "visits" | "messages";
+type SyncFailingCheck =
+  | "calendar"
+  | "refresh"
+  | "visits"
+  | "messages"
+  | "keepalive"
+  | "google_health"
+  | "alert_sweep"
+  | "prune";
+
+/** A step of the scheduled run, as opposed to one of its syncs. */
+const RUN_STEPS: ReadonlySet<SyncFailingCheck> = new Set(["keepalive", "alert_sweep", "prune"]);
+
+function isRunStep(check: SyncFailingCheck): boolean {
+  return RUN_STEPS.has(check);
+}
+
+/** What the scheduled run's own steps are called on a card. */
+const RUN_STEP_NAMES: Readonly<Record<SyncFailingCheck, string>> = {
+  calendar: "The appointment sync",
+  refresh: "The refresh of the full record",
+  visits: "The appointment sync",
+  messages: "The appointment sync",
+  keepalive: "The token keepalive",
+  google_health: "The Google Health read",
+  alert_sweep: "The alert sweep",
+  prune: "The retention prune",
+};
 
 export interface BuildSyncFailingCardInput {
   kind: SyncFailingKind;
@@ -67,17 +97,21 @@ function formatOccurredAt(occurredAt: Date): string {
 
 /** What the card calls the thing that is not syncing. */
 function subjectName(input: BuildSyncFailingCardInput): string {
-  if (input.kind === "google") return "Google Calendar";
+  if (input.kind === "google") {
+    return input.check === "google_health" ? "Google Health" : "Google Calendar";
+  }
   const name = clamp(input.healthSystemName, MAX_NAME_LENGTH);
   return input.kind === "portal" ? `${name} patient portal` : name;
 }
 
 /** The pass that is failing, as the start of a sentence. */
 function passName(input: BuildSyncFailingCardInput): string {
-  if (input.kind === "google") return "Reading or writing the calendar";
-  if (input.kind === "run") {
-    return input.check === "refresh" ? "The refresh of the full record" : "The appointment sync";
+  if (input.kind === "google") {
+    return input.check === "google_health"
+      ? "Reading the wearable metrics"
+      : "Reading or writing the calendar";
   }
+  if (input.kind === "run") return RUN_STEP_NAMES[input.check];
   switch (input.check) {
     case "refresh": {
       return "The refresh of the full record";
@@ -117,7 +151,11 @@ export function buildSyncFailingCard(input: BuildSyncFailingCardInput): SyncFail
 
   let title: string;
   let why: string;
-  if (input.kind === "run") {
+  if (input.kind === "run" && isRunStep(input.check)) {
+    // One step of the scheduled run threw; the steps after it still ran.
+    title = "A step of Healthy's scheduled sync keeps failing";
+    why = `${passName(input)} has failed ${runs} ${since}. The rest of each run went on without it.`;
+  } else if (input.kind === "run") {
     title = "Healthy's sync keeps stopping";
     why = `${passName(input)} has stopped before reaching any health system ${runs} ${since}.`;
   } else {

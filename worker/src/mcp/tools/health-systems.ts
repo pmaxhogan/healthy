@@ -118,7 +118,9 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "portal, google, sync or device, with `healthSystem` and `healthSystemId` " +
         "when it has one; `reasonCode`; `openedAt`, when it started); one " +
         "`kind: failing_streak` row per pass that has failed since it last worked " +
-        "(`check` calendar, refresh, visits or messages; `failures`; `firstFailedAt`; " +
+        "(`check` calendar, refresh, visits, messages or google_health, or a step of " +
+        "the scheduled run itself for `sync`: keepalive, alert_sweep or prune; " +
+        "`failures`; `firstFailedAt`; " +
         "`lastFailedAt`; `lastErrorCode`); exactly one `kind: sync_activity` row " +
         "(`running` {refresh, calendar}, `runningSince`, `lastRunFinishedAt` and " +
         "`nextScheduledAt` {hourly, fullRefresh}, all UTC; `running` is global, " +

@@ -668,7 +668,9 @@ healthSystem?, healthSystemId?, reasonCode, openedAt}`. `alertKind` is
 - **`kind: "failing_streak"`** rows, one per pass that has failed since it last
   worked: `{subject, healthSystem?, healthSystemId?, check, failures,
 firstFailedAt, lastFailedAt, lastErrorCode}`. `check` is `calendar`,
-  `refresh`, `visits` or `messages`. A streak is there before it has failed
+  `refresh`, `visits`, `messages` or `google_health` (Google's wearable
+  metrics, subject `google`), or, for `sync`, a step of the scheduled run that
+  threw: `keepalive`, `alert_sweep` or `prune`. A streak is there before it has failed
   enough times to become an alert (three attempts over at least ninety minutes),
   so it is the earlier warning.
 - **One `kind: "sync_activity"`** row: `{running: {refresh, calendar},
