@@ -1,8 +1,9 @@
 name: CI
 
 # Deploys are run by Cloudflare Workers Builds, not by Actions, so there is no
-# deploy job here. Workers Builds runs `npm run check` as its build command,
-# which means this workflow and the deploy gate are literally the same command.
+# deploy job here. Workers Builds runs `npm run build`, which (scripts/build.mjs)
+# sees WORKERS_CI=1 and runs `npm run check` first, so this workflow and the
+# deploy gate are literally the same command and a red check cannot deploy.
 on:
   push:
     branches: [main]

@@ -28,9 +28,14 @@ testDebugUnitTest lintDebug` from `android/` yourself before pushing (JDK 21 and
   `worker/test/unit/hc/phone-contract.test.ts` runs every batch in it through the
   Worker's validator. A change to either side of the wire changes the file.
 - Workers Builds is unaffected by the monorepo: root directory `/`, build
-  `npm run build`, deploy `npm run deploy`. It only builds and deploys; it does
-  not run the gate again (the pre-push hook and CI already have), so a push that
-  skips the hook deploys unchecked. Do not skip it.
+  `npm run build`, deploy `npm run deploy`. The root `build` script
+  (`scripts/build.mjs`) is the deploy gate: Workers Builds sets `WORKERS_CI=1`,
+  and then it runs the whole `npm run check` (which ends in the worker build), so
+  a red check fails the build and nothing is deployed. Elsewhere it is a plain
+  worker build. The pre-push hook and CI still run the same check, but a push
+  that skips the hook can no longer deploy unchecked. The builder must be able
+  to run the workerd integration suite; if it ever cannot, deploys stop (fail
+  safe) until the cause is fixed or the change is reverted.
 
 ## Health Connect store: invariants
 

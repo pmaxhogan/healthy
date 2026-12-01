@@ -414,7 +414,8 @@ another port, set `DEV_ORIGIN=http://localhost:<port>` in that checkout's
 `worker/.dev.vars` and start Vite with `HEALTHY_DEV_WORKER` set to the same origin.
 
 `npm run check` is the only gate that matters: it is what CI runs and what the
-pre-push hook runs. Workers Builds only builds and deploys. See
+pre-push hook runs, and it is also what Workers Builds runs before it deploys
+(`npm run build` runs it when `WORKERS_CI=1`). See
 [docs/development.md](docs/development.md) for the rest.
 
 ## Licence

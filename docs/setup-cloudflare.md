@@ -141,11 +141,13 @@ The repository is a monorepo, and that changes nothing here: leave the
 Workers Builds **root directory** at `/` (the repository root), because the root
 `package.json` is an npm workspace whose `build` and `deploy` scripts fan into
 `worker/`. Build with `npm run build` and deploy with `npm run deploy`, as above.
-The build command is deliberately not `npm run check`: the gate has already run
-by the time a commit is on `main` (the pre-push hook for a direct push, the
-required checks for a pull request), and running it a third time only made
-every deploy several minutes slower. The cost is that Workers Builds deploys
-whatever reaches `main`, so do not push with the hook skipped.
+`npm run build` is also the deploy gate: Workers Builds sets `WORKERS_CI=1`, and
+the root `scripts/build.mjs` then runs the whole `npm run check` (ascii, lint,
+typecheck, knip, all three vitest projects and the worker build) instead of only
+the worker build. A failure fails the build, so nothing is deployed. The cost is
+a few more minutes per deploy and a builder that can run the workerd integration
+tests; the build command itself stays `npm run build` (`npm run check` there
+would gate too, but the build script is what keeps local and CI builds plain).
 The Android app in `android/` is not part of either: it has its own CI job and
 release workflow in GitHub Actions, and a push that changes only `android/`
 still runs the Worker build and deploy, which do not touch Gradle.

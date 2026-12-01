@@ -13,7 +13,7 @@
   "scripts": {
     "dev": "npm run dev -w worker --",
     "dev:worker": "npm run dev:worker -w worker --",
-    "build": "npm run build -w worker",
+    "build": "node scripts/build.mjs",
     "typecheck": "npm run typecheck -w worker",
     "knip": "npm run knip -w worker",
     "lint": "npm run format:check && npm run lint -w worker",

@@ -59,10 +59,11 @@ Gradle**, and Workers Builds never will; the Android build has its own job in
 
 This is the whole gate. It is what CI runs on every push and pull request and
 what the pre-push hook runs, so a green `npm run check` locally is a green
-build everywhere else. Cloudflare Workers Builds does not run it again: by the
-time a commit reaches `main` it has passed here (a direct push through the
-hook, a pull request through its required checks), so the deploy only builds.
-It runs, in order:
+build everywhere else. Cloudflare Workers Builds runs it too, as the deploy
+gate: its build command is `npm run build`, and `scripts/build.mjs` runs the
+whole `npm run check` when Workers Builds sets `WORKERS_CI=1` (a plain worker
+build everywhere else), so a commit that fails anything is never deployed,
+even if the pre-push hook was skipped. It runs, in order:
 
 1. **`check:ascii`** - `scripts/check-ascii.mjs` fails on any non-ASCII
    character in a tracked text file (em and en dashes, smart quotes, arrows,

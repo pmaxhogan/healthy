@@ -50,9 +50,18 @@ const toRegExp = (glob) =>
   );
 const allowed = ALLOW.map((entry) => ({ ...entry, re: toRegExp(entry.glob), hits: 0 }));
 
-const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 28 })
-  .split("\0")
-  .filter((file) => file !== "" && existsSync(file));
+let listing;
+try {
+  listing = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuffer: 1 << 28 });
+} catch (error) {
+  // Workers Builds runs the gate from a checkout that may carry no usable .git.
+  // The same check already ran in CI and the pre-push hook, so skip rather than
+  // block a deploy; anywhere else a missing git is an error.
+  if (process.env.WORKERS_CI !== "1") throw error;
+  console.log("check-ascii: no git checkout on Workers Builds, skipped");
+  process.exit(0);
+}
+const files = listing.split("\0").filter((file) => file !== "" && existsSync(file));
 
 let bad = 0;
 for (const file of files) {
