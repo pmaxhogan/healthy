@@ -17,6 +17,17 @@ name: Dependabot auto-merge
 # guarantee is only as strong as that list -- every CI job that should gate a
 # dependency bump (the Worker check AND the Android job) must be a required
 # check on `main`.
+#
+# Optional GitHub App token. A merge made with GITHUB_TOKEN triggers no push
+# workflows, so `main` gets no CI run and no Workers Builds deploy from it; a
+# merge made by a GitHub App does. To switch it on, create a GitHub App with
+# Contents, Pull requests and Metadata read/write access, install it on this
+# repository, and add two DEPENDABOT secrets (Settings > Secrets and variables >
+# Dependabot; Dependabot-triggered runs cannot read Actions secrets):
+#   AUTOMERGE_APP_ID           the App's Client ID
+#   AUTOMERGE_APP_PRIVATE_KEY  the App's private key (the whole PEM)
+# With both absent, which is the default, every step below uses GITHUB_TOKEN and
+# behaves exactly as it did before the App path existed.
 on: pull_request
 
 permissions:
@@ -27,12 +38,24 @@ jobs:
   automerge:
     runs-on: ubuntu-latest
     if: github.actor == 'dependabot[bot]'
+    env:
+      # Secrets cannot be tested in a step `if`, so expose "is the App
+      # configured" as a plain string ('true' or 'false').
+      HAS_APP: ${{ secrets.AUTOMERGE_APP_ID != '' }}
     steps:
+      - name: Mint App token
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
+
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@v3
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       # A grouped pull request carries several dependencies. `update-type` is
       # already the highest bump among them; "development only" has to hold for
@@ -70,7 +93,7 @@ jobs:
         run: gh pr review --approve "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Enable auto-merge
         if: steps.decide.outputs.merge == 'true'
@@ -79,4 +102,4 @@ jobs:
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
