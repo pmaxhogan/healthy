@@ -93,6 +93,20 @@ function wasmModule(): Plugin {
 export default defineConfig({
   resolve: { alias: { "@shared": shared } },
   test: {
+    // Coverage (`npm run test:coverage`). Istanbul, not V8: the integration
+    // project runs in workerd, where V8's native coverage is not available (the
+    // Workers Vitest docs, "Known issues"), and one provider serves every project,
+    // so the unit and SPA projects are instrumented the same way. The number covers
+    // Worker and shared source (the SPA in ui/ is reached only through the spa
+    // project's tests and is left out of the denominator on purpose: its glue is
+    // Vue templates). The vendored jq engine is generated and is left out.
+    coverage: {
+      provider: "istanbul",
+      include: ["src/**/*.ts", "shared/**/*.ts"],
+      exclude: ["src/mcp/jq/vendor/**", "**/*.d.ts"],
+      reporter: ["text-summary", "json-summary", "cobertura"],
+      reportsDirectory: "./coverage",
+    },
     projects: [
       {
         // Plain Node. Everything that is pure logic and does not need a Worker

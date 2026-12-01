@@ -24,6 +24,7 @@
     "test:unit": "npm run test:unit -w worker --",
     "test:integration": "npm run test:integration -w worker --",
     "test:spa": "npm run test:spa -w worker --",
+    "test:coverage": "npm run test:coverage -w worker --",
     "test:watch": "npm run test:watch -w worker --",
     "check:ascii": "node scripts/check-ascii.mjs",
     "lint:scripts": "eslint scripts",

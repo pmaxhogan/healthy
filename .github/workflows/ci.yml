@@ -30,6 +30,59 @@ jobs:
       # lint -> typecheck -> knip -> test -> build, in that order.
       - run: npm run check
 
+  # Coverage ratchet (stack standard test.coverage-ratchet, compare-job mode):
+  # total line coverage on a pull request may not fall more than 0.5 points
+  # below its base commit. Runs on every pull request, Dependabot's included, so
+  # a bump that moves coverage is held for a person instead of auto-merging.
+  # The base is recomputed per PR (no stored baseline to bootstrap or expire),
+  # which doubles the test time for this job; it runs beside `check`, not in it.
+  # Istanbul measures all three vitest projects, workerd included; see the
+  # `coverage` block in worker/vitest.config.ts for what the number covers.
+  # To make it binding, add `coverage` to the required checks on main (a
+  # repository setting, not a file).
+  coverage:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: coverage-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: head/.node-version
+          cache: npm
+          cache-dependency-path: head/package-lock.json
+
+      - name: Coverage on the PR head
+        working-directory: head
+        run: |
+          npm ci
+          npm run test:coverage
+
+      # The base may predate the coverage setup (this PR's own base, say) or
+      # fail for reasons of its own. Then the compare below is informational
+      # for this PR instead of a false failure.
+      - name: Coverage on the base commit
+        working-directory: base
+        continue-on-error: true
+        run: |
+          npm ci
+          npm run test:coverage
+
+      - name: Compare total line coverage
+        run: node head/scripts/coverage-compare.mjs head/worker/coverage/coverage-summary.json base/worker/coverage/coverage-summary.json 0.5
+
   gitleaks:
     runs-on: ubuntu-latest
     # gitleaks-action lists a pull request's commits through the API, which

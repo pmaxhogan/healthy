@@ -132,6 +132,19 @@ Three separate vitest projects, configured in `worker/vitest.config.ts`:
   declare, so an unexpected request fails loudly. `npm run test` runs all
   three projects together.
 
+## Coverage
+
+`npm run test:coverage` runs all three projects with Istanbul instrumentation
+and writes `worker/coverage/` (`coverage-summary.json`, `cobertura-coverage.xml`
+and a text summary; the directory is gitignored). It is Istanbul, not V8, because
+V8's native coverage is not available inside workerd, and one provider serves
+every project. The number covers `worker/src/**` and `worker/shared/**` as
+exercised by the unit, SPA and integration tests together; it leaves out the
+vendored jq engine and the Vue SPA in `worker/ui/**`. It is not part of `npm run
+check`, whose time it would add to. CI runs it on every pull request: a `coverage`
+job measures the head and the base commit and fails if total line coverage fell
+by more than 0.5 points (`scripts/coverage-compare.mjs`).
+
 The Health Connect code has tests in every project: `worker/test/unit/hc/**`
 (wire parsing, token hashing, the rollup and dedupe rules, coverage and the
 staleness boundary, all pure), `worker/test/unit/mcp/hc/**` (the tools and the
