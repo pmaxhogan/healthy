@@ -6,7 +6,12 @@ import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { handleInboundEmail } from "../../../src/mail/handler.ts";
-import { noteCodeMissed, noteCodeReceived } from "../../../src/sync/alerts.ts";
+import {
+  MAIL_ALERT_QUIET_SECONDS,
+  expireMailAlert,
+  noteCodeMissed,
+  noteCodeReceived,
+} from "../../../src/sync/alerts.ts";
 import { resetDb, testRepos } from "../db/helpers.ts";
 import { clock, stubUpstreams, syncCtx, syncRepos, T0 } from "../sync/helpers.ts";
 
@@ -234,5 +239,26 @@ describe("a sign-in whose code never came", () => {
     const open = await h.repos.alerts.listOpen();
     expect(open).toHaveLength(1);
     expect(open[0]).toMatchObject({ kind: "mail_rejected", reason_code: "mail_not_allowed" });
+  });
+});
+
+describe("a mail_rejected alert left open", () => {
+  it("closes itself after a day with no further refusal, and not while mail is still refused", async () => {
+    const h = setup();
+    await h.repos.mailRejections.record("not_allowed");
+    await noteCodeMissed(h.ctx, T0, h.deps);
+
+    // Half a day on, with another refusal: still open.
+    h.time.advance(MAIL_ALERT_QUIET_SECONDS / 2);
+    await h.repos.mailRejections.record("not_allowed");
+    h.time.advance(MAIL_ALERT_QUIET_SECONDS / 2 + 60);
+    await expireMailAlert(h.ctx, h.deps);
+    await expect(h.repos.alerts.listOpen()).resolves.toHaveLength(1);
+
+    // A quiet day after the last refusal: closed, card completed.
+    h.time.advance(MAIL_ALERT_QUIET_SECONDS);
+    await expireMailAlert(h.ctx, h.deps);
+    await expect(h.repos.alerts.listOpen()).resolves.toStrictEqual([]);
+    expect(h.upstreams.trelloCalls.some((call) => call.method === "PUT")).toBe(true);
   });
 });

@@ -94,9 +94,9 @@ export const settingSchemas = {
 
   A setting because what is normal depends on the phone: one that is switched
   off overnight, or travelling without data, goes quiet for a day as a matter
-  of course. The default is two days, long enough that a weekend away is not an
-  alert and short enough that a phone that has stopped uploading for good is
-  noticed within the week. The alert resolves itself on the next upload.
+  of course. The default is two days: a phone left off for a whole weekend
+  does raise a card, which closes itself on the next upload; raise the setting
+  for a phone that is often off that long.
   */
   hc_upload_stale_hours: z.number().int().min(1).max(720),
 } as const;

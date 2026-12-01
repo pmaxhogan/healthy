@@ -487,6 +487,9 @@ export async function markSessionActive(
   await session.persistJar();
   await makeRepos(ctx).portalAccounts.markActive(healthSystemId);
   ctx.log.info("portal.signin.done", { healthSystemId, viaCode: false });
+  // A sign-in that worked: whatever the mail intake alert was about, this
+  // account is in again.
+  await noteCodeReceived(ctx);
   return OK;
 }
 

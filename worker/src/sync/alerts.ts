@@ -945,7 +945,33 @@ export async function noteCodeMissed(
   }
 }
 
-/** A code got through, so the mail intake works: close its alert. Never throws. */
+/**
+A sign-in got through (with a code or without one), so close the mail intake's
+alert. Never throws.
+*/
 export async function noteCodeReceived(ctx: Ctx, deps: SyncDeps = {}): Promise<void> {
   await resolveSilenceAlert(ctx, MAIL_SUBJECT, "mail_rejected", deps);
+}
+
+/** How long a `mail_rejected` alert stays open with no further refusal. A day. */
+export const MAIL_ALERT_QUIET_SECONDS = 24 * 60 * 60;
+
+/**
+Close a `mail_rejected` alert that has been quiet for `MAIL_ALERT_QUIET_SECONDS`:
+open that long, and no mail refused since. Run from the ten-minute tick; one
+read when no such alert is open. Never throws.
+*/
+export async function expireMailAlert(ctx: Ctx, deps: SyncDeps = {}): Promise<void> {
+  try {
+    const repos = makeRepos(ctx);
+    const open = await repos.alerts.getOpen(MAIL_SUBJECT);
+    if (open?.kind !== "mail_rejected") return;
+    const since = ctx.now() - MAIL_ALERT_QUIET_SECONDS;
+    if (open.opened_at > since) return;
+    const recent = await repos.mailRejections.since(since);
+    if (recent.length > 0) return;
+    await resolveSilenceAlert(ctx, MAIL_SUBJECT, "mail_rejected", deps);
+  } catch (error) {
+    ctx.log.error("alert.resolve_failed", { subject: MAIL_SUBJECT, ...errorFields(error) });
+  }
 }

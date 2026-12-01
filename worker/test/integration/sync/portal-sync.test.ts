@@ -1578,6 +1578,57 @@ describe("portal secure messages", () => {
     ).resolves.toMatchObject([{ check_name: "messages", failures: 1 }]);
   });
 
+  it("leaves an account its failed retry parked as parked, card and all", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        loginError: new AppError("portal_bot_blocked", "the portal refused the request"),
+        messagesError: new AppError("portal_session_expired", "the session died mid-read"),
+      },
+    });
+    let checks = 0;
+    Object.defineProperty(fix.portal, "alive", {
+      // Alive for the visits read, dead when the messages retry asks.
+      get: () => {
+        checks += 1;
+        return checks === 1;
+      },
+      // Ignored: the getter decides.
+      set: (_value: boolean) => _value,
+    });
+
+    const summary = await portalRun(fix);
+
+    expect(fix.portal.calls.logins).toBe(1);
+    // The visits were still calendared.
+    expect(summary.portalVisits).toBe(1);
+    const repos = syncRepos(fix.ctx);
+    const account = await repos.portalAccounts.get(fix.healthSystem.healthSystemId);
+    // Not erased by the calendar phase that ran after the failed sign-in.
+    expect(account?.session_state).toBe("needs_reauth");
+    await expect(repos.alerts.listOpen()).resolves.toMatchObject([
+      { kind: "reconnect", subject: `portal:${fix.healthSystem.healthSystemId}` },
+    ]);
+  });
+
+  it("never signs in a second time in one pass for the messages", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        loginStatus: "signed_in",
+        alive: false,
+        messagesError: new AppError("portal_session_expired", "the session died mid-read"),
+      },
+    });
+
+    const summary = await portalRun(fix);
+
+    // One sign-in, for the visits; the messages that still bounce are recorded.
+    expect(fix.portal.calls.logins).toBe(1);
+    expect(fix.portal.calls.loadMessages).toBe(1);
+    expect(summary.portalErrors).toStrictEqual(["portal_session_expired"]);
+  });
+
   describe("attachments", () => {
     const FILE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
 

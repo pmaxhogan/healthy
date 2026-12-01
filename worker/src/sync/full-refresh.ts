@@ -180,13 +180,14 @@ export async function runFullRefreshChunk(
   try {
     settings = await getAllSettings(ctx);
   } catch (error) {
+    // A chunk of a chunked refresh is the runner's to retry, like any other chunk
+    // that fails (`runner.ts`): one bad read must not end a refresh of many chunks.
+    if (resuming !== undefined) throw error;
     // Unreadable settings (a decrypt or D1 error) stop the run before it starts,
     // and that has to show up as a failed run, not as nothing at all: recorded on
-    // the row, closing the one an earlier chunk opened, and counted for the alert.
-    const failed = await recordFailure(ctx, options.trigger ?? "full", error, {
-      runId: openRunId,
-      state: resuming?.state ?? null,
-    });
+    // the row and counted for the alert.
+    // Not a chunk of anything, so no row is open yet: this opens and closes one.
+    const failed = await recordFailure(ctx, options.trigger ?? "full", error);
     await noteRunOutcome(ctx, "refresh", failed.summary.errors, deps);
     return { summary: failed.summary, job: null };
   }

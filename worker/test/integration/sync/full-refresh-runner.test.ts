@@ -258,7 +258,7 @@ describe("FullRefreshRunner, a job that stops making progress", () => {
     expect(await stub.start([GONE])).toStrictEqual({ started: true });
   });
 
-  it("records unreadable settings as a failed run and frees the runner", async () => {
+  it("retries a chunk whose settings will not read, like any other failed chunk", async () => {
     // A sealed setting that will not open: what a rotated DATA_KEY or a corrupt
     // row looks like to the run, which reads settings before anything else.
     await env.DB.prepare(
@@ -267,13 +267,13 @@ describe("FullRefreshRunner, a job that stops making progress", () => {
     const stub = env.FULL_REFRESH.getByName(`runner-${crypto.randomUUID()}`);
 
     expect(await stub.start([GONE])).toStrictEqual({ started: true });
-    expect(await settle(stub)).toBeUndefined();
+    await runDurableObjectAlarm(stub);
+    const job = await waitForJob(stub, (stored) => (stored?.failures ?? 0) >= 1);
 
-    const runs = await failedRuns();
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.ok).toBe(0);
-    expect(runs[0]?.errors).toHaveLength(1);
-    expect(await stub.start([GONE])).toStrictEqual({ started: true });
+    // Counted and kept for a retry, not ended at once.
+    expect(job?.failures).toBe(1);
+    expect(await failedRuns()).toStrictEqual([]);
+    expect(await stub.start([GONE])).toStrictEqual({ started: false });
   });
 
   it("counts a chunk that throws, re-arms it, gives up after MAX_FAILED_CHUNKS, and is startable again", async () => {

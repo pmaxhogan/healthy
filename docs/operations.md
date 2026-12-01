@@ -99,7 +99,11 @@ asks the portal for its folders' totals (`GetFoldersList`) and logs each beside
 what it listed (`portal.messages.folder_total`, `listed` and `total`): whether
 that total counts what the read lists has been checked on one small folder only,
 so a shortfall is logged, not yet recorded as a gap. A feed load or re-read that
-fails never fails the read: the first answer stands, with its gap.
+fails never fails the read: the first answer stands, with its gap. Request
+count: the folders call is one request per read (not one per folder). When the
+linked-organisation retry fires, a read costs at most one feed load plus one
+re-read of the first page of each affected folder (five folders, so at most
+six extra requests), and the feed is loaded at most once a read.
 After a deploy, the share of reads with `external_org_unsummarised` and the
 `recovered` counts are what confirm or refute the feed hypothesis. The
 ten-minute keepalive is unchanged: the page's own `Home/KeepAlive` is not a
@@ -178,8 +182,9 @@ alarm has touched for 30 minutes is treated as abandoned: the next press (or
 request) clears it, records a failed run with `refresh_abandoned`, and starts
 afresh, and until then it no longer reports as running. Both codes count
 towards the run's failing-sync streak (`sync` subject). Settings that cannot be
-read (a decrypt or D1 error) are likewise a failed run with the error's code,
-not a run that silently never happened.
+read (a decrypt or D1 error) fail that chunk like any other failure, so a
+chunked refresh retries it as above; under cron, where nothing retries, they are
+a failed run with the error's code, not a run that silently never happened.
 
 ## The run log
 
@@ -286,6 +291,17 @@ cannot fix a bad client secret; those show up as connection errors instead
 (and, after three runs, as a failing-sync card with that code)
 and need a secret rotated (see below).
 
+### What the first deploy with these alerts will do
+
+The first hourly run after the deploy that adds them gives a Trello card to
+every open alert row that has none (any kind, including old ones opened while
+Trello was down or not configured), and the first ten-minute tick opens a
+`hc_upload_stale` card for any paired phone already silent past
+`hc_upload_stale_hours`. The cron heartbeats start empty, so no `cron_stale`
+card can open until each schedule has run once. A Message Center read now
+makes one extra request (the folders list) and, on a session missing a linked
+organisation, the feed load and re-read above.
+
 ### Silences: alerts for something that stopped happening
 
 The alerts above all start from an error. These start from an absence. Each has
@@ -299,7 +315,7 @@ happens again. The sweep gives any of them a card it could not get at first.
 | `cron_stale`      | `cron:hourly`, `cron:full_refresh`, `cron:portal_keepalive` | A schedule has not started for two of its runs plus a margin (`cron_not_firing`: 3 hours for the hourly run, 9 for the four-hourly refresh, 1 for the ten-minute keepalive), or has started three times in a row without finishing (`cron_not_finishing`) | A check finds it started within that, and finishing, again                                |
 | `hc_upload_stale` | `upload:<deviceId>`                                         | A paired, unrevoked phone that has uploaded before has not uploaded for longer than the `hc_upload_stale_hours` setting (Settings page; default 48)                                                                                                       | The ten-minute tick after its next upload; or it is revoked or deleted                    |
 | `hc_stuck`        | `hc_runner:<deviceId>`                                      | A phone's ingest runner ran twenty slices in a row with work left and nothing done, and stopped re-arming itself (`hc.runner_stuck` in the logs); the uploads are kept                                                                                    | The first slice that gets somewhere (the ten-minute tick wakes it), or the phone is wiped |
-| `mail_rejected`   | `mail`                                                      | A portal sign-in waited for its emailed code in vain while the mail handler refused at least one message (`mail_not_allowed`, `mail_parse_failed`, `mail_too_large`)                                                                                      | The next verification code is received and used                                           |
+| `mail_rejected`   | `mail`                                                      | A portal sign-in waited for its emailed code in vain while the mail handler refused at least one message (`mail_not_allowed`, `mail_parse_failed`, `mail_too_large`)                                                                                      | The next sign-in that works (with a code or without), or a day with no further refusal    |
 
 How each is noticed, and what it cannot notice:
 
@@ -320,16 +336,19 @@ How each is noticed, and what it cannot notice:
 - **Phone uploads.** Checked on the ten-minute tick against
   `devices.last_upload_at`. A phone that has never uploaded is not measured
   (the Phone page shows it), and a phone whose uploads arrive but cannot be
-  applied is `hc_parked`, not this. Off or travelling is normal, which is why
-  the default is two days; set it lower on the Settings page for a phone that
-  should never be quiet that long.
+  applied is `hc_parked`, not this. The default is two days: a phone left off
+  (or without signal) for two days, a weekend away for instance, does raise a
+  card, and the card closes itself within ten minutes of the next upload. The
+  threshold is the `hc_upload_stale_hours` setting on the Settings page: raise it
+  for a phone that is often off that long, lower it for one that never is.
 - **Mail refused during a sign-in.** The mail handler counts every message it
   refuses, by reason only (`mail_rejections`: three rows at most, no sender, no
   subject). When a sign-in's wait for its code times out (the button's or the
   hourly run's), any refusal since the code was requested opens the alert: the
   code was most likely that message. Usually the fix is the
   `mail_sender_allowlist` setting, then "Sign in now". Mail refused while no
-  sign-in is waiting raises nothing.
+  sign-in is waiting raises nothing. The card closes on the next sign-in that
+  works, or by itself after a day with no further refusal.
 
 ## What "needs re-auth" means
 

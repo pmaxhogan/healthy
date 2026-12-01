@@ -179,8 +179,9 @@ async function onSavePortalLimit(): Promise<void> {
             />
           </label>
           <p class="muted">
-            An alert opens when a paired phone has not uploaded for this long, and closes itself on
-            the next upload. Default 48.
+            An alert opens when a paired phone has not uploaded for this long (at the default 48, a
+            phone left off for a whole weekend raises one), and closes itself within ten minutes of
+            the next upload.
           </p>
           <p v-if="!staleHoursValid" class="muted danger-text">
             Must be a whole number from 1 to 720.

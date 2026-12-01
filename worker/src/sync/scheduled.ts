@@ -65,7 +65,7 @@ import { RUN_SUBJECT } from "../db/repos/alerts.ts";
 import { pokeIngestRunners } from "../hc/store/poke.ts";
 import { errorFields, makeLogger } from "../lib/log.ts";
 
-import { noteSyncFailure, noteSyncOk, sweepAlerts } from "./alerts.ts";
+import { expireMailAlert, noteSyncFailure, noteSyncOk, sweepAlerts } from "./alerts.ts";
 import { runCalendarSync } from "./calendar-sync.ts";
 import { beginCron, finishCron } from "./cron-heartbeat.ts";
 import { runFullRefresh } from "./full-refresh.ts";
@@ -159,8 +159,10 @@ export async function handleScheduled(
         // First, and it never throws: a portal that is slow to answer must not
         // delay a phone's queued batches.
         await pokeIngestRunners(ctx);
-        // Cheap and never throws: a phone that has stopped uploading.
+        // Cheap and never throws: a phone that has stopped uploading, and a mail
+        // intake alert that has been quiet for a day.
         await checkUploadStale(ctx, deps);
+        await expireMailAlert(ctx, deps);
         await runPortalKeepalive(ctx, deps);
         return;
       }

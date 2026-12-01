@@ -198,6 +198,13 @@ export interface PortalPassInput {
   `unattendedCodeWait` allows. See `ensureSession`.
   */
   unattended?: boolean | undefined;
+  /**
+  Health systems this pass has already tried to sign in to (`ensureSession`),
+  whatever came of it. The messages retry never signs in again for one of them:
+  one press, or one scheduled pass, spends at most one attempt and one code.
+  Filled in as the pass goes; absent until the first sign-in.
+  */
+  signedIn?: Set<string> | undefined;
 }
 
 /** One visit, with the event it would produce and whether it is a duplicate. */
@@ -392,7 +399,8 @@ and the messages read of the same pass. That read used to fail with
 `portal_session_expired` and be recorded only on the message sync row. Now an
 expiry there re-establishes the session through `ensureSession` -- the same
 gate, attempt accounting and code limits as any scheduled sign-in, never a
-second one alongside it -- and reads once more. At most once a pass; whatever
+second one alongside it -- and reads once more. At most once a pass, and never
+when this pass has already signed in to that portal (`signedIn`); whatever
 the second read does is what is recorded, and a failure is counted (the
 `messages` streak) and, for an expiry the retry did not cure, put on the run's
 `portalErrors` too: before, an expired session's messages read left no trace
@@ -408,6 +416,19 @@ async function readMessagesOnce(
   if (first.errorCode !== "portal_session_expired") {
     // As before: counted on its own streak, and not a portal error of the run,
     // whose `portalErrors` say why the portal's visits were not read.
+    await noteSyncFailure(
+      input.ctx,
+      { healthSystemId, portal: true },
+      "messages",
+      first.errorCode,
+      input.deps,
+    );
+    return first;
+  }
+  if (input.signedIn?.has(healthSystemId) === true) {
+    // This pass has signed in already (or tried to): a second sign-in for the
+    // same pass would spend a second attempt and a second code.
+    input.state.summary.portalErrors.push(first.errorCode);
     await noteSyncFailure(
       input.ctx,
       { healthSystemId, portal: true },
@@ -819,9 +840,17 @@ async function syncPortalCalendar(
   // looked at and `last_seen_at` has to say so.
   if (touched.length > 0) await repos.calendarEvents.touch(touched);
 
-  // The portal answered, so whatever the reconnect card was warning about is over.
-  await repos.portalAccounts.markActive(healthSystemId);
-  await resolveReconnectAlert(ctx, { healthSystemId, portal: true }, input.deps);
+  // The portal answered, so whatever the reconnect card was warning about is over --
+  // unless this very pass parked the account after the visits were read (a
+  // messages retry whose sign-in failed): then the parked state and its card
+  // are the truth, and erasing them would have the next pass sign in again.
+  const account = await repos.portalAccounts.get(healthSystemId);
+  if (account?.session_state === "needs_reauth") {
+    ctx.log.info("portal.kept_parked", { healthSystemId });
+  } else {
+    await repos.portalAccounts.markActive(healthSystemId);
+    await resolveReconnectAlert(ctx, { healthSystemId, portal: true }, input.deps);
+  }
   await noteSyncOk(ctx, { healthSystemId, portal: true }, "visits", input.deps);
 }
 
@@ -934,6 +963,9 @@ async function ensureSession(
     input.state.summary.portalErrors.push(SIGN_IN_BUSY_CODE);
     return null;
   }
+  // Noted before the attempt: a sign-in that fails has spent it all the same.
+  input.signedIn ??= new Set();
+  input.signedIn.add(healthSystemId);
   let outcome;
   try {
     outcome = await signInAndWait(ctx, healthSystemId, deps, waitSeconds, { unattended });
