@@ -1397,8 +1397,14 @@ const N_SERVICE_REQUEST = {
   status: "string",
   intent: "string",
   occurrence: "string",
+  authoredOn: ["string", "When the order was placed"],
+  category: "string[]",
+  priority: "string",
   requester: ["string", "Who ordered it"],
+  performer: ["string[]", "Who is asked to carry it out"],
   reasons: "string[]",
+  notes: ["string[]", "The notes on the order"],
+  patientInstruction: ["string", "What the patient is told to do about it"],
 } as const satisfies NormalizedSpecs<NormalizedServiceRequest>;
 
 const N_SPECIMEN = {

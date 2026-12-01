@@ -719,3 +719,97 @@ describe("runFullRefreshChunk", () => {
     expect(connection?.last_full_refresh_at).toBe(T0);
   });
 });
+
+/** Adds ServiceRequest to what the organisation exposes, and one order and one note that name clinicians. */
+async function setupWithOrders(): Promise<Harness> {
+  const h = await setup();
+  const rest = h.server.capability.rest?.[0]?.resource ?? [];
+  h.server.capability = {
+    ...h.server.capability,
+    rest: [
+      {
+        mode: "server",
+        resource: [
+          ...rest,
+          {
+            type: "ServiceRequest",
+            interaction: [{ code: "read" }, { code: "search-type" }],
+            searchParam: [{ name: "patient", type: "reference" }],
+          },
+        ],
+      },
+    ],
+  };
+  h.server.searches.set(
+    "ServiceRequest",
+    searchBundle([
+      {
+        resourceType: "ServiceRequest",
+        id: "sr-1",
+        status: "active",
+        intent: "order",
+        subject: { reference: "Patient/patient-a" },
+        code: { text: "Synthetic referral" },
+        authoredOn: "2026-11-20T14:05:00Z",
+        // Never on an Encounter: only this pass can give them a name.
+        requester: { reference: "Practitioner/prac-1" },
+        performer: [{ reference: "Practitioner/prac-2" }],
+      },
+    ]),
+  );
+  h.server.searches.set(
+    "DocumentReference",
+    searchBundle([
+      {
+        resourceType: "DocumentReference",
+        id: "doc-1",
+        status: "current",
+        content: [{ attachment: { url: "Binary/b1" } }],
+        author: [{ reference: "Practitioner/prac-2" }, { reference: "Practitioner/gone" }],
+      },
+    ]),
+  );
+  return h;
+}
+
+describe("resolving the clinicians that orders and documents name", () => {
+  it("caches each named Practitioner once, so the order and the note get a name", async () => {
+    const h = await setupWithOrders();
+
+    const summary = await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+
+    expect(summary.errors).toStrictEqual([]);
+    const repos = syncRepos(h.ctx);
+    expect(await repos.fhirCache.get(h.healthSystemId, "Practitioner", "prac-1")).not.toBeNull();
+    expect(await repos.fhirCache.get(h.healthSystemId, "Practitioner", "prac-2")).not.toBeNull();
+    // The Patient, then prac-1 and prac-2 (named twice, read once) and the "gone" miss.
+    expect(h.server.readCalls).toBe(4);
+  });
+
+  it("treats a clinician the organisation will not return as a missing name, not a failure", async () => {
+    const h = await setupWithOrders();
+
+    await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+
+    const states = await syncRepos(h.ctx).fhirSyncState.listByHealthSystem(h.healthSystemId);
+    const byType = new Map(states.map((state) => [state.resourceType, state]));
+    expect(byType.get("ServiceRequest")).toMatchObject({ lastOk: true, lastErrorCode: null });
+    expect(byType.get("DocumentReference")).toMatchObject({ lastOk: true, lastErrorCode: null });
+    expect(
+      await syncRepos(h.ctx).fhirCache.get(h.healthSystemId, "Practitioner", "gone"),
+    ).toBeNull();
+  });
+
+  it("reads a cached clinician again only for the ones it never got", async () => {
+    const h = await setupWithOrders();
+    await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+    const afterFirst = h.server.readCalls;
+
+    h.time.advance(4 * 3600);
+    await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+
+    // The Patient is read every run and "gone" is asked for again; prac-1 and
+    // prac-2 come from the 30-day cache.
+    expect(h.server.readCalls - afterFirst).toBe(2);
+  });
+});

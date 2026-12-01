@@ -24,9 +24,13 @@ Epic-specific behaviour encoded here:
     bodies are fetched lazily when the MCP is actually asked for one.
   - **4135 stops document work for that health system for the rest of the run.** The
     cap is daily, so continuing would spend the remaining quota on failures.
-  - **Only `Patient` is read by id.** The other `mode: "read"` entries
-    (Practitioner, Location, Organization, Medication, Binary) exist to be
-    resolved on demand, and reading them speculatively would be unbounded.
+  - **Only `Patient` is read by id by the registry walk.** The other `mode:
+    "read"` entries (Practitioner, Location, Organization, Medication, Binary)
+    exist to be resolved on demand, and reading them speculatively would be
+    unbounded. The one exception is `resolveActors`: the Practitioners that the
+    ServiceRequests, DiagnosticReports and DocumentReferences just fetched name
+    are resolved through the same paced, cached `resolveReferences` the calendar
+    sync uses, because those clinicians may never appear on an Encounter.
 
 ### Why this is chunked, and what a chunk is
 
@@ -63,6 +67,7 @@ import { errorFields } from "../lib/log.ts";
 import { noteRunOutcome, noteSyncFailure, noteSyncOk } from "./alerts.ts";
 import { backoffUntilSeconds, rateLimitOf } from "./backoff.ts";
 import { getCapabilityIndex } from "./discovery.ts";
+import { collectPractitionerReferences, resolveReferences } from "./references.ts";
 import { emptySummary, record } from "./run.ts";
 import { CATEGORY_REJECTED_PREFIX, UNSUPPORTED_ERROR_CODE } from "./sync-state-codes.ts";
 import { syncTargets } from "./targets.ts";
@@ -534,6 +539,7 @@ async function refreshResourceType(
       count: resources.length,
       warnings: warnings.length,
     });
+    await resolveActors(ctx, repos, session, healthSystemId, resources, state);
   } catch (error) {
     if (epicCodesOf(error).includes(EPIC_DOCUMENT_CAP)) documentCap.reached = true;
     const code = codeOf(error);
@@ -549,6 +555,44 @@ async function refreshResourceType(
     // A rate limit is the one failure that must escape this level: it concerns
     // every resource type and every health system, not just this pass.
     if (rateLimitOf(error) !== null) throw error;
+  }
+}
+
+/**
+Cache the Practitioners the type just fetched names, so a requester, performer or
+author gets a name in the MCP's output even when no Encounter points at them.
+
+After the type's own outcome is recorded and never a failure of it: the resources
+are already cached, and a name that is not found now is simply a missing name,
+tried again by the next refresh (every refresh collects the same references from
+the same resources). The pace is the one `resolveReferences` already has, 30-day
+cache included, so a clinician costs one read per month.
+*/
+async function resolveActors(
+  ctx: Ctx,
+  repos: Repos,
+  session: { client: FhirClient },
+  healthSystemId: string,
+  resources: readonly Resource[],
+  state: RunState,
+): Promise<void> {
+  const references = collectPractitionerReferences(resources);
+  if (references.length === 0) return;
+  try {
+    const resolved = await resolveReferences(
+      ctx,
+      repos,
+      healthSystemId,
+      references,
+      session.client,
+    );
+    state.summary.resourcesCached += resolved.read;
+    if (resolved.deferred > 0) {
+      state.summary.warnings += 1;
+      state.warningCodes.add("references_deferred");
+    }
+  } catch (error) {
+    ctx.log.warn("refresh.refs_failed", { healthSystemId, ...errorFields(error) });
   }
 }
 

@@ -19,7 +19,10 @@ deployment owner's timezone in a public repository.
   one clear keepalive failure.
 - **Every four hours, `23 2,6,10,14,18,22 * * *`.** Runs the full-scope FHIR refresh that
   repopulates the cache the MCP reads from (every resource type, for every
-  connected health system), then a calendar sync - cheap immediately afterward,
+  connected health system; the Practitioners that the orders, reports and
+  documents it just fetched name are read too, once a month each, so a
+  requester has a name even when no Encounter points at them), then a
+  calendar sync - cheap immediately afterward,
   since the refresh just filled the cache the sync's reference resolution
   reads from. Finishes by pruning expired FHIR cache rows, expired OAuth
   states, and `mcp_audit` rows older than a year.

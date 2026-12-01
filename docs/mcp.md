@@ -168,7 +168,7 @@ The tools that take a window compare it against one date field of each item
 | `get_documents`                                       | `date`                                     |
 | `get_care_plans`                                      | `period.start`                             |
 | `get_goals`                                           | `startDate`                                |
-| `get_service_requests`                                | `occurrence`                               |
+| `get_service_requests`                                | `occurrence`, else `authoredOn`            |
 | `get_messages`                                        | `sent`                                     |
 
 The other tools take no window (a `from` passed to them is a schema error).

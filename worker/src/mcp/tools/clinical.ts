@@ -285,8 +285,15 @@ export function registerClinicalTools(server: McpServer, deps: ToolDeps): void {
 
   collectionTool(server, deps, {
     name: "get_service_requests",
-    description: "Orders and referrals that have been placed: what, why, by whom, and when.",
-    schema: toolArgs({ ...windowArgs("`occurrence`"), ...jqArg("get_service_requests") }),
-    specs: () => [spec("ServiceRequest", { dateOf: (item) => item.occurrence })],
+    description:
+      "Orders and referrals that have been placed: what, why, by whom, and when " +
+      "(`authoredOn` is when it was placed; `occurrence` is when it is to happen).",
+    schema: toolArgs({
+      ...windowArgs("`occurrence`, or `authoredOn` for an order with no occurrence"),
+      ...jqArg("get_service_requests"),
+    }),
+    specs: () => [
+      spec("ServiceRequest", { dateOf: (item) => firstOf(item.occurrence, item.authoredOn) }),
+    ],
   });
 }

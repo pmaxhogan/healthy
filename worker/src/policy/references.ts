@@ -154,7 +154,10 @@ export const REFERENCE_FIELDS: ReadonlyMap<string, readonly ReferenceField[]> = 
   ],
   [
     "ServiceRequest",
-    [{ normalized: ["requester"], raw: ["requester"], targets: ACTOR_TARGETS, name: true }],
+    [
+      { normalized: ["requester"], raw: ["requester"], targets: ACTOR_TARGETS, name: true },
+      { normalized: ["performer"], raw: ["performer"], targets: ACTOR_TARGETS, name: true },
+    ],
   ],
   [
     "Procedure",

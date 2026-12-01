@@ -95,6 +95,51 @@ export function collectEncounterReferences(encounters: readonly Encounter[]): Pa
   return out;
 }
 
+/**
+The Practitioners a batch of orders, reports and documents names, in first-seen
+order: ServiceRequest `requester` and `performer`, DiagnosticReport `performer`
+and `resultsInterpreter`, DocumentReference `author`.
+
+Only Practitioner, on purpose. The names of these actors are what the clinical
+tools render through `refs.display`, and an organisation that leaves out
+`Reference.display` leaves a requester who never sat on an Encounter without a
+name, because the Encounter pass above is otherwise the only thing that caches a
+Practitioner. A resource of any other type is ignored here.
+*/
+export function collectPractitionerReferences(resources: readonly Resource[]): ParsedReference[] {
+  const seen = new Set<string>();
+  const out: ParsedReference[] = [];
+  const actors = resources.flatMap((resource) => actorReferences(resource));
+  for (const actor of actors) {
+    const parsed = parseReference(actor.reference);
+    if (parsed?.resourceType !== "Practitioner" || seen.has(parsed.key)) continue;
+    seen.add(parsed.key);
+    out.push(parsed);
+  }
+  return out;
+}
+
+/** The references to people that one ServiceRequest, DiagnosticReport or DocumentReference carries. */
+function actorReferences(resource: Resource): fhir4.Reference[] {
+  // `Resource` is the base interface, not FHIR's union, so each arm narrows by hand.
+  switch (resource.resourceType) {
+    case "ServiceRequest": {
+      const order = resource as fhir4.ServiceRequest;
+      return [...(order.requester ? [order.requester] : []), ...(order.performer ?? [])];
+    }
+    case "DiagnosticReport": {
+      const report = resource as fhir4.DiagnosticReport;
+      return [...(report.performer ?? []), ...(report.resultsInterpreter ?? [])];
+    }
+    case "DocumentReference": {
+      return (resource as fhir4.DocumentReference).author ?? [];
+    }
+    default: {
+      return [];
+    }
+  }
+}
+
 export interface ResolveReport {
   /** Everything resolved, whether from the cache or freshly read. */
   resources: Resource[];

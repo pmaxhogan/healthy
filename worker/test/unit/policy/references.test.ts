@@ -242,6 +242,32 @@ describe("raw reference displays", () => {
     expect(run("get_medications", [request], OWNER).text).toContain("Synthetic medication");
   });
 
+  it("strips a ServiceRequest's performers as well as its requester", () => {
+    const order: fhir4.ServiceRequest = {
+      resourceType: "ServiceRequest",
+      id: "sr-1",
+      status: "active",
+      intent: "order",
+      subject: { reference: "Patient/pat-1", display: PATIENT_NAME },
+      code: { text: "Synthetic referral" },
+      requester: { reference: "Practitioner/p1", display: PERFORMER },
+      performer: [{ reference: "Practitioner/p2", display: INTERPRETER }],
+    };
+
+    const open = run("get_service_requests", [order], rules());
+    expect(open.text).toContain(PERFORMER);
+    expect(open.text).toContain(INTERPRETER);
+
+    for (const withRaw of [true, false]) {
+      const { text, result } = run("get_service_requests", [order], OWNER, { withRaw });
+      expect(text).not.toContain(PERFORMER);
+      expect(text).not.toContain(INTERPRETER);
+      expect(text).not.toContain(PATIENT_NAME);
+      expect(text).toContain("Synthetic referral");
+      expect(result.warnings).toContain("policy_reference_display_removed:Practitioner");
+    }
+  });
+
   it("a Patient.name rule scoped to get_patient_profile still reaches other tools", () => {
     const scoped: PolicyRuleInput = {
       ...hide(["name"], "Patient"),

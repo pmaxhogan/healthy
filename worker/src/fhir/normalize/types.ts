@@ -360,8 +360,17 @@ export interface NormalizedServiceRequest extends NormalizedBase {
   status: string;
   intent: string;
   occurrence?: string;
+  /** When the order was placed (FHIR `authoredOn`), as the health system wrote it. */
+  authoredOn?: string;
+  category: string[];
+  priority?: string;
   requester?: string;
+  /** Who is asked to carry the order out, by name where the reference resolves. */
+  performer: string[];
   reasons: string[];
+  /** The text of each order note. */
+  notes: string[];
+  patientInstruction?: string;
 }
 
 export interface NormalizedSpecimen extends NormalizedBase {
