@@ -72,7 +72,7 @@ import { errorFields } from "../lib/log.ts";
 import { DAY_SECONDS, dateInZone, fromIso, startOfDayInZone, toIso } from "../lib/time.ts";
 
 import { noteRunOutcome, noteSyncFailure, noteSyncOk, resolveReconnectAlert } from "./alerts.ts";
-import { backoffUntilSeconds, rateLimitOf } from "./backoff.ts";
+import { backoffUntilSeconds, noteCappedRetryAfter, rateLimitOf } from "./backoff.ts";
 import { mergeDescription } from "./description.ts";
 import { getCapabilityIndex } from "./discovery.ts";
 import { getGoogleCalendarFor } from "./google-tokens.ts";
@@ -338,6 +338,7 @@ async function syncAllHealthSystems(
       if (limit === null) continue;
       // See the module comment: a 429 anywhere stops everything.
       await setSyncBackoff(ctx, backoffUntilSeconds(ctx.now(), limit.retryAfterMs));
+      noteCappedRetryAfter(ctx.log, limit.retryAfterMs);
       state.summary.backedOff = true;
       ctx.log.warn("sync.backoff.set", {
         status: limit.status,

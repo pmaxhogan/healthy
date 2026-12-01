@@ -102,6 +102,13 @@ interface SignInLock {
   holder: string;
 }
 
+/**
+The code a job ends with when its login was begun by an invocation that died.
+Transient for the account (`TRANSIENT_SIGN_IN_CODES`): nothing is wrong with
+the password, and pressing the button again is the whole fix.
+*/
+const SIGN_IN_INTERRUPTED = "portal_signin_interrupted";
+
 /** How many times the alarm looks for the emailed code before giving up. */
 const MAX_POLLS = Math.ceil(OTP_WAIT_SECONDS / OTP_POLL_SECONDS);
 
@@ -133,6 +140,14 @@ interface PortalJob {
   startedAt: number;
   /** Run the portal sync once a session exists. True for a queued sync. */
   thenSync: boolean;
+  /**
+  Unix second a login was begun, written to storage BEFORE the login request
+  (and before the attempt is counted in D1). A `begin` step that finds it set
+  is an alarm delivered again after the invocation that logged in died: it
+  ends the job as `portal_signin_interrupted` instead of logging in a second
+  time. Absent on a job that has not reached the login.
+  */
+  loginStartedAt?: number;
 }
 
 /** What one step decided: the job to keep, and how long to wait for it. */
@@ -173,6 +188,13 @@ export class PortalSignInRunner extends DurableObject<Env> {
   }
 
   private async step(dbCtx: Ctx, job: PortalJob, deps: PortalDeps): Promise<StepResult> {
+    if (job.step === "begin" && job.loginStartedAt !== undefined) {
+      // A login this job began never came back: its invocation died. The attempt
+      // was counted and the portal may have sent a code; a second login would
+      // spend another of the day's few attempts on the same button press.
+      dbCtx.log.warn("portal.signin.interrupted", { healthSystemId: job.healthSystemId });
+      return await this.finish(dbCtx, job, SIGN_IN_INTERRUPTED, deps);
+    }
     switch (job.step) {
       case "begin": {
         return await this.begin(dbCtx, job, deps);
@@ -229,6 +251,9 @@ export class PortalSignInRunner extends DurableObject<Env> {
       return await this.finish(dbCtx, job, "portal_attempts_exhausted", deps);
     }
 
+    // Durable first: the mark is in storage before the attempt is counted and
+    // before anything reaches the portal. See `loginStartedAt`.
+    await this.ctx.storage.put<PortalJob>(JOB_KEY, { ...job, loginStartedAt: nowSeconds() });
     await this.setPhase(job, "logging_in", null);
     const opened = await openPortalSession(dbCtx, job.healthSystemId, deps);
     const { sendCodeAt } = await startSignIn(
@@ -378,11 +403,19 @@ export class PortalSignInRunner extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + result.delayMs);
     } catch (error) {
       log.warn("portal.job_failed", { healthSystemId: job.healthSystemId, ...errorFields(error) });
-      await this.finish(dbCtx, job, isAppError(error) ? error.code : "internal", deps);
-      // The job is over either way: a retried alarm would spend a second login
-      // attempt on one button press. See the header.
+      // The job is over either way, and ended BEFORE the failure is recorded: if
+      // recording it throws too (D1 down), the platform's retry of this alarm
+      // must find no job, not one at `begin` that would log in again.
       await this.ctx.storage.delete(JOB_KEY);
       await this.dropLock();
+      try {
+        await this.finish(dbCtx, job, isAppError(error) ? error.code : "internal", deps);
+      } catch (finishError) {
+        log.warn("portal.job_finish_failed", {
+          healthSystemId: job.healthSystemId,
+          ...errorFields(finishError),
+        });
+      }
     }
   }
 }

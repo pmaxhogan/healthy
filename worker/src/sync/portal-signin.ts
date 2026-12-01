@@ -141,7 +141,12 @@ card.
 A bot block (`portal_bot_blocked`) is deliberately not here. Retrying a WAF or
 a lockout hourly is how a temporary one becomes permanent.
 */
-const TRANSIENT_SIGN_IN_CODES: ReadonlySet<string> = new Set(["portal_unreachable"]);
+const TRANSIENT_SIGN_IN_CODES: ReadonlySet<string> = new Set([
+  "portal_unreachable",
+  // A login whose invocation died before it came back (`portal-runner.ts`):
+  // nothing is known to be wrong with the account.
+  "portal_signin_interrupted",
+]);
 
 /**
 Whether a failed sign-in opens the reconnect card straight away.

@@ -65,7 +65,7 @@ import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 
 import { noteRunOutcome, noteSyncFailure, noteSyncOk } from "./alerts.ts";
-import { backoffUntilSeconds, rateLimitOf } from "./backoff.ts";
+import { backoffUntilSeconds, noteCappedRetryAfter, rateLimitOf } from "./backoff.ts";
 import { getCapabilityIndex } from "./discovery.ts";
 import { collectPractitionerReferences, resolveReferences } from "./references.ts";
 import { emptySummary, record, recordFailure } from "./run.ts";
@@ -739,6 +739,7 @@ function countCodes(warnings: readonly SearchWarning[]): SyncWarning[] {
 
 async function setBackoff(ctx: Ctx, retryAfterMs: number | undefined): Promise<void> {
   await setSyncBackoff(ctx, backoffUntilSeconds(ctx.now(), retryAfterMs));
+  noteCappedRetryAfter(ctx.log, retryAfterMs);
   ctx.log.warn("sync.backoff.set", { kind: "full", retryAfterMs: retryAfterMs ?? null });
 }
 

@@ -81,11 +81,15 @@ health system's sync until the same moment - not just the one that got limited.
 The detection covers three shapes: an explicit 429, a rate-limit error
 carrying a `Retry-After`-derived delay, and Google's quota-exhaustion
 response, which is a **403**, not a 429, but is treated identically. The
-backoff window is `max(Retry-After, 2 hours)`, stored as
+backoff window is `max(Retry-After, 2 hours)`, capped at **24 hours**, stored as
 `settings.sync_backoff_until` - the two-hour floor exists because an
 organisation that starts rate-limiting a patient-facing endpoint is
 throttling the whole app, not one request, and retrying in the 60 seconds
-a header asked for just burns the next quota window too.
+a header asked for just burns the next quota window too. The ceiling exists
+because the header is the server's to send: a broken or hostile one asking for
+weeks would otherwise park every sync for weeks. A day covers any daily quota
+window; a header the ceiling cut down is logged as `sync.backoff.capped` with
+`retry_after_capped`. **Sync now** clears a backoff either way.
 
 ## Message refreshes
 

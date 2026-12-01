@@ -5,7 +5,14 @@
 import { describe, expect, it } from "vitest";
 
 import { AppError } from "../../../src/lib/errors.ts";
-import { MIN_BACKOFF_MS, backoffUntilSeconds, rateLimitOf } from "../../../src/sync/backoff.ts";
+import {
+  MAX_BACKOFF_MS,
+  MIN_BACKOFF_MS,
+  backoffUntilSeconds,
+  isRetryAfterCapped,
+  noteCappedRetryAfter,
+  rateLimitOf,
+} from "../../../src/sync/backoff.ts";
 
 const NOW = 1_790_000_000;
 
@@ -90,5 +97,44 @@ describe("backoffUntilSeconds", () => {
     const justOver = MIN_BACKOFF_MS + 1;
 
     expect(backoffUntilSeconds(NOW, justOver)).toBe(NOW + MIN_BACKOFF_MS / 1000 + 1);
+  });
+});
+
+describe("the ceiling on a server's Retry-After", () => {
+  it("cuts a header asking for longer than a day down to a day", () => {
+    expect(backoffUntilSeconds(NOW, 30 * 86_400_000)).toBe(NOW + MAX_BACKOFF_MS / 1000);
+    expect(backoffUntilSeconds(NOW, Infinity)).toBe(NOW + MAX_BACKOFF_MS / 1000);
+    expect(backoffUntilSeconds(NOW, MAX_BACKOFF_MS)).toBe(NOW + MAX_BACKOFF_MS / 1000);
+  });
+
+  it("reads a value that is not a number as no header", () => {
+    expect(backoffUntilSeconds(NOW, NaN)).toBe(NOW + MIN_BACKOFF_MS / 1000);
+  });
+
+  it("logs a capped header as a code, and nothing otherwise", () => {
+    const lines: { event: string; fields: Record<string, unknown> }[] = [];
+    const log = {
+      warn: (event: string, fields: Record<string, unknown> = {}) => {
+        lines.push({ event, fields });
+      },
+    } as unknown as Parameters<typeof noteCappedRetryAfter>[0];
+
+    noteCappedRetryAfter(log, 60_000);
+    noteCappedRetryAfter(log, undefined);
+    expect(lines).toStrictEqual([]);
+
+    noteCappedRetryAfter(log, 2 * MAX_BACKOFF_MS);
+    expect(lines).toStrictEqual([
+      {
+        event: "sync.backoff.capped",
+        fields: {
+          errorCode: "retry_after_capped",
+          retryAfterMs: 2 * MAX_BACKOFF_MS,
+          capMs: MAX_BACKOFF_MS,
+        },
+      },
+    ]);
+    expect(isRetryAfterCapped(MAX_BACKOFF_MS)).toBe(false);
+    expect(isRetryAfterCapped(MAX_BACKOFF_MS + 1)).toBe(true);
   });
 });

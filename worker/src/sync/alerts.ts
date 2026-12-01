@@ -203,6 +203,7 @@ const PORTAL_RETRY_CODES: ReadonlySet<string> = new Set([
   "portal_handoff_failed",
   "portal_attempts_exhausted",
   "portal_signin_needs_owner",
+  "portal_signin_interrupted",
   "upstream_unavailable",
   "upstream_error",
   "internal",

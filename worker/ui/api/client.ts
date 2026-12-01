@@ -211,6 +211,8 @@ const CODE_MESSAGES: Record<string, string> = {
     "Too many sign-in attempts today. Try again tomorrow, or sign in on the portal's own site.",
   portal_signin_needs_owner:
     "The portal signed the session out, and the hourly sync will not email you any more codes on its own today. Press Sign in now when you are ready for the code.",
+  portal_signin_interrupted:
+    "The sign-in was cut off before it finished. Nothing is wrong with the password: press Sign in now to try again.",
   portal_signin_deferred:
     "The portal signed the session out. The hourly sync is holding off signing in again, to space out emailed codes or to keep the day's last attempts for you; Sign in now does it immediately.",
   portal_discovery_failed:
