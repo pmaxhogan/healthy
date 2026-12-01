@@ -6,7 +6,12 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { GOOGLE_HEALTH_SCOPES, addDays } from "../../../src/google/health.ts";
-import { RECENT_DAYS, runGoogleHealthSync } from "../../../src/sync/google-health-sync.ts";
+import {
+  BACKFILL_WINDOWS_PER_RUN,
+  BACKFILL_WINDOW_DAYS,
+  RECENT_DAYS,
+  runGoogleHealthSync,
+} from "../../../src/sync/google-health-sync.ts";
 
 import { T0, resetSyncDb, seedGoogle, syncCtx, syncRepos } from "./helpers.ts";
 
@@ -84,8 +89,20 @@ function googleStub(data: StubData): {
       );
     }
     if (type === "daily-oxygen-saturation") {
+      // Honours the filter's date bounds and the page size, newest first, as
+      // Google does: a backfill walks back in windows and probes for older days.
+      const filter = url.searchParams.get("filter") ?? "";
+      const lower = /date >= "([^"]+)"/.exec(filter)?.[1] ?? "";
+      const upper = /date < "([^"]+)"/.exec(filter)?.[1] ?? "9999-12-31";
+      const size = Number(url.searchParams.get("pageSize") ?? "1000");
+      const points = data.spo2
+        .map((day, index) => ({ day, index }))
+        .filter(({ day }) => day >= lower && day < upper)
+        // eslint-disable-next-line unicorn/no-array-sort -- `toSorted` is ES2023 and the tests compile against ES2022; the array is a fresh one from `filter`.
+        .sort((left, right) => right.day.localeCompare(left.day))
+        .slice(0, size);
       return Response.json({
-        dataPoints: data.spo2.map((day, index) => ({
+        dataPoints: points.map(({ day, index }) => ({
           dailyOxygenSaturation: { date: gdate(day), averagePercentage: 94 + index },
         })),
       });
@@ -127,8 +144,9 @@ describe("the Google Health access token", () => {
     // The calendar scope is not asked for: Google Health refuses a token carrying it.
     expect(form?.get("scope")).toBe(GOOGLE_HEALTH_SCOPES.join(" "));
     const reads = stub.seen.filter((call) => call.path.startsWith("/v4/"));
-    // Five daily lists and one window of each of the two rollups.
-    expect(reads).toHaveLength(7);
+    // Five daily metrics, each one window of its history and one probe for
+    // anything older (none), and one window of each of the two rollups.
+    expect(reads).toHaveLength(12);
     expect(reads.every((call) => call.authorization === `Bearer ${HEALTH_TOKEN}-1`)).toBe(true);
   });
 
@@ -197,9 +215,20 @@ describe("runGoogleHealthSync", () => {
     expect(summary.skipped).toBeNull();
     expect(summary.errors).toStrictEqual([]);
     expect(summary.synced).toHaveLength(7);
-    const spo2 = stub.seen.find((call) => call.path.includes("daily-oxygen-saturation"));
-    // No lower bound: the whole history.
-    expect(spo2?.filter).toBe(`daily_oxygen_saturation.date < "${END}"`);
+    // Never the whole history in one read: a window back from today, a probe for
+    // anything older, the window that holds it, and a probe that finds nothing.
+    const spo2 = stub.seen
+      .filter((call) => call.path.includes("daily-oxygen-saturation"))
+      .map((call) => call.filter);
+    const field = "daily_oxygen_saturation.date";
+    const firstFrom = addDays(END, -90);
+    const secondFrom = addDays(addDays(OLD, 1), -90);
+    expect(spo2).toStrictEqual([
+      `${field} >= "${firstFrom}" AND ${field} < "${END}"`,
+      `${field} < "${firstFrom}"`,
+      `${field} >= "${secondFrom}" AND ${field} < "${addDays(OLD, 1)}"`,
+      `${field} < "${secondFrom}"`,
+    ]);
     // The interval types start at the oldest day a daily summary has.
     const azm = stub.seen.filter((call) => call.path.includes("active-zone-minutes"));
     expect(azm[0]?.body?.range).toStrictEqual({
@@ -274,8 +303,11 @@ describe("runGoogleHealthSync", () => {
 
     await runGoogleHealthSync(ctx, deps(stub.fetchImpl), { full: true });
 
+    // From today back, a window at a time, as the first read was.
     const spo2 = stub.seen.find((call) => call.path.includes("daily-oxygen-saturation"));
-    expect(spo2?.filter).toBe(`daily_oxygen_saturation.date < "${END}"`);
+    expect(spo2?.filter).toBe(
+      `daily_oxygen_saturation.date >= "${addDays(END, -90)}" AND daily_oxygen_saturation.date < "${END}"`,
+    );
   });
 
   it("records a metric that fails, and carries on with the others", async () => {
@@ -386,5 +418,82 @@ describe("runGoogleHealthSync", () => {
 
     expect(summary.errors[0]?.code).toBe("needs_reauth");
     expect(summary.synced).toStrictEqual([]);
+  });
+});
+
+// The hourly cron used to die (`exceededMemory`) inside one metric that had
+// never been read whole: its entire history in one paged read, held in memory.
+describe("a metric with a long history, or a server that pages for ever", () => {
+  it("fails alone when its server pages for ever, and the metrics after it are still read", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    const stub = googleStub({ spo2: [YESTERDAY], azm: [YESTERDAY] });
+    let zones = 0;
+    const fetchImpl: typeof fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!url.pathname.includes("daily-heart-rate-zones")) return stub.fetchImpl(input, init);
+      zones += 1;
+      // A fresh token every time, and the same day: no end, and no progress.
+      return Promise.resolve(
+        Response.json({
+          dataPoints: [{ dailyHeartRateZones: { date: gdate(YESTERDAY), heartRateZones: [] } }],
+          nextPageToken: `zones-${String(zones)}`,
+        }),
+      );
+    };
+
+    const summary = await runGoogleHealthSync(ctx, deps(fetchImpl));
+
+    expect(summary.errors).toStrictEqual([
+      { type: "DailyHeartRateZones", code: "google_health_page_loop" },
+    ]);
+    // Bounded: it stopped within a few pages instead of paging for ever.
+    expect(zones).toBeLessThanOrEqual(3);
+    // The two interval metrics come after it and were read.
+    expect(summary.synced).toContain("ActiveZoneMinutes");
+    expect(summary.synced).toContain("TimeInHeartRateZone");
+  });
+
+  it("walks a long history back a slice of windows a run, resuming from its cursor", async () => {
+    const ctx = syncCtx();
+    await grant(ctx, GOOGLE_HEALTH_SCOPES.join(" "));
+    // One day every two windows, far enough back that one run cannot reach them all.
+    const history = Array.from({ length: BACKFILL_WINDOWS_PER_RUN + 4 }, (_, index) =>
+      addDays(YESTERDAY, -index * 2 * BACKFILL_WINDOW_DAYS),
+    );
+    const oldest = history.at(-1) ?? YESTERDAY;
+    const repos = syncRepos(ctx);
+    const spo2Row = async () => {
+      const rows = await repos.googleHealth.syncRows();
+      return rows.find((row) => row.data_type === "DailyOxygenSaturation");
+    };
+    const storedDays = async () => {
+      const days = await repos.googleHealth.days(["DailyOxygenSaturation"], "1900-01-01", END);
+      return days.map((day) => day.date);
+    };
+
+    await runGoogleHealthSync(ctx, deps(googleStub({ spo2: history, azm: [] }).fetchImpl));
+
+    const first = await spo2Row();
+    expect(first?.backfilled_at).toBeNull();
+    expect(first?.last_error_code).toBeNull();
+    expect(first?.backfill_before).not.toBeNull();
+    expect(await storedDays()).not.toContain(oldest);
+
+    const later = syncCtx({ now: () => T0 + 600 });
+    const stub = googleStub({ spo2: history, azm: [] });
+    await runGoogleHealthSync(later, deps(stub.fetchImpl));
+
+    // The recent window first, then on from where the walk stopped.
+    const filters = stub.seen
+      .filter((call) => call.path.includes("daily-oxygen-saturation"))
+      .map((call) => call.filter ?? "");
+    expect(filters[0]).toContain(`>= "${RECENT}"`);
+    const done = await spo2Row();
+    expect(done?.backfilled_at).not.toBeNull();
+    expect(done?.backfill_before).toBeNull();
+    // Every day of the history, none lost, none capped.
+    expect(new Set(await storedDays())).toStrictEqual(new Set(history));
+    expect(await storedDays()).toHaveLength(history.length);
   });
 });

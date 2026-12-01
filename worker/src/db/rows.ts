@@ -544,6 +544,11 @@ export interface GoogleHealthSyncRow {
   last_ok_at: number | null;
   last_error_code: string | null;
   backfilled_at: number | null;
+  /**
+  A backfill walking back in windows has stored everything on or after this
+  date (migration 0026); null when no walk is in progress.
+  */
+  backfill_before: string | null;
   updated_at: number;
 }
 

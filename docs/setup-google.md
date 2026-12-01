@@ -120,7 +120,17 @@ run mints its own from the same refresh token, narrowed to the granted Google
 Health scopes. The calendar's stored token and the refresh token are untouched.
 
 The first read of each metric starts straight after the consent and reads its
-whole history; after that the hourly cron reads the last 14 days. The card
+whole history; after that the hourly cron reads the last 14 days. A daily
+metric's history is read back from today 90 days at a time, each window stored
+before the next is read, asking after each whether anything older exists (so a
+gap of years costs one request); a long history takes several runs, eight
+windows (about two years) a run, and resumes where it stopped
+(`google_health_sync.backfill_before`) until Google has nothing older. It was
+once read in one go and held in memory, which ran the hourly cron out of
+memory. A server that keeps paging without bringing new days stops the read
+with `google_health_page_loop`. Each metric logs
+`sync.google_health.type_start` / `type_done` / `type_failed`, and each page
+`google.health.page`, with counts and milliseconds only. The card
 shows, per metric, how many days are stored and how the last read went.
 A metric whose read fails shows its code on the card. A
 `google_health_forbidden:<REASON>` code is Google's own reason for a 403 that

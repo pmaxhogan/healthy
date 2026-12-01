@@ -42,7 +42,62 @@ function parseValues(text: string): GhValues {
 }
 
 export function makeGoogleHealthRepo(ctx: Ctx) {
+  /**
+  The first half of `replaceWindow`, for a read stored a page at a time:
+  upsert these days stamped `stamp`. Returns how many were written.
+  */
+  async function upsertDays(
+    dataType: string,
+    days: readonly GhDay[],
+    stamp: number,
+  ): Promise<number> {
+    for (const part of chunk(days, BATCH_CHUNK)) {
+      const statements = await Promise.all(
+        part.map(async (day) =>
+          ctx.db
+            .prepare(
+              `INSERT INTO ${TABLE} (data_type, day, fetched_at, payload_enc) VALUES (?, ?, ?, ?)
+               ON CONFLICT (data_type, day) DO UPDATE
+                 SET fetched_at = excluded.fetched_at, payload_enc = excluded.payload_enc`,
+            )
+            .bind(
+              dataType,
+              day.date,
+              stamp,
+              await sealShort(ctx.env, JSON.stringify(day.values), aad(dataType, day.date)),
+            ),
+        ),
+      );
+      await batch(ctx.db, statements);
+    }
+    return days.length;
+  }
+
+  /**
+  The second half: drop the window's rows the read stamped `stamp` did not
+  touch -- days Google no longer has. Only once the whole window has been
+  read. Returns how many were removed.
+  */
+  async function dropUntouched(
+    dataType: string,
+    window: { start: string | null; endExclusive: string },
+    stamp: number,
+  ): Promise<number> {
+    const { changes } = await run(
+      ctx.db
+        .prepare(
+          `DELETE FROM ${TABLE}
+            WHERE data_type = ? AND day >= ? AND day < ? AND fetched_at < ?`,
+        )
+        .bind(dataType, window.start ?? "", window.endExclusive, stamp),
+    );
+    return changes;
+  }
+
   return {
+    upsertDays,
+    dropUntouched,
+
     /**
     Store what one read of [start, endExclusive) returned and drop the rest of
     that window. `start: null` means the whole history before `endExclusive`.
@@ -54,34 +109,28 @@ export function makeGoogleHealthRepo(ctx: Ctx) {
       window: { start: string | null; endExclusive: string },
     ): Promise<{ written: number; removed: number }> {
       const stamp = ctx.now();
-      for (const part of chunk(days, BATCH_CHUNK)) {
-        const statements = await Promise.all(
-          part.map(async (day) =>
-            ctx.db
-              .prepare(
-                `INSERT INTO ${TABLE} (data_type, day, fetched_at, payload_enc) VALUES (?, ?, ?, ?)
-                 ON CONFLICT (data_type, day) DO UPDATE
-                   SET fetched_at = excluded.fetched_at, payload_enc = excluded.payload_enc`,
-              )
-              .bind(
-                dataType,
-                day.date,
-                stamp,
-                await sealShort(ctx.env, JSON.stringify(day.values), aad(dataType, day.date)),
-              ),
-          ),
-        );
-        await batch(ctx.db, statements);
-      }
-      const { changes } = await run(
+      const written = await upsertDays(dataType, days, stamp);
+      const removed = await dropUntouched(dataType, window, stamp);
+      return { written, removed };
+    },
+
+    /**
+    Where a daily metric's backfill walk has reached: everything on or after
+    `before` is stored. Null clears it (no walk in progress).
+    */
+    async setBackfillCursor(dataType: string, before: string | null): Promise<void> {
+      const at = ctx.now();
+      await run(
         ctx.db
           .prepare(
-            `DELETE FROM ${TABLE}
-              WHERE data_type = ? AND day >= ? AND day < ? AND fetched_at < ?`,
+            `INSERT INTO google_health_sync (data_type, backfill_before, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT (data_type) DO UPDATE
+               SET backfill_before = excluded.backfill_before,
+                   updated_at = excluded.updated_at`,
           )
-          .bind(dataType, window.start ?? "", window.endExclusive, stamp),
+          .bind(dataType, before, at),
       );
-      return { written: days.length, removed: changes };
     },
 
     /** The stored days of `dataTypes` from `from` to `to`, both inclusive, oldest first. */
@@ -196,6 +245,8 @@ export function makeGoogleHealthRepo(ctx: Ctx) {
                    last_ok_at = excluded.last_ok_at,
                    last_error_code = NULL,
                    backfilled_at = COALESCE(excluded.backfilled_at, google_health_sync.backfilled_at),
+                   backfill_before = CASE WHEN excluded.backfilled_at IS NULL
+                                          THEN google_health_sync.backfill_before END,
                    updated_at = excluded.updated_at`,
           )
           .bind(dataType, at, at, backfilledAt, at),

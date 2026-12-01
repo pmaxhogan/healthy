@@ -530,3 +530,93 @@ describe("failures", () => {
     expect(googleHealthErrorCode(new AppError("needs_reauth"))).toBe("needs_reauth");
   });
 });
+
+/** One SpO2 point on `day`. */
+const oxygen = (day: string) => ({
+  dailyOxygenSaturation: { date: date(day), averagePercentage: 95 },
+});
+
+describe("readDaily", () => {
+  it("hands each page on as it arrives, before asking for the next", async () => {
+    const events: string[] = [];
+    const pages = [
+      { dataPoints: [oxygen("2026-03-02")], nextPageToken: "p2" },
+      { dataPoints: [oxygen("2026-03-01")], nextPageToken: "p3" },
+      { dataPoints: [oxygen("2026-02-28")] },
+    ];
+    const { client: made } = client((_call, index) => {
+      events.push(`fetch ${String(index + 1)}`);
+      return jsonResponse(200, pages[index] ?? {});
+    });
+
+    const read = await made.readDaily(
+      daily("DailyOxygenSaturation"),
+      { start: "2026-02-01", endExclusive: "2026-03-03" },
+      (days) => {
+        events.push(`page ${days.map((day) => day.date).join(",")}`);
+        return Promise.resolve();
+      },
+    );
+
+    // One page in hand at a time: each is stored before the next is fetched.
+    expect(events).toStrictEqual([
+      "fetch 1",
+      "page 2026-03-02",
+      "fetch 2",
+      "page 2026-03-01",
+      "fetch 3",
+      "page 2026-02-28",
+    ]);
+    expect(read).toStrictEqual({ pages: 3, days: 3 });
+  });
+
+  it("stops a server that pages for ever, whatever its tokens, and says why", async () => {
+    let served = 0;
+    const { client: made } = client(() => {
+      served += 1;
+      // A fresh token every time, and a day outside the window, or one already seen.
+      return jsonResponse(200, {
+        dataPoints: [oxygen(served % 2 === 0 ? "2025-01-01" : "2026-03-02")],
+        nextPageToken: `token-${String(served)}`,
+      });
+    });
+
+    const reading = made.readDaily(
+      daily("DailyOxygenSaturation"),
+      { start: "2026-02-01", endExclusive: "2026-03-03" },
+      () => Promise.resolve(),
+    );
+
+    await expect(reading).rejects.toMatchObject({
+      details: { reason: "google_health_page_loop" },
+    });
+    expect(served).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("newestBefore", () => {
+  it("asks for one point before the date and answers its day, or null", async () => {
+    const { client: made, calls } = client((_call, index) =>
+      jsonResponse(
+        200,
+        index === 0
+          ? {
+              dataPoints: [
+                { dailyOxygenSaturation: { date: date("2025-11-20"), averagePercentage: 95 } },
+              ],
+            }
+          : {},
+      ),
+    );
+
+    await expect(made.newestBefore(daily("DailyOxygenSaturation"), "2026-01-01")).resolves.toBe(
+      "2025-11-20",
+    );
+    await expect(
+      made.newestBefore(daily("DailyOxygenSaturation"), "2025-11-20"),
+    ).resolves.toBeNull();
+    const url = new URL(calls[0]?.url ?? "https://x.example.test");
+    expect(url.searchParams.get("pageSize")).toBe("1");
+    expect(url.searchParams.get("filter")).toBe('daily_oxygen_saturation.date < "2026-01-01"');
+  });
+});

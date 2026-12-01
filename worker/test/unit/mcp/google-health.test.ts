@@ -64,6 +64,7 @@ function syncRow(type: string, overrides: Partial<GoogleHealthSyncRow> = {}): Go
     last_ok_at: NOW - 600,
     last_error_code: null,
     backfilled_at: NOW - 86_400,
+    backfill_before: null,
     updated_at: NOW - 600,
     ...overrides,
   };

@@ -18,6 +18,13 @@ so a value Google revises a few days on is picked up. Dates are UTC calendar
 dates plus two days of headroom on the end, so no zone is needed and none is
 disclosed.
 
+Memory stays bounded whatever the history holds: a read is stored a page at a
+time, a daily metric never read whole walks back through windows (a few per
+run, resuming from `backfill_before`), and an interval metric is rolled up a
+window at a time. Each metric logs `sync.google_health.type_start` and
+`type_done` (or `type_failed`) with counts and milliseconds, and each list page
+`google.health.page`.
+
 Never throws: what failed is recorded per metric (`google_health_sync`) as a
 stable code, and the summary says what happened. Each metric's attempt is
 stamped before its read is made (`recordStarted`), so a read that never
@@ -41,7 +48,8 @@ import { resolveDeps } from "./deps.ts";
 import { withGoogleHealthAccessToken } from "./google-tokens.ts";
 
 import type { Ctx } from "../db/client.ts";
-import type { GhDay, GhType, GoogleHealthClient } from "../google/health.ts";
+import type { Repos } from "../db/index.ts";
+import type { GhDailyType, GhRollupType, GhType, GoogleHealthClient } from "../google/health.ts";
 import type { SyncDeps } from "./deps.ts";
 
 /** How many days back an ordinary read starts. */
@@ -66,44 +74,178 @@ interface Plan {
   recentStart: string;
 }
 
+/** Days of a daily metric's history one window of a backfill walk reads. */
+export const BACKFILL_WINDOW_DAYS = 90;
+
+/**
+Windows a backfill walk reads in one run before it stops and resumes from its
+cursor on the next. A slice of work, not a ceiling: the walk carries on, run
+after run, until Google has nothing older. Eight windows is two years a run,
+which keeps a long history from holding the hourly cron for minutes.
+*/
+export const BACKFILL_WINDOWS_PER_RUN = 8;
+
+/** What one metric's read wrote and removed, and whether its history is now whole. */
+interface Stored {
+  written: number;
+  removed: number;
+  backfilled: boolean;
+}
+
+/**
+Read one window of a daily metric a page at a time, storing each page as it
+arrives, then drop the window's days the read did not touch.
+*/
+async function readDailyWindow(
+  repos: Repos,
+  plan: Plan,
+  spec: GhDailyType,
+  window: { start: string | null; endExclusive: string },
+): Promise<{ written: number; removed: number }> {
+  const stamp = repos.ctx.now();
+  let written = 0;
+  await plan.client.readDaily(spec, window, async (days) => {
+    written += await repos.googleHealth.upsertDays(spec.type, days, stamp);
+  });
+  const removed = await repos.googleHealth.dropUntouched(spec.type, window, stamp);
+  return { written, removed };
+}
+
+/**
+A daily metric that has never been read whole: walk back from the cursor (or
+from today) one `BACKFILL_WINDOW_DAYS` window at a time, storing each, and
+asking after each whether anything older exists at all (`newestBefore`), so a
+gap of years costs one request. The cursor is stored after every window, so a
+run that stops -- its `BACKFILL_WINDOWS_PER_RUN` slice spent, or killed --
+resumes where it was.
+
+Never the whole history in one read: that held every page of it in memory at
+once, and a long history ran the hourly cron out of memory (`exceededMemory`)
+before any later step could run.
+*/
+async function backfillDaily(
+  repos: Repos,
+  plan: Plan,
+  spec: GhDailyType,
+  cursor: string | null,
+): Promise<Stored> {
+  const out: Stored = { written: 0, removed: 0, backfilled: false };
+  let before = cursor ?? plan.endExclusive;
+  if (cursor !== null) {
+    // A walk in progress: today's end of the history still has to be fresh.
+    const recent = await readDailyWindow(repos, plan, spec, {
+      start: plan.recentStart,
+      endExclusive: plan.endExclusive,
+    });
+    out.written += recent.written;
+    out.removed += recent.removed;
+  }
+  for (let windows = 0; windows < BACKFILL_WINDOWS_PER_RUN; windows += 1) {
+    const from = addDays(before, -BACKFILL_WINDOW_DAYS);
+    const read = await readDailyWindow(repos, plan, spec, { start: from, endExclusive: before });
+    out.written += read.written;
+    out.removed += read.removed;
+    const newest = await plan.client.newestBefore(spec, from);
+    // Nothing older, or a gap with nothing in it: neither has days to keep.
+    const next = newest === null ? null : addDays(newest, 1);
+    out.removed += await repos.googleHealth.dropUntouched(
+      spec.type,
+      { start: next, endExclusive: from },
+      repos.ctx.now() + 1,
+    );
+    if (next === null) {
+      out.backfilled = true;
+      return out;
+    }
+    before = next;
+    await repos.googleHealth.setBackfillCursor(spec.type, before);
+  }
+  repos.ctx.log.info("sync.google_health.backfill_paused", {
+    type: spec.type,
+    windows: BACKFILL_WINDOWS_PER_RUN,
+  });
+  return out;
+}
+
+/**
+An interval metric: the history from the oldest day a daily summary has (when
+`backfill`), else the recent window, in `dailyRollUp` windows of at most 90
+days, each stored before the next is read.
+*/
+async function syncRollup(
+  repos: Repos,
+  plan: Plan,
+  spec: GhRollupType,
+  backfill: boolean,
+): Promise<Stored> {
+  // An interval type cannot be asked for "everything": walk back to the oldest
+  // day a daily summary has, which is when the tracker started.
+  const oldest = backfill ? await repos.googleHealth.oldestDay() : null;
+  const start = oldest !== null && oldest < plan.recentStart ? oldest : plan.recentStart;
+  const out: Stored = { written: 0, removed: 0, backfilled: backfill };
+  for (let from = start; from < plan.endExclusive;) {
+    let to = addDays(from, BACKFILL_WINDOW_DAYS);
+    if (plan.endExclusive < to) to = plan.endExclusive;
+    const stored = await repos.googleHealth.replaceWindow(
+      spec.type,
+      await plan.client.rollUpWindow(spec, from, to),
+      { start: from, endExclusive: to },
+    );
+    out.written += stored.written;
+    out.removed += stored.removed;
+    from = to;
+  }
+  return out;
+}
+
 /** Read one metric, store it, record the outcome. */
 async function syncOne(
   ctx: Ctx,
   plan: Plan,
   spec: GhType,
-  backfill: boolean,
+  sync: { backfill: boolean; cursor: string | null },
   summary: GoogleHealthSyncSummary,
 ): Promise<void> {
   const repos = makeRepos(ctx);
+  const startedMs = Date.now();
   try {
     // Before the read, not only after it: a read the invocation is killed in the
-    // middle of (its retries and timeouts can take minutes) would otherwise leave
-    // no trace at all, and every metric after it would look merely unattempted.
+    // middle of would otherwise leave no trace at all, and every metric after it
+    // would look merely unattempted.
     await repos.googleHealth.recordStarted(spec.type);
-    let days: GhDay[];
-    let start: string | null;
-    if (spec.kind === "daily") {
-      start = backfill ? null : plan.recentStart;
-      days = await plan.client.listDaily(spec, { start, endExclusive: plan.endExclusive });
-    } else {
-      // An interval type cannot be asked for "everything": walk back to the oldest
-      // day a daily summary has, which is when the tracker started.
-      const oldest = backfill ? await repos.googleHealth.oldestDay() : null;
-      start = oldest !== null && oldest < plan.recentStart ? oldest : plan.recentStart;
-      days = await plan.client.rollUpDaily(spec, start, plan.endExclusive);
-    }
-    const stored = await repos.googleHealth.replaceWindow(spec.type, days, {
-      start,
-      endExclusive: plan.endExclusive,
+    ctx.log.info("sync.google_health.type_start", {
+      type: spec.type,
+      backfill: sync.backfill,
+      resuming: sync.cursor !== null,
     });
-    await repos.googleHealth.recordAttempt(spec.type, { ok: true, backfilled: backfill });
+    let stored: Stored;
+    if (spec.kind === "rollup") {
+      stored = await syncRollup(repos, plan, spec, sync.backfill);
+    } else if (sync.backfill) {
+      stored = await backfillDaily(repos, plan, spec, sync.cursor);
+    } else {
+      const window = { start: plan.recentStart, endExclusive: plan.endExclusive };
+      stored = { ...(await readDailyWindow(repos, plan, spec, window)), backfilled: false };
+    }
+    await repos.googleHealth.recordAttempt(spec.type, { ok: true, backfilled: stored.backfilled });
     summary.synced.push(spec.type);
     summary.written += stored.written;
     summary.removed += stored.removed;
+    ctx.log.info("sync.google_health.type_done", {
+      type: spec.type,
+      written: stored.written,
+      removed: stored.removed,
+      backfilled: stored.backfilled,
+      ms: Date.now() - startedMs,
+    });
   } catch (error) {
     const code = googleHealthErrorCode(error);
     summary.errors.push({ type: spec.type, code });
-    ctx.log.warn("sync.google_health.type_failed", { type: spec.type, errorCode: code });
+    ctx.log.warn("sync.google_health.type_failed", {
+      type: spec.type,
+      errorCode: code,
+      ms: Date.now() - startedMs,
+    });
     try {
       await repos.googleHealth.recordAttempt(spec.type, { ok: false, code });
     } catch {
@@ -168,7 +310,10 @@ export async function runGoogleHealthSync(
     // Daily summaries first: an interval type's history starts where theirs does.
     const ordered = [...GH_DAILY_TYPES, ...GH_ROLLUP_TYPES].filter((spec) => types.includes(spec));
     for (const spec of ordered) {
-      await syncOne(ctx, plan, spec, backfillOf(spec.type), summary);
+      const backfill = backfillOf(spec.type);
+      // A full sync starts the walk over from today; otherwise it resumes.
+      const cursor = options.full === true ? null : (state.get(spec.type)?.backfill_before ?? null);
+      await syncOne(ctx, plan, spec, { backfill, cursor }, summary);
       // A dead grant fails every metric the same way: stop asking.
       if (summary.errors.some((entry) => entry.code === "needs_reauth")) break;
     }

@@ -104,3 +104,12 @@ CREATE TABLE mail_rejections (
   CHECK (reason IN ('too_large', 'parse_failed', 'not_allowed')),
   CHECK (count > 0)
 ) WITHOUT ROWID;
+
+-- A daily Google Health metric that has never been read whole used to be asked
+-- for its entire history in one paged read held in memory, every hour, and a
+-- long history ran the hourly cron out of memory before anything after it
+-- could run. The read now walks back through bounded windows, a few per run,
+-- and `backfill_before` is where the walk has got to: everything on or after
+-- it is stored. NULL when no walk is in progress. Not a cap: the walk goes on
+-- until Google has nothing older.
+ALTER TABLE google_health_sync ADD COLUMN backfill_before TEXT;

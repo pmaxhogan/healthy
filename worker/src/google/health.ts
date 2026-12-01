@@ -578,6 +578,31 @@ export interface GoogleHealthClient {
   ): Promise<GhDay[]>;
   /** The daily sums of an interval type over [start, endExclusive), 90 days a request. */
   rollUpDaily(spec: GhRollupType, start: string, endExclusive: string): Promise<GhDay[]>;
+  /**
+  `listDaily` without holding the read: each page's days are handed to
+  `onPage` as it arrives and dropped, so what is in memory at once is one page.
+  A date seen on an earlier page of the same read is not handed on again
+  (Google lists newest first, and the first one seen is kept). The read stops
+  with `google_health_page_loop` when two pages in a row bring no new date and
+  still ask for another, or a token comes back: a server that pages for ever
+  must not hold the cron.
+  Resolves with how many pages and days it handed on.
+  */
+  readDaily(
+    spec: GhDailyType,
+    range: { start: string | null; endExclusive: string },
+    onPage: (days: GhDay[]) => Promise<void>,
+  ): Promise<{ pages: number; days: number }>;
+  /**
+  The newest day of a daily type before `before`, or null when it has none: one
+  request of one point (Google lists newest first). What a backfill walking
+  back in windows asks to know whether there is anything older at all, and
+  where it is, so a long gap costs one request rather than a window per
+  quarter.
+  */
+  newestBefore(spec: GhDailyType, before: string): Promise<string | null>;
+  /** `rollUpDaily` over one window of at most 90 days, [start, endExclusive). */
+  rollUpWindow(spec: GhRollupType, start: string, endExclusive: string): Promise<GhDay[]>;
 }
 
 interface PageBody {
@@ -659,6 +684,24 @@ function listDays(pages: readonly PageBody[], spec: GhDailyType): GhDay[] {
     }
   }
   return days;
+}
+
+/** The query string of one `list` page. */
+function listQuery(
+  spec: GhDailyType,
+  range: { start: string | null; endExclusive: string },
+  pageSize: number,
+  pageToken: string | null,
+): string {
+  const upper = `${spec.filterField}.date < "${range.endExclusive}"`;
+  const lower = range.start === null ? "" : `${spec.filterField}.date >= "${range.start}" AND `;
+  const query = new URLSearchParams({
+    filter: `${lower}${upper}`,
+    pageSize: String(pageSize),
+    dataSourceFamily: DATA_SOURCE_FAMILY,
+  });
+  if (pageToken !== null) query.set("pageToken", pageToken);
+  return query.toString();
 }
 
 /** One `dailyRollUp` point as a day, or null when it carries no date or no value. */
@@ -791,22 +834,94 @@ export function createGoogleHealthClient(options: GoogleHealthClientOptions): Go
   return {
     async listDaily(spec, range) {
       const operation = `list ${spec.dataType}`;
-      const upper = `${spec.filterField}.date < "${range.endExclusive}"`;
-      const lower = range.start === null ? "" : `${spec.filterField}.date >= "${range.start}" AND `;
-      const pages = await allPages(operation, (pageToken) => {
-        const query = new URLSearchParams({
-          filter: `${lower}${upper}`,
-          pageSize: String(LIST_PAGE_SIZE),
-          dataSourceFamily: DATA_SOURCE_FAMILY,
-        });
-        if (pageToken !== null) query.set("pageToken", pageToken);
-        return call(
+      const pages = await allPages(operation, (pageToken) =>
+        call(
           sender,
           operation,
-          `${API_BASE}/${spec.dataType}/dataPoints?${query.toString()}`,
-        );
-      });
+          `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, range, LIST_PAGE_SIZE, pageToken)}`,
+        ),
+      );
       return byDate(listDays(pages, spec), log, spec.type);
+    },
+
+    async readDaily(spec, range, onPage) {
+      const operation = `list ${spec.dataType}`;
+      // Bounded by the dates in the range: a read of a window holds at most its
+      // days, and a whole-history read is never asked for (see the sync).
+      const seenDates = new Set<string>();
+      const seenTokens = new Set<string>();
+      let pageToken: string | null = null;
+      let pages = 0;
+      let idle = 0;
+      for (;;) {
+        const startedMs = Date.now();
+        const page = await call(
+          sender,
+          operation,
+          `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, range, LIST_PAGE_SIZE, pageToken)}`,
+        );
+        pages += 1;
+        const fresh = listDays([page], spec).filter((day) => {
+          // A day outside what was asked for is not progress, whatever a server
+          // sends: it is what bounds a read to the days of its window.
+          const inRange =
+            day.date < range.endExclusive && (range.start === null || day.date >= range.start);
+          if (!inRange || seenDates.has(day.date)) return false;
+          seenDates.add(day.date);
+          return true;
+        });
+        log.info("google.health.page", {
+          type: spec.type,
+          page: pages,
+          days: fresh.length,
+          ms: Date.now() - startedMs,
+        });
+        if (fresh.length > 0) await onPage(fresh);
+        const next = typeof page.nextPageToken === "string" ? page.nextPageToken : "";
+        if (next === "") return { pages, days: seenDates.size };
+        // One empty page is allowed; two in a row asking for more is a server
+        // paging for ever.
+        idle = fresh.length === 0 ? idle + 1 : 0;
+        if (seenTokens.has(next) || idle >= 2) {
+          throw new AppError(
+            "upstream_error",
+            `google health ${operation}: paging made no progress`,
+            {
+              reason: "google_health_page_loop",
+            },
+          );
+        }
+        seenTokens.add(next);
+        pageToken = next;
+      }
+    },
+
+    async newestBefore(spec, before) {
+      const operation = `list ${spec.dataType}`;
+      const page = await call(
+        sender,
+        operation,
+        `${API_BASE}/${spec.dataType}/dataPoints?${listQuery(spec, { start: null, endExclusive: before }, 1, null)}`,
+      );
+      // Sorted oldest first: the newest is the last. Only a day before `before`
+      // counts, whatever the server sent: a walk must only ever move back.
+      const older = listDays([page], spec).filter((day) => day.date < before);
+      return byDate(older, log, spec.type).at(-1)?.date ?? null;
+    },
+
+    async rollUpWindow(spec, start, endExclusive) {
+      const operation = `rollup ${spec.dataType}`;
+      const url = `${API_BASE}/${spec.dataType}/dataPoints:dailyRollUp`;
+      const pages = await allPages(operation, (pageToken) =>
+        call(sender, operation, url, {
+          range: { start: { date: dateParts(start) }, end: { date: dateParts(endExclusive) } },
+          windowSizeDays: 1,
+          pageSize: ROLLUP_MAX_DAYS,
+          dataSourceFamily: DATA_SOURCE_FAMILY,
+          ...(pageToken !== null && { pageToken }),
+        }),
+      );
+      return byDate(rollupDays(pages, spec), log, spec.type);
     },
 
     async rollUpDaily(spec, start, endExclusive) {
