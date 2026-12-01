@@ -1342,6 +1342,10 @@ const N_DIAGNOSTIC_REPORT = {
   conclusion: ["string", "The clinical conclusion"],
   resultRefs: "string[]",
   presentedFormRefs: "string[]",
+  presentedForm: [
+    "N.DocumentAttachment[]",
+    "The report as a document: type, title and the Binary to fetch (get_document_text)",
+  ],
 } as const satisfies NormalizedSpecs<NormalizedDiagnosticReport>;
 
 const N_DOCUMENT_REFERENCE = {
@@ -1506,7 +1510,11 @@ const DOCUMENT_TEXT = {
   resourceType: ["string", "Always DocumentReference"],
   kind: ["string", "Always document_text"],
   ...TAGS,
-  id: ["string", "The DocumentReference id"],
+  id: ["string", "The id of the record the text came from: see source"],
+  source: [
+    "string",
+    "DocumentReference, or DiagnosticReport when the Binary was named by its presentedForm",
+  ],
   contentType: "string",
   cached: ["boolean", "True when read from the thirty-day cache"],
   chars: ["integer", "Length of the text"],

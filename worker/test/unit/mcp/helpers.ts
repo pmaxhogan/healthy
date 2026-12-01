@@ -30,6 +30,7 @@ import type {
   AuditRecord,
   CacheCount,
   CachedRow,
+  DocumentTextRequest,
   DocumentTextResult,
   PortalMessageRecord,
   PortalMessageSyncEntry,
@@ -393,6 +394,8 @@ export interface FakeState {
   counts: CacheCount[];
   syncStatus: SyncStatusEntry[];
   document: DocumentTextResult;
+  /** Every `documentText` request the tools made, in order. */
+  documentRequests: DocumentTextRequest[];
   /** The Health Connect store. No phone is paired unless a test adds one. */
   hc: FakeHc;
   /** What is not healthy right now: open alerts and failing streaks. Nothing unless a test adds some. */
@@ -478,6 +481,7 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
       text: "Patient reports seasonal symptoms.",
       cached: false,
     },
+    documentRequests: [],
     hc: overrides.hc ?? emptyHc(),
     syncHealth: overrides.syncHealth ?? { alerts: [], streaks: [] },
     sync: emptySync(),
@@ -562,7 +566,10 @@ export function fakeDeps(state: FakeState): ToolDeps {
         ),
       state: () => Promise.resolve(state.googleHealth.state),
     },
-    documentText: () => Promise.resolve(state.document),
+    documentText: (request) => {
+      state.documentRequests.push(request);
+      return Promise.resolve(state.document);
+    },
     recordAudit: (entry) => {
       state.audits.push(entry);
       return Promise.resolve();

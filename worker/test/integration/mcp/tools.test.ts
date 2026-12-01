@@ -108,6 +108,24 @@ const CROSS_HEALTH_SYSTEM_NOTE = {
   content: [{ attachment: { contentType: "text/html", url: "Binary/bin-html" } }],
 };
 
+/**
+A DiagnosticReport whose `presentedForm` names two Binaries: an HTML letter, whose
+text is pre-seeded below like the notes' are, and a PDF, which is refused before
+any fetch. It also names `bin-remote`, which a DocumentReference names too.
+*/
+const REPORT_WITH_LETTER = {
+  resourceType: "DiagnosticReport",
+  id: "dr-letter",
+  status: "final",
+  code: { text: "Results letter" },
+  effectiveDateTime: "2026-04-05T00:00:00Z",
+  presentedForm: [
+    { contentType: "text/html", url: "Binary/bin-letter", title: "Results letter" },
+    { contentType: "application/pdf", url: "Binary/bin-letter-pdf" },
+    { contentType: "text/html", url: "Binary/bin-remote" },
+  ],
+};
+
 interface Seeded {
   healthSystemA: string;
   healthSystemB: string;
@@ -163,6 +181,7 @@ async function seed(): Promise<Seeded> {
       INLINE_NOTE,
       REMOTE_NOTE,
       MULTI_ATTACHMENT_NOTE,
+      REPORT_WITH_LETTER,
     ],
     8 * day,
   );
@@ -196,6 +215,13 @@ async function seed(): Promise<Seeded> {
         text: "Discharge summary text.",
         contentType: "text/html",
         documentId: "doc-remote",
+      },
+      {
+        resourceType: "_binary_text",
+        id: "bin-letter",
+        text: "Your results are normal.",
+        contentType: "text/html",
+        documentId: "dr-letter",
       },
       {
         resourceType: "_binary_text",
@@ -1019,6 +1045,79 @@ describe("get_document_text", () => {
       expect(forA.items[0]?.id).toBe("doc-multi");
       expect(forB.items[0]?.text).toBe("Health system B's own HTML text.");
       expect(forB.items[0]?.id).toBe("doc-b-html");
+    });
+
+    it("resolves a Binary that a diagnostic report's presentedForm names, and says whose id it is", async () => {
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "Binary/bin-letter",
+      });
+
+      expect(answer.items[0]).toMatchObject({
+        text: "Your results are normal.",
+        id: "dr-letter",
+        source: "DiagnosticReport",
+      });
+      // A bare Binary id falls back to the same search.
+      const bare = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "bin-letter",
+      });
+      expect(bare.items[0]).toMatchObject({ id: "dr-letter", source: "DiagnosticReport" });
+    });
+
+    it("reads the url get_diagnostic_reports reports under presentedForm", async () => {
+      const reports = await call(world.client, "get_diagnostic_reports");
+      const report = reports.items.find((item) => item.id === "dr-letter");
+      const form = report?.presentedForm as { url: string }[];
+
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: form[0]?.url ?? "",
+      });
+
+      expect(answer.items[0]).toMatchObject({ source: "DiagnosticReport", id: "dr-letter" });
+    });
+
+    it("answers a DocumentReference first when one names the same Binary as a report", async () => {
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "Binary/bin-remote",
+      });
+
+      expect(answer.items[0]).toMatchObject({ id: "doc-remote", source: "DocumentReference" });
+    });
+
+    it("refuses a report's PDF before spending a fetch on it", async () => {
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "Binary/bin-letter-pdf",
+      });
+
+      expect(answer.error).toBe("unsupported_document");
+    });
+
+    it("does not reach a report's Binary when the owner hides diagnostic reports", async () => {
+      await repos().mcpPolicy.add("resource", "DiagnosticReport");
+
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "Binary/bin-letter",
+      });
+
+      expect(answer.error).toBe("not_found");
+      expect(answer.text).not.toContain("normal");
+    });
+
+    it("does not reach a report's Binary when the owner hides the report's presentedForm", async () => {
+      await repos().mcpPolicy.add("field", "DiagnosticReport.presentedForm");
+
+      const answer = await call(world.client, "get_document_text", {
+        healthSystem: world.seeded.healthSystemA,
+        id: "Binary/bin-letter",
+      });
+
+      expect(answer.error).toBe("not_found");
     });
 
     it("answers not_found for an unknown Binary, with a detail pointing back at get_documents", async () => {

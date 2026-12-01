@@ -28,9 +28,11 @@ import {
   binaryIdFromUrl,
   convertDocument,
   decodeBase64Utf8,
+  isDiagnosticReport,
   isDocumentReference,
   parseDocumentTextId,
   pickAttachment,
+  presentedFormForBinary,
 } from "./document-text.ts";
 
 import type { Ctx } from "../db/client.ts";
@@ -60,10 +62,24 @@ export interface BinaryTextDeps {
   log: Logger;
 }
 
-/** One cached `DocumentReference`, matched by its real (unblinded) id. */
-interface FoundDocument {
-  documentId: string;
-  document: fhir4.DocumentReference;
+/**
+What a Binary reference was found in: a cached `DocumentReference`, matched by its
+real (unblinded) id, or -- only when the caller may read reports -- a cached
+`DiagnosticReport` whose `presentedForm` names it.
+*/
+type FoundDocument =
+  | { source: "DocumentReference"; documentId: string; document: fhir4.DocumentReference }
+  | { source: "DiagnosticReport"; documentId: string; report: fhir4.DiagnosticReport };
+
+/** What `documentText` may look in beyond the DocumentReferences it always reads. */
+export interface DocumentTextOptions {
+  /**
+  Also resolve a Binary that a cached DiagnosticReport's `presentedForm` names.
+  The tool passes false when the owner's policy hides DiagnosticReports or their
+  `presentedForm`: a body must not be reachable through a report the policy
+  withholds.
+  */
+  reports?: boolean;
 }
 
 /**
@@ -80,6 +96,7 @@ async function findByBinaryId(
   deps: BinaryTextDeps,
   healthSystemId: string,
   binaryId: string,
+  options: DocumentTextOptions,
 ): Promise<FoundDocument | null> {
   const rows = await deps.repos.fhirCache.listByType(healthSystemId, "DocumentReference");
   for (const row of rows) {
@@ -87,16 +104,44 @@ async function findByBinaryId(
     const namesIt = row.resource.content.some(
       (content) => binaryIdFromUrl(content.attachment.url) === binaryId,
     );
-    if (namesIt) return { documentId: row.resourceId, document: row.resource };
+    if (namesIt) {
+      return { source: "DocumentReference", documentId: row.resourceId, document: row.resource };
+    }
+  }
+  if (options.reports !== true) return null;
+  // A DocumentReference that names it wins above. Only then a report's own
+  // attachment (a lab report's narrative or a result letter).
+  const reports = await deps.repos.fhirCache.listByType(healthSystemId, "DiagnosticReport");
+  for (const row of reports) {
+    if (!isDiagnosticReport(row.resource)) continue;
+    const namesIt = (row.resource.presentedForm ?? []).some(
+      (attachment) => binaryIdFromUrl(attachment.url) === binaryId,
+    );
+    if (namesIt) {
+      return { source: "DiagnosticReport", documentId: row.resourceId, report: row.resource };
+    }
   }
   return null;
+}
+
+/** The attachment of a found document that a Binary reference names. */
+function attachmentOf(found: FoundDocument, binaryId: string): DocumentAttachment | null {
+  return found.source === "DiagnosticReport"
+    ? presentedFormForBinary(found.report, binaryId)
+    : attachmentForBinary(found.document, binaryId);
 }
 
 /** Points at `get_documents`, for a `not_found` a caller can act on. */
 const NOT_FOUND_HINT = "use the `id` get_documents reported, or one of its attachments[].url";
 
 type ResolvedDocument =
-  | { ok: true; documentId: string; attachment: DocumentAttachment | null }
+  | {
+      ok: true;
+      documentId: string;
+      /** `DiagnosticReport` when the id is a report's, whose `presentedForm` names the Binary. */
+      source: "DocumentReference" | "DiagnosticReport";
+      attachment: DocumentAttachment | null;
+    }
   | { ok: false; reason: "not_found"; detail: string };
 
 /**
@@ -105,8 +150,10 @@ the specific attachment it names.
 
  - A Binary reference (`Binary/<id>`, or a URL ending in one) is looked up by
    scanning that health system's cached DocumentReferences for one whose
-   attachment names it, and `attachmentForBinary` picks that exact attachment
-   -- never a different one `pickAttachment` might otherwise prefer.
+   attachment names it (and, when the caller may read reports, then its cached
+   DiagnosticReports for one whose `presentedForm` does), and the attachment that
+   names it is picked -- never a different one `pickAttachment` might otherwise
+   prefer.
  - A `DocumentReference/<id>`-prefixed id is looked up as that DocumentReference,
    with no fallback: an explicit prefix says what the caller meant.
  - A bare id is tried as a DocumentReference id first, so every existing caller
@@ -117,11 +164,12 @@ async function resolveDocument(
   deps: BinaryTextDeps,
   healthSystemId: string,
   rawId: string,
+  options: DocumentTextOptions,
 ): Promise<ResolvedDocument> {
   const parsed = parseDocumentTextId(rawId);
 
   if (parsed.kind === "binary") {
-    const found = await findByBinaryId(deps, healthSystemId, parsed.id);
+    const found = await findByBinaryId(deps, healthSystemId, parsed.id, options);
     if (found === null) {
       return {
         ok: false,
@@ -132,13 +180,19 @@ async function resolveDocument(
     return {
       ok: true,
       documentId: found.documentId,
-      attachment: attachmentForBinary(found.document, parsed.id),
+      source: found.source,
+      attachment: attachmentOf(found, parsed.id),
     };
   }
 
   const cached = await deps.repos.fhirCache.get(healthSystemId, "DocumentReference", parsed.id);
   if (cached !== null && isDocumentReference(cached.resource)) {
-    return { ok: true, documentId: parsed.id, attachment: pickAttachment(cached.resource) };
+    return {
+      ok: true,
+      documentId: parsed.id,
+      source: "DocumentReference",
+      attachment: pickAttachment(cached.resource),
+    };
   }
 
   if (parsed.kind === "documentReference") {
@@ -151,7 +205,7 @@ async function resolveDocument(
 
   // Bare, and not a cached DocumentReference id: the caller may have meant a
   // bare Binary id instead.
-  const found = await findByBinaryId(deps, healthSystemId, parsed.id);
+  const found = await findByBinaryId(deps, healthSystemId, parsed.id, options);
   if (found === null) {
     return {
       ok: false,
@@ -162,7 +216,8 @@ async function resolveDocument(
   return {
     ok: true,
     documentId: found.documentId,
-    attachment: attachmentForBinary(found.document, parsed.id),
+    source: found.source,
+    attachment: attachmentOf(found, parsed.id),
   };
 }
 
@@ -226,11 +281,14 @@ export async function documentText(
   deps: BinaryTextDeps,
   healthSystemId: string,
   rawId: string,
+  options: DocumentTextOptions = {},
 ): Promise<DocumentTextResult> {
-  const resolved = await resolveDocument(deps, healthSystemId, rawId);
+  const resolved = await resolveDocument(deps, healthSystemId, rawId, options);
   if (!resolved.ok) return resolved;
   const { documentId, attachment } = resolved;
   if (attachment === null) return { ok: false, reason: "unsupported" };
+  // Only a report's id differs from the default, so only that is carried back.
+  const source = resolved.source === "DiagnosticReport" ? { source: resolved.source } : {};
 
   // Keyed by Binary id where there is one, and by document id for an inline
   // attachment: two DocumentReferences can point at the same Binary, and keying
@@ -241,6 +299,7 @@ export async function documentText(
     return {
       ok: true,
       documentId,
+      ...source,
       contentType: attachment.contentType,
       text: fromCache,
       cached: true,
@@ -277,5 +336,5 @@ export async function documentText(
     BINARY_TEXT_TTL_MS,
   );
 
-  return { ok: true, documentId, contentType, text, cached: false };
+  return { ok: true, documentId, ...source, contentType, text, cached: false };
 }

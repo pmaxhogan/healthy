@@ -129,6 +129,34 @@ export function attachmentForBinary(
   return null;
 }
 
+/** True for a cached DiagnosticReport; the same shape check `isDocumentReference` makes. */
+export function isDiagnosticReport(value: unknown): value is fhir4.DiagnosticReport {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { resourceType?: unknown }).resourceType === "DiagnosticReport"
+  );
+}
+
+/**
+The one `presentedForm` attachment of a DiagnosticReport that a Binary reference
+names, when it names a convertible one. The same rule as `attachmentForBinary`,
+and for the same reason: a caller who named a Binary gets that attachment or
+nothing, and a PDF is refused here before any metered fetch is spent on it.
+*/
+export function presentedFormForBinary(
+  report: fhir4.DiagnosticReport,
+  binaryId: string,
+): DocumentAttachment | null {
+  const forms = report.presentedForm ?? [];
+  for (const attachment of forms) {
+    if (binaryIdFromUrl(attachment.url) !== binaryId) continue;
+    const contentType = attachment.contentType ?? "";
+    return isConvertible(contentType) ? { contentType, binaryId } : null;
+  }
+  return null;
+}
+
 /** The handful of entities a clinical note actually contains. */
 const ENTITIES: readonly [RegExp, string][] = [
   [/&nbsp;/giu, " "],

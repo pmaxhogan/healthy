@@ -488,6 +488,22 @@ from payers, other providers or other FHIR servers.
 | `google_health_forbidden[:<REASON>]`                                                           | error    | Google Health refused the call (403) for a reason other than a missing scope; `<REASON>` is Google's own (ErrorInfo reason or status).       | Google Health API (403)                          |
 | `google_health_unauthorized`                                                                   | error    | Google rejected the access token even after a refresh; the next read tries again.                                                            | Google Health API (401)                          |
 
+### Documents and report attachments
+
+`get_documents` lists clinical document metadata and `get_document_text` fetches
+the plain text of one. A diagnostic report can carry its own document as well: the
+report's `presentedForm` (type, title and the Binary to fetch), which
+`get_diagnostic_reports` now returns beside the older `presentedFormRefs`
+(the urls alone, unchanged). Pass one of those urls (`Binary/<id>`) to
+`get_document_text` and it answers with the text, `source: "DiagnosticReport"` and
+the report's id as `id`; a document found through a `DocumentReference` answers
+`source: "DocumentReference"`, as before, and wins when both name the same Binary.
+Only the text formats `get_document_text` already converts (HTML, RTF, plain text)
+are read: a report's PDF is refused as `unsupported_document` before any fetch is
+spent on it. The owner's policy applies: a `DiagnosticReport` resource rule, or a
+field rule on `presentedForm` anywhere, stops a report's Binary being reached
+(`not_found`), so a body is never reachable through a report that is withheld.
+
 ### Appointments: FHIR and the patient portal
 
 Epic's patient-facing FHIR view does not return an Encounter until a visit

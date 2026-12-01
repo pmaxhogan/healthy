@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { TOOL_NAMES } from "../../../src/mcp/tools/index.ts";
-import { buildRules } from "../../../src/policy/rules.ts";
+import { EMPTY_RULES, buildRules } from "../../../src/policy/rules.ts";
 import { UNSUPPORTED_ERROR_CODE } from "../../../src/sync/sync-state-codes.ts";
 
 import {
@@ -473,6 +473,14 @@ describe("the master switch", () => {
   });
 });
 
+/** What `get_document_text` asked `documentText` for, under one exposure rule (or none). */
+async function reportsAllowedUnder(rule?: PolicyRuleInput): Promise<boolean | undefined> {
+  world.state.rules = rule === undefined ? EMPTY_RULES : buildRules([rule]);
+  world.state.documentRequests = [];
+  await callTool(world.client, "get_document_text", { healthSystem: HEALTH_SYSTEM_A, id: "d" });
+  return world.state.documentRequests[0]?.reports;
+}
+
 describe("get_document_text", () => {
   it("returns the decoded text for a resolvable health system", async () => {
     const answer = await callTool(world.client, "get_document_text", {
@@ -482,6 +490,44 @@ describe("get_document_text", () => {
 
     expect(answer.items[0]?.text).toBe("Patient reports seasonal symptoms.");
     expect(answer.items[0]?.chars).toBe("Patient reports seasonal symptoms.".length);
+  });
+
+  it("says which kind of record the id is, a DocumentReference unless the result says otherwise", async () => {
+    const plain = await callTool(world.client, "get_document_text", {
+      healthSystem: HEALTH_SYSTEM_A,
+      id: "doc-1",
+    });
+    world.state.document = {
+      ok: true,
+      documentId: "dr-1",
+      source: "DiagnosticReport",
+      contentType: "text/html",
+      text: "A report.",
+      cached: false,
+    };
+    const report = await callTool(world.client, "get_document_text", {
+      healthSystem: HEALTH_SYSTEM_A,
+      id: "Binary/b-1",
+    });
+
+    expect(plain.items[0]).toMatchObject({ id: "doc-1", source: "DocumentReference" });
+    expect(report.items[0]).toMatchObject({ id: "dr-1", source: "DiagnosticReport" });
+  });
+
+  it("lets a diagnostic report's Binary be read unless the owner hides reports or their presentedForm", async () => {
+    expect(await reportsAllowedUnder()).toBe(true);
+    expect(await reportsAllowedUnder({ rule_type: "resource", target: "DiagnosticReport" })).toBe(
+      false,
+    );
+    expect(
+      await reportsAllowedUnder({ rule_type: "field", target: "DiagnosticReport.presentedForm" }),
+    ).toBe(false);
+    // A field rule on something else about a report does not stop it, nor does
+    // hiding a different record type.
+    expect(
+      await reportsAllowedUnder({ rule_type: "field", target: "DiagnosticReport.conclusion" }),
+    ).toBe(true);
+    expect(await reportsAllowedUnder({ rule_type: "resource", target: "Immunization" })).toBe(true);
   });
 
   it("reports the daily cap with its own code", async () => {

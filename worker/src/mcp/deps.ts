@@ -190,6 +190,11 @@ export interface DocumentTextRequest {
   document; see `parseDocumentTextId` in `mcp/document-text.ts`.
   */
   documentId: string;
+  /**
+  Also resolve a Binary that a cached DiagnosticReport's `presentedForm` names,
+  not only one a DocumentReference names. Absent or false: DocumentReferences only.
+  */
+  reports?: boolean;
 }
 
 /**
@@ -206,6 +211,11 @@ export type DocumentTextResult =
   | {
       ok: true;
       documentId: string;
+      /**
+      `DiagnosticReport` when `documentId` is a report's, whose `presentedForm`
+      named the Binary. Absent for a DocumentReference, which is the usual case.
+      */
+      source?: "DiagnosticReport";
       contentType: string | null;
       text: string;
       /** True when the text came from the cache rather than from the organisation. */

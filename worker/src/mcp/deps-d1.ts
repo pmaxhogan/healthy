@@ -668,7 +668,9 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
     },
 
     documentText(input: DocumentTextRequest): Promise<DocumentTextResult> {
-      return documentText({ repos, log }, input.healthSystemId, input.documentId);
+      return documentText({ repos, log }, input.healthSystemId, input.documentId, {
+        reports: input.reports === true,
+      });
     },
 
     async recordAudit(entry: AuditRecord): Promise<void> {

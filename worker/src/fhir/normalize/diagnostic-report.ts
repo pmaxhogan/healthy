@@ -1,6 +1,11 @@
 import { codeText, dedupeStrings, pickDate } from "./helpers.ts";
 
-import type { FieldAlias, NormalizeCtx, NormalizedDiagnosticReport } from "./types.ts";
+import type {
+  FieldAlias,
+  NormalizeCtx,
+  NormalizedDiagnosticReport,
+  NormalizedDocumentAttachment,
+} from "./types.ts";
 import type * as fhir4 from "fhir/r4";
 
 /** For the MCP policy's `field` rule engine, see `observation.ts`'s comment. */
@@ -14,6 +19,16 @@ export const FIELD_ALIASES: readonly FieldAlias[] = [
   { normalized: ["presentedFormRefs"], raw: [["presentedForm", "[]", "url"]], rendered: true },
 ];
 
+/** One `presentedForm` attachment's metadata; the body is never carried, only where to fetch it. */
+function toPresentedForm(attachment: fhir4.Attachment): NormalizedDocumentAttachment | undefined {
+  if (!attachment.contentType && !attachment.url && !attachment.title) return undefined;
+  return {
+    ...(attachment.contentType && { contentType: attachment.contentType }),
+    ...(attachment.url && { url: attachment.url }),
+    ...(attachment.title && { title: attachment.title }),
+  };
+}
+
 export function normalizeDiagnosticReport(
   resource: fhir4.DiagnosticReport,
   ctx: NormalizeCtx,
@@ -25,6 +40,9 @@ export function normalizeDiagnosticReport(
   const presentedFormRefs = dedupeStrings(
     (resource.presentedForm ?? []).map((attachment) => attachment.url),
   );
+  const presentedForm = (resource.presentedForm ?? [])
+    .map((attachment) => toPresentedForm(attachment))
+    .filter((attachment): attachment is NormalizedDocumentAttachment => attachment !== undefined);
 
   return {
     resourceType: "DiagnosticReport",
@@ -39,5 +57,6 @@ export function normalizeDiagnosticReport(
     ...(resource.conclusion && { conclusion: resource.conclusion }),
     resultRefs,
     presentedFormRefs,
+    presentedForm,
   };
 }

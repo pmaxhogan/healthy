@@ -21,6 +21,7 @@ import { respond, toolError } from "../respond.ts";
 
 import { collectionTool, readTool } from "./register.ts";
 
+import type { FieldRule, PolicyRules } from "../../policy/rules.ts";
 import type { DocumentTextFailure, ToolDeps } from "../deps.ts";
 import type { ToolErrorCode } from "../respond.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -43,10 +44,34 @@ const DOCUMENT_TEXT_ARGS = z.strictObject({
     .min(1)
     .describe(
       "The document `id` get_documents reported, or one of its attachments[].url " +
-        '(a Binary reference such as "Binary/<id>"). Either form resolves to the same document.',
+        '(a Binary reference such as "Binary/<id>"), or a presentedForm url from ' +
+        "get_diagnostic_reports. Either form resolves to the same document.",
     ),
   ...jqArg("get_document_text"),
 });
+
+/**
+Whether a Binary that a DiagnosticReport's `presentedForm` names may be read.
+
+Not when the owner hides DiagnosticReports, or hides `presentedForm` anywhere (a
+rule on it in any tool, health system or type scope: this errs towards
+withholding rather than work out which scope a body falls in), because the body
+would otherwise be reachable through a report the policy withholds.
+*/
+function reportsReadable(rules: PolicyRules): boolean {
+  return (
+    !rules.resources.has("DiagnosticReport") &&
+    rules.fields.every((rule) => !hidesPresentedForm(rule))
+  );
+}
+
+/** A field rule that could hide a report's `presentedForm`, whatever tool or health system it names. */
+function hidesPresentedForm(rule: FieldRule): boolean {
+  return (
+    (rule.resourceType === null || rule.resourceType === "DiagnosticReport") &&
+    (rule.path[0] === "presentedForm" || rule.path[0] === "presentedFormRefs")
+  );
+}
 
 export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
   collectionTool(server, deps, {
@@ -68,7 +93,9 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
       name: "get_document_text",
       description:
         "The plain text of one clinical document, decoded from its attachment. " +
-        "Cached for thirty days after the first read. Organisations cap how many " +
+        "Also reads a Binary that a diagnostic report's `presentedForm` names (its " +
+        "`url`, as get_diagnostic_reports gives it); the item's `source` says which " +
+        "kind of record the `id` is. Cached for thirty days after the first read. Organisations cap how many " +
         "documents may be fetched per day; when that cap is spent this answers " +
         "document_cap_reached.",
       schema: DOCUMENT_TEXT_ARGS,
@@ -91,6 +118,7 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
       const result = await deps.documentText({
         healthSystemId: healthSystem.id,
         documentId: args.id,
+        reports: reportsReadable(run.rules),
       });
       if (!result.ok) {
         return toolError(FAILURE_CODES[result.reason], {
@@ -109,6 +137,7 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
             healthSystem: healthSystem.displayName,
             healthSystemId: healthSystem.id,
             id: result.documentId,
+            source: result.source ?? "DocumentReference",
             contentType: result.contentType,
             cached: result.cached,
             chars: result.text.length,

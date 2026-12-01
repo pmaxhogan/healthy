@@ -37,6 +37,32 @@ describe("normalizeDiagnosticReport", () => {
     });
   });
 
+  it("keeps each presentedForm attachment's url, type and title, but never its body", () => {
+    const resource: fhir4.DiagnosticReport = {
+      resourceType: "DiagnosticReport",
+      id: "dr-3",
+      status: "final",
+      code: { text: "Imaging report" },
+      presentedForm: [
+        { url: "Binary/report-1", contentType: "text/html", title: "Report" },
+        { url: "Binary/report-2", contentType: "application/pdf", data: "SW52ZW50ZWQ=" },
+        { title: "Only a title" },
+        {},
+      ],
+    };
+
+    const result = normalizeDiagnosticReport(resource, testCtx());
+
+    expect(result.presentedForm).toStrictEqual([
+      { url: "Binary/report-1", contentType: "text/html", title: "Report" },
+      { url: "Binary/report-2", contentType: "application/pdf" },
+      { title: "Only a title" },
+    ]);
+    // The urls alone stay as they were, for callers that read them.
+    expect(result.presentedFormRefs).toStrictEqual(["Binary/report-1", "Binary/report-2"]);
+    expect(JSON.stringify(result)).not.toContain("SW52ZW50ZWQ=");
+  });
+
   it("has empty arrays and omits conclusion when there is nothing to report", () => {
     const resource: fhir4.DiagnosticReport = {
       resourceType: "DiagnosticReport",
@@ -49,6 +75,7 @@ describe("normalizeDiagnosticReport", () => {
 
     expect(result.resultRefs).toEqual([]);
     expect(result.presentedFormRefs).toEqual([]);
+    expect(result.presentedForm).toEqual([]);
     expect(Object.hasOwn(result, "conclusion")).toBe(false);
   });
 });

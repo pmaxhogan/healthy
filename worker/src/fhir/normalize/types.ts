@@ -284,7 +284,10 @@ export interface NormalizedDiagnosticReport extends NormalizedBase {
   status: string;
   conclusion?: string;
   resultRefs: string[];
+  /** The urls alone, as before `presentedForm` existed. */
   presentedFormRefs: string[];
+  /** Each attachment's type, title and where to fetch it (`get_document_text` reads a Binary named here). */
+  presentedForm: NormalizedDocumentAttachment[];
 }
 
 export interface NormalizedDocumentAttachment {
