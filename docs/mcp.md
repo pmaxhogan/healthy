@@ -721,7 +721,9 @@ messages have not been read yet.
 **A `partial` message read says why.** The crawl records, per folder, a reason
 code and a count (never an organisation's name or anything from a message), and
 the entry carries them as `parts`:
-`[{folder, reason, count, meaning, expected}]`. `expected: true` marks a known,
+`[{folder, reason, count, meaning, expected}]` (a portal list page's parts can
+also carry `standing: true`, for a problem that has lasted three days on the
+same items: see the portal pages section). `expected: true` marks a known,
 standing limitation of how the portal lists linked organisations
 (`external_org_unsummarised`: the portal sent no summary for that many linked
 organisations, so their conversations may be missing; it is not a fault of this

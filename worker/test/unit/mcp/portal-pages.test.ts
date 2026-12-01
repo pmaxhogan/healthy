@@ -345,11 +345,22 @@ describe("coverage of the portal pages", () => {
 
     const answer = await callTool(world.client, "get_portal_documents");
 
-    const parts = (answer.coverage?.[0]?.parts ?? []) as { meaning: string }[];
+    const parts = (answer.coverage?.[0]?.parts ?? []) as {
+      reason: string;
+      meaning: string;
+      expected: boolean;
+      standing?: boolean;
+    }[];
     expect(parts).toHaveLength(PAGE_GAP_REASONS.length);
     for (const part of parts) {
       expect(part.meaning).not.toBe("A reason this server version cannot explain.");
     }
+    // Only a problem that has stood for days says so; it is still not expected.
+    const standing = parts.filter((part) => part.standing === true);
+    expect(
+      standing.map((part) => part.reason).toSorted((a, b) => a.localeCompare(b)),
+    ).toStrictEqual(["details_stuck", "unparsed_standing"]);
+    expect(standing.every((part) => !part.expected)).toBe(true);
   });
 
   it("calls a stale read stale and a failed one failed", async () => {
