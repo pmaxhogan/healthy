@@ -440,11 +440,14 @@ never what).
 
 **Overlapping syncs.** The hourly sync, a full refresh and a message refresh
 can run at once. Every change row is written only if the registry still holds
-what that pass read, in the same transaction as the item's own write, so two
-passes that saw the same arrival or the same status change log it once, and a
-slower pass carrying older content does not log a change backwards. What
-remains (as before this feature): such a slower pass can still write its older
-copy of the item into the cache until the next pass corrects it.
+what that pass read from the registry, in the same transaction as the item's
+own write, so two passes that read the registry before either committed log a
+shared arrival or status change once, and the slower of them logs nothing. The
+guard only sees what a pass read from the registry: a pass that fetched from
+the organisation early but read the registry after another pass committed can
+still log a change backwards (an older status), and the next pass then logs it
+forward again. And, as before this feature, such a slower pass can still write
+its older copy of the item into the cache until the next pass corrects it.
 
 **One appointment, two records.** A visit the portal lists and a FHIR Encounter
 for the same appointment are two items: a cancellation both report is two

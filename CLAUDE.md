@@ -128,9 +128,12 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   complete or whose only gaps are standing (`readMayEndBaseline`); the record
   call for visits. For this owner a missed change is worse than a one-time
   flood: when in doubt, stay in baseline rather than end it early.
-- **Every log and registry write is guarded** on the state its pass read, and
-  runs in the item's group BEFORE the item's own write, so overlapping passes
-  log a change once. Never add an unguarded `INSERT INTO item_changes`.
+- **Every log and registry write is guarded** on the registry state its pass
+  read, and runs in the item's group BEFORE the item's own write, so passes
+  that read the registry before either committed log a change once. It does not
+  catch a pass that fetched upstream early but read the registry late: that one
+  can log a backwards change, corrected by the next pass. Never add an
+  unguarded `INSERT INTO item_changes`.
 - **`item_changes` is never pruned**, and message keys are content: a change to
   how they are derived re-keys messages and needs a migration plan, not a
   revision bump.

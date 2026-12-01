@@ -271,17 +271,11 @@ export function makeItemChangesRepo(ctx: Ctx) {
               SET group_key = ?, status = ?, change_digest = ?,
                   last_changed_at = COALESCE(?, last_changed_at)
             WHERE health_system_id = ? AND item_type = ? AND item_key = ?
-              AND status IS ? AND change_digest IS ?`,
+              AND ${guard.clause}`,
         )
-        .bind(
-          write.group,
-          write.status,
-          write.digest,
-          changedAt,
-          ...key,
-          decision.prior.status,
-          decision.prior.digest,
-        ),
+        // The same guard as the log row's (for `reappeared`, the source row
+        // still missing too), so a pass that logs nothing writes nothing.
+        .bind(write.group, write.status, write.digest, changedAt, ...key, ...guard.binds),
     ];
   };
 
@@ -310,8 +304,11 @@ export function makeItemChangesRepo(ctx: Ctx) {
     the state this pass read (no registry row yet; the registry still holding
     the status and digest it read; the source row still listed or still
     missing), so of two overlapping passes that read the same state, only the
-    first to commit logs or writes anything. `listing` names the source table
-    a `no_longer_listed` / `reappeared` is guarded on.
+    first to commit logs or writes anything. The guard sees only what a pass
+    read FROM THE REGISTRY: a pass that fetched upstream early but read the
+    registry after another pass committed can still log a backwards change
+    (which the next pass then logs forward again). `listing` names the source
+    table a `no_longer_listed` / `reappeared` is guarded on.
     */
     statementsFor(
       healthSystemId: string,

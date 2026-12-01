@@ -674,6 +674,90 @@ describe("overlapping passes", () => {
   });
 });
 
+describe("a raced reappearance", () => {
+  it("logs once and leaves the registry as the first pass wrote it", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    const visit: PortalVisit = {
+      csn: "v-back",
+      start: "2026-07-20T15:00:00Z",
+      timeZone: "UTC",
+      visitType: "Example visit",
+      isVideo: false,
+      status: "scheduled",
+    };
+    await repos.portalVisits.record(h.healthSystemId, [visit], { complete: true });
+    h.time.advance(3600);
+    // A complete read without it while it is still ahead: no longer listed.
+    await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    h.time.advance(3600);
+    // Both passes read the registry while the source row is still missing...
+    await Promise.all([
+      repos.portalVisits.record(h.healthSystemId, [visit], { complete: true }),
+      repos.portalVisits.record(h.healthSystemId, [visit], { complete: true }),
+    ]);
+    const firstBack = h.time.now();
+
+    const logged = await changeRows();
+    expect(logged.map((row) => row.kind)).toStrictEqual(["no_longer_listed", "reappeared"]);
+    const row = await env.DB.prepare(
+      "SELECT last_changed_at FROM item_registry WHERE health_system_id = ? AND item_type = 'portal_visit'",
+    )
+      .bind(h.healthSystemId)
+      .first<{ last_changed_at: number }>();
+    expect(row?.last_changed_at).toBe(firstBack);
+  });
+
+  it("does not move last_changed_at for the pass that lost", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    const visit: PortalVisit = {
+      csn: "v-lost",
+      start: "2026-07-20T15:00:00Z",
+      timeZone: "UTC",
+      visitType: "Example visit",
+      isVideo: false,
+      status: "scheduled",
+    };
+    await repos.portalVisits.record(h.healthSystemId, [visit], { complete: true });
+    h.time.advance(3600);
+    await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    const read = await repos.itemChanges.readState(h.healthSystemId, ["portal_visit"]);
+    const [entry] = read.entries.keys();
+    if (entry === undefined) throw new Error("a registry row");
+    const key = entry.split("\u{0}", 2)[1] ?? "";
+    const [decision] = decideChanges(read, [
+      { type: "portal_visit", key, status: "scheduled", digest: null, reappeared: true },
+    ]);
+    if (decision === undefined) throw new Error("a decision");
+    const listing = { table: "portal_visits", keyColumn: "csn" } as const;
+
+    // The first pass logs, writes the registry, and restores the source row...
+    h.time.advance(3600);
+    const first = h.time.now();
+    await env.DB.batch([
+      ...repos.itemChanges.statementsFor(h.healthSystemId, decision, first, listing),
+      env.DB.prepare(
+        "UPDATE portal_visits SET state = 'active', missing_since = NULL WHERE health_system_id = ? AND csn = ?",
+      ).bind(h.healthSystemId, key),
+    ]);
+    // ...and the second, decided from the same read, writes nothing at all.
+    h.time.advance(3600);
+    await env.DB.batch(
+      repos.itemChanges.statementsFor(h.healthSystemId, decision, h.time.now(), listing),
+    );
+
+    const logged = await changeRows();
+    expect(logged.map((row) => row.kind)).toStrictEqual(["no_longer_listed", "reappeared"]);
+    const row = await env.DB.prepare(
+      "SELECT last_changed_at FROM item_registry WHERE health_system_id = ? AND item_key = ?",
+    )
+      .bind(h.healthSystemId, key)
+      .first<{ last_changed_at: number }>();
+    expect(row?.last_changed_at).toBe(first);
+  });
+});
+
 describe("the registry's lifetime", () => {
   it("survives a reconnect that clears the sync state as well as the cache", async () => {
     const h = await setup();
