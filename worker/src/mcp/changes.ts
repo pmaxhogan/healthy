@@ -19,7 +19,7 @@ health-system rules, field rules, withheld reference names): its `label`,
 value its item's own tool would withhold. A type with no tool of its own
 (Specimen, an Observation outside the lab, vital-sign and social-history
 categories) cannot be judged that way and is left out, with a count in
-`changes_without_tool:<n>`. A change whose item is no longer stored (it left
+`changes_without_tool:<type>:<n>`. A change whose item is no longer stored (it left
 the cache) is reported with `found: false` and nothing read from the item.
 The answer then goes through `respond()` under `get_changes`' own name, so
 the owner's rules on this tool apply on top.
@@ -48,9 +48,9 @@ import { collect } from "./collect.ts";
 import { LABORATORY, SOCIAL_HISTORY, VITAL_SIGNS, hasCategory } from "./match.ts";
 import { collectMessages } from "./message-items.ts";
 
-import type { ChangeLogEntry, HealthSystemInfo, ToolDeps } from "./deps.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { ChangeLogEntry, HealthSystemInfo, ToolDeps } from "./deps.ts";
 import type * as fhir4 from "fhir/r4";
 
 export const CHANGES_TOOL = "get_changes";
@@ -427,8 +427,8 @@ function resolveType(
 
 export interface ResolvedChanges {
   rows: ChangeRow[];
-  /** Changes left out because no tool serves their item. */
-  untooled: number;
+  /** Changes left out because no tool serves their item, by item type. */
+  untooled: Map<string, number>;
   warnings: string[];
 }
 
@@ -456,11 +456,13 @@ export async function resolveChanges(
     const resolved = await resolveType(input, itemType, list, scope.denied);
     for (const [seq, resolution] of resolved) resolutions.set(seq, resolution);
   }
-  let untooled = 0;
+  const untooled = new Map<string, number>();
   const rows: ChangeRow[] = [];
   for (const entry of entries) {
     const outcome = resolutions.get(entry.seq);
-    if (outcome?.kind === "untooled") untooled += 1;
+    if (outcome?.kind === "untooled") {
+      untooled.set(entry.itemType, (untooled.get(entry.itemType) ?? 0) + 1);
+    }
     if (outcome?.kind !== "resolved") continue;
     rows.push({ seq: entry.seq, item: changeItem(entry, outcome.resolution) });
   }

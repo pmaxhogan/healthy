@@ -27,7 +27,8 @@ answer proves nothing. `since: "last_call"` is not offered: the audit row is
 written when a call ends, in whole seconds, and records nothing of the
 previous call's filters or `limit`, so it cannot say what that call actually
 saw. A scheduled caller passes its own last run time (minus some overlap) as
-`since`, or the cursor it kept, and drops `changeId`s it has already seen.
+`since` (twice its cadence: 48 hours for a daily run), or the cursor it kept,
+and drops `changeId`s it has already seen; a `changeId` is stable across calls.
 */
 
 import { z } from "zod";
@@ -79,7 +80,7 @@ const CHANGE_ARGS = toolArgs({
   since: z
     .string()
     .refine(isIsoDateOrInstant, {
-      message: "must be an ISO-8601 instant (2026-01-31T09:00:00Z) or date",
+      error: "must be an ISO-8601 instant (2026-01-31T09:00:00Z) or date",
     })
     .optional()
     .describe(
@@ -256,7 +257,9 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         "`changes_window_gap:<healthSystemId>:<type>` means that pair has not had a " +
         "successful sync since the window began (or its last one failed): there, " +
         "no change is not evidence of none. A change that was undone between two " +
-        "syncs is never seen.",
+        "syncs is never seen. A daily caller that keeps no state passes `since` = now " +
+        "minus 48 hours (which survives one missed run) and drops the `changeId`s it " +
+        "has already raised: a `changeId` is stable across calls.",
       schema: CHANGE_ARGS,
     },
     async (args, run) => {
@@ -338,7 +341,10 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         warnings: [
           ...resolved.warnings,
           ...(args.raw === true ? [NO_RAW_WARNING] : []),
-          ...(resolved.untooled > 0 ? [`changes_without_tool:${String(resolved.untooled)}`] : []),
+          ...Array.from(
+            resolved.untooled,
+            ([type, count]) => `changes_without_tool:${type}:${String(count)}`,
+          ),
           ...gapWarnings({
             healthSystems: selected,
             types,

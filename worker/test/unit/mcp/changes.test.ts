@@ -19,9 +19,9 @@ import {
   fakeState,
 } from "./helpers.ts";
 
-import type { FakeState, ToolAnswer } from "./helpers.ts";
 import type { ChangeLogEntry, PortalMessageRecord } from "../../../src/mcp/deps.ts";
 import type { PolicyRuleInput } from "../../../src/policy/rules.ts";
+import type { FakeState, ToolAnswer } from "./helpers.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 const TOOL = "get_changes";
@@ -131,7 +131,7 @@ describe("get_changes: the window", () => {
     const answer = await ask({ since: HOUR_AGO });
 
     expect(answer.items).toStrictEqual([]);
-    expect(answer.warnings).toContain("changes_without_tool:1");
+    expect(answer.warnings).toContain("changes_without_tool:Specimen:1");
   });
 
   it("reports a change whose item left the cache with nothing read from the item", async () => {

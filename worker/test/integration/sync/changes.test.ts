@@ -33,9 +33,9 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { FhirServer, Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
 import type { PortalThread, PortalVisit } from "../../../src/ehr/mychart/index.ts";
+import type { FhirServer, Upstreams } from "./helpers.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type * as fhir4 from "fhir/r4";
 

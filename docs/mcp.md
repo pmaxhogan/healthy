@@ -392,7 +392,7 @@ and `generatedAt`, plus:
   that cannot vouch for the window: its last successful sync is older than
   `since` (or than the previous answer, for a cursor), its last sync failed,
   or tracking began after the window did. There, "no changes" is not evidence
-  of none. `changes_without_tool:<n>` counts changes left out because no tool
+  of none. `changes_without_tool:<type>:<n>` counts, per item type, changes left out because no tool
   serves their item (Specimen, and an Observation outside the lab, vital-sign
   and social-history categories).
 
@@ -420,11 +420,19 @@ top. A message several portals show, or a visit several organisations list,
 is reported once, from the copy `get_messages` / `get_appointments` answer
 with.
 
+**The recommended daily call.** A scheduled assistant that keeps no state
+between runs calls `get_changes` with a fixed window twice its cadence long:
+for a daily run, `since` = now minus 48 hours. That window survives one missed
+run. Each change then appears in two consecutive runs; `changeId` is stable
+across calls (it is the change's own sequence number and never reused), so the
+caller drops the ones it already raised by matching them against wherever it
+records what it raised (a ticket, a note, a card). A caller that can keep one
+value between runs can pass the previous answer's `cursor` instead and see
+each change exactly once.
+
 **No `since: "last_call"`.** The audit row is written when a call ends, in
 whole seconds, and records nothing of that call's filters or `limit`, so it
-cannot say what the previous call saw. A scheduled assistant passes its last
-run time (with some overlap) as `since`, or the `cursor` it kept, and drops
-`changeId`s it has already handled.
+cannot say what the previous call saw.
 
 **Stamps on every item.** Every item of every tool that reads the record
 carries `firstSeenAt` (when the sync first saw it; null: already there when
