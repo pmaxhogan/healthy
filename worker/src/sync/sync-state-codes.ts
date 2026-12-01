@@ -36,6 +36,16 @@ category Epic refused to run is not the same as "no care plans of that kind".
 export const CATEGORY_REJECTED_PREFIX = "category_rejected:";
 
 /**
+Warnings that mean a search was CUT SHORT: the list it returned is not
+everything (Epic's daily document cap, 4135; "matched more than Epic will
+return", 4127 and 59133). A pass carrying one of these must not end a type's
+change-tracking baseline, or what it did not reach would look new on the next
+pass. `category_rejected:*` is not one: that is a standing capability limit,
+and the rest of the search is whole. Migration 0023 lists the same codes.
+*/
+export const CUT_SHORT_WARNING_CODES: ReadonlySet<string> = new Set(["4135", "4127", "59133"]);
+
+/**
 How much a code `fhir_sync_state` recorded matters to someone reading the
 cache:
 

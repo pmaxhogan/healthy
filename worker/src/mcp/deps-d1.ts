@@ -52,6 +52,7 @@ import { REFERENCE_TYPES } from "./collect.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
+import type { CachedResource } from "../db/repos/fhir-cache.ts";
 import type { StoredAttachment } from "../db/repos/portal-message-attachments.ts";
 import type { ConnectionRow, HealthSystemRow, PortalAccountRow } from "../db/rows.ts";
 import type { Env } from "../env.ts";
@@ -216,13 +217,18 @@ async function loadRows(
   resourceType: string,
 ): Promise<CachedRow[]> {
   const rows = await repos.fhirCache.listByType(healthSystemId, resourceType);
-  return rows.map((row) => ({
+  return rows.map((row) => cachedRow(row));
+}
+
+/** One cache row as the tools read it. */
+function cachedRow(row: CachedResource): CachedRow {
+  return {
     resource: row.resource,
     lastUpdated: row.lastUpdated,
     fetchedAt: row.fetchedAt,
     key: row.storedId,
     stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },
-  }));
+  };
 }
 
 /** Everything one health system's references can resolve against, in one pool. */
@@ -651,6 +657,15 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
         cache.resources.set(key, pending);
       }
       return pending;
+    },
+
+    async resourcesByKey(
+      healthSystemId: string,
+      resourceType: string,
+      keys: readonly string[],
+    ): Promise<CachedRow[]> {
+      const rows = await repos.fhirCache.listByKeys(healthSystemId, resourceType, keys);
+      return rows.map((row) => cachedRow(row));
     },
 
     referencePool(healthSystemId: string): Promise<unknown[]> {

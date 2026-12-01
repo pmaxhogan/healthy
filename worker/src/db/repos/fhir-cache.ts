@@ -25,7 +25,7 @@ organisations does not link them.
 
 import { fhirDigestInput, fhirStatus } from "../../fhir/change-facts.ts";
 import { blindResourceId, blinderFor } from "../blind.ts";
-import { all, batch, one, run, ttlSeconds } from "../client.ts";
+import { all, batch, chunk, one, run, ttlSeconds } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
 
 import {
@@ -100,6 +100,9 @@ function payloadId(resource: unknown): string | null {
   const id = (resource as { id?: unknown }).id;
   return typeof id === "string" && id !== "" ? id : null;
 }
+
+/** Ids per `listByKeys` read: D1 binds at most 100 parameters to one statement. */
+const KEYS_PER_READ = 90;
 
 export interface UpsertReport {
   written: number;
@@ -223,7 +226,6 @@ export function makeFhirCacheRepo(ctx: Ctx) {
         const storedId = await blindId(healthSystemId, resource.resourceType, resource.id);
         const lastUpdated = parseLastUpdated(resource.meta?.lastUpdated);
 
-        // eslint-disable-next-line security/detect-possible-timing-attacks -- compares two content digests for change detection; no secret is involved
         const unchanged = existing.get(`${resource.resourceType}:${storedId}`) === hash;
         if (isTrackedType(resource.resourceType)) {
           const observed = await observe(state, resource, storedId, unchanged);
@@ -293,7 +295,8 @@ export function makeFhirCacheRepo(ctx: Ctx) {
         if (decision === undefined) return [item.source];
         // Once: a resource listed twice in one call is still one change.
         decisions.delete(key);
-        return [item.source, ...changes.statementsFor(healthSystemId, decision, fetchedAt)];
+        // The guarded change statements first: they judge the state this pass read.
+        return [...changes.statementsFor(healthSystemId, decision, fetchedAt), item.source];
       });
       for (const page of packGroups(groups)) await batch(ctx.db, page);
       report.changes = counts.changes;
@@ -375,6 +378,39 @@ export function makeFhirCacheRepo(ctx: Ctx) {
           .bind(...values),
       );
       return Promise.all(rows.map((row) => decode(row)));
+    },
+
+    /**
+    The live resources of one type for one health system with these stored ids,
+    with their stamps: what `get_changes` reads, so it opens only the items that
+    changed. Chunked to stay under D1's bound-parameter limit.
+    */
+    async listByKeys(
+      healthSystemId: string,
+      resourceType: string,
+      storedIds: readonly string[],
+    ): Promise<CachedResource[]> {
+      const out: CachedResource[] = [];
+      const pages = chunk([...new Set(storedIds)], KEYS_PER_READ);
+      for (const ids of pages) {
+        const marks = ids.map(() => "?").join(", ");
+        const rows = await all<StampedRow>(
+          ctx.db
+            .prepare(
+              `SELECT f.*, r.first_seen_at, r.last_changed_at
+                 FROM fhir_cache f
+                 LEFT JOIN item_registry r
+                   ON r.health_system_id = f.health_system_id
+                  AND r.item_type = f.resource_type
+                  AND r.item_key = f.resource_id
+                WHERE f.health_system_id = ? AND f.resource_type = ? AND f.expires_at > ?
+                  AND f.resource_id IN (${marks})`,
+            )
+            .bind(healthSystemId, resourceType, ctx.now(), ...ids),
+        );
+        out.push(...(await Promise.all(rows.map((row) => decode(row)))));
+      }
+      return out;
     },
 
     /** Drop everything past its expiry. Called from the scheduled handler. */

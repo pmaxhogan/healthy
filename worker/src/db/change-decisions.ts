@@ -78,6 +78,12 @@ export interface Decision {
     | { mode: "touch"; group: string | null }
     | null;
   event: ChangeEvent | null;
+  /**
+  What the registry held for this item when the pass read it; null when it had
+  no row. The statements are guarded on it, so of two passes that read the same
+  state and then both commit, only the first writes and logs anything.
+  */
+  prior: { status: string | null; digest: string | null } | null;
 }
 
 export function entryKey(type: string, key: string): string {
@@ -224,6 +230,7 @@ function decideObserved(
         firstSeen: !baseline,
       },
       event: baseline ? null : arrivalEvent(spec, state, observed, leaders),
+      prior: null,
     };
   }
   const event = baseline ? null : changeOf(spec, prior, observed);
@@ -244,6 +251,7 @@ function decideObserved(
       firstSeen: false,
     },
     event,
+    prior: { status: prior.status, digest: prior.digest },
   };
 }
 
@@ -256,6 +264,7 @@ function decideRemoval(state: RegistryState, removal: Removal): Decision | null 
     key: removal.key,
     write: { mode: "touch", group: removal.group ?? prior?.group ?? null },
     event: { kind: "no_longer_listed", status: prior?.status ?? null, previousStatus: null },
+    prior: prior === undefined ? null : { status: prior.status, digest: prior.digest },
   };
 }
 
@@ -315,4 +324,28 @@ export function parseState(
     state.tracked.add(row.item_type);
   }
   return state;
+}
+
+/**
+Gap reasons that are a standing limitation of a portal rather than a failed
+read: the same set `worker/src/mcp/message-gaps.ts` calls `expected` (a unit
+test holds the two together).
+*/
+const STANDING_MESSAGE_GAP_REASONS: ReadonlySet<string> = new Set(["external_org_unsummarised"]);
+
+/**
+Whether a Message Center read may end its baseline: one that is complete, or
+whose only gaps are standing ones. A read that failed to parse a conversation,
+or came up short, would make everything it missed look new on the next read.
+*/
+export function readMayEndBaseline(read: {
+  complete: boolean;
+  gaps?: readonly { reason: string }[] | undefined;
+}): boolean {
+  return (
+    read.complete ||
+    (read.gaps !== undefined &&
+      read.gaps.length > 0 &&
+      read.gaps.every((gap) => STANDING_MESSAGE_GAP_REASONS.has(gap.reason)))
+  );
 }

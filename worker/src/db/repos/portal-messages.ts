@@ -31,6 +31,7 @@ for a while, with no error anywhere, and its messages come back with it.
 */
 
 import { blinderFor } from "../blind.ts";
+import { readMayEndBaseline } from "../change-decisions.ts";
 import { all, batch, run, sha256Hex } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
 import { messageGapsSchema, parseJsonColumn } from "../schemas.ts";
@@ -53,7 +54,7 @@ import type {
 import type { Blinder } from "../blind.ts";
 import type { Ctx } from "../client.ts";
 import type { ItemRegistryRow, PortalMessageRow, PortalMessageSyncRow } from "../rows.ts";
-import type { Decision, Observation } from "./item-changes.ts";
+import type { Decision, ListingGuard, Observation } from "./item-changes.ts";
 
 /** A thread's details as stored beside each of its messages. */
 type StoredThreadInfo = Omit<PortalThread, "messages">;
@@ -125,6 +126,12 @@ export interface RecordMessagesOptions {
   row is marked missing.
   */
   complete: boolean;
+  /**
+  Why the read was not complete, by reason code. Only a read that is complete,
+  or whose only gaps are standing ones (`readMayEndBaseline`), may begin change
+  tracking: anything it missed would look new on the next read.
+  */
+  gaps?: readonly MessageGap[] | undefined;
 }
 
 /** How the last Message Center read went, for one health system. */
@@ -325,6 +332,9 @@ function readStatus(message: PortalMessage): string | null {
   if (message.unread === undefined) return null;
   return message.unread ? "unread" : "read";
 }
+
+/** What a listing change here is guarded on (see `item-changes.ts` `statementsFor`). */
+const LISTING: ListingGuard = { table: "portal_messages", keyColumn: "message_key" };
 
 export function makePortalMessagesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
@@ -570,9 +580,10 @@ export function makePortalMessagesRepo(ctx: Ctx) {
         const decision = decisions.get(key);
         return decision === undefined
           ? statements
-          : [...statements, ...changes.statementsFor(healthSystemId, decision, now)];
+          : // The guarded change statements first: they judge the state this pass read.
+            [...changes.statementsFor(healthSystemId, decision, now, LISTING), ...statements];
       });
-      if (!state.tracked.has(PORTAL_MESSAGE_TYPE)) {
+      if (!state.tracked.has(PORTAL_MESSAGE_TYPE) && readMayEndBaseline(options)) {
         groups.push([changes.trackingStatement(healthSystemId, PORTAL_MESSAGE_TYPE, now)]);
       }
       for (const page of packGroups(groups)) await batch(ctx.db, page);

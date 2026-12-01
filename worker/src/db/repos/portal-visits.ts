@@ -56,7 +56,7 @@ import type { PortalVisit } from "../../ehr/mychart/index.ts";
 import type { Blinder } from "../blind.ts";
 import type { Ctx } from "../client.ts";
 import type { ItemRegistryRow, PortalVisitRow, PortalVisitState } from "../rows.ts";
-import type { Decision, Observation } from "./item-changes.ts";
+import type { Decision, ListingGuard, Observation } from "./item-changes.ts";
 
 /** How long a visit is kept after it happens (or after it was last seen, if later). */
 const PORTAL_VISIT_RETENTION_SECONDS = 365 * 24 * 3600;
@@ -133,6 +133,31 @@ export interface RecordVisitsOptions {
   complete: boolean;
 }
 
+/**
+What a visit's change digest is taken over: only what a person would call a
+change to the appointment -- when, how long, where, with whom, what kind, by
+video or not, and its own instructions. Left out on purpose, because they flip
+on their own and would each read as `updated`: `status` (reported as
+`status_changed` instead), `confirmed`, `getReady` (pre-visit tasks), `payment`,
+`waitlist`, `phone`, `directions` (the department's boilerplate), `external`
+and the portal's own ids. A change to this list moves every visit's digest and
+needs CHANGE_DIGEST_REVISION raised.
+*/
+function visitDigestInput(visit: PortalVisit): string {
+  return JSON.stringify({
+    start: visit.start,
+    end: visit.end ?? null,
+    timeZone: visit.timeZone,
+    visitType: visit.visitType,
+    practitioner: visit.practitioner ?? null,
+    department: visit.department ?? null,
+    locationName: visit.locationName ?? null,
+    address: visit.address ?? null,
+    isVideo: visit.isVideo,
+    visitInstructions: visit.visitInstructions ?? null,
+  });
+}
+
 /** Unix seconds from a visit's ISO start, or null when it does not parse. */
 function startSeconds(visit: PortalVisit): number | null {
   const ms = Date.parse(visit.start);
@@ -147,6 +172,9 @@ function byStart(a: StoredPortalVisit, b: StoredPortalVisit): number {
   if (a.csn === b.csn) return 0;
   return a.csn < b.csn ? -1 : 1;
 }
+
+/** What a listing change here is guarded on (see `item-changes.ts` `statementsFor`). */
+const LISTING: ListingGuard = { table: "portal_visits", keyColumn: "csn" };
 
 export function makePortalVisitsRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
@@ -253,7 +281,7 @@ export function makePortalVisitsRepo(ctx: Ctx) {
             type: PORTAL_VISIT_TYPE,
             key: storedCsn,
             status: statusCode(visit.status),
-            digest: await changes.digest(plaintext),
+            digest: await changes.digest(visitDigestInput(visit)),
             reappeared: prior?.state === "missing",
           });
         }
@@ -337,7 +365,8 @@ export function makePortalVisitsRepo(ctx: Ctx) {
         const decision = decisions.get(key);
         return decision === undefined
           ? statements
-          : [...statements, ...changes.statementsFor(healthSystemId, decision, now)];
+          : // The guarded change statements first: they judge the state this pass read.
+            [...changes.statementsFor(healthSystemId, decision, now, LISTING), ...statements];
       });
       if (!state.tracked.has(PORTAL_VISIT_TYPE)) {
         groups.push([changes.trackingStatement(healthSystemId, PORTAL_VISIT_TYPE, now)]);

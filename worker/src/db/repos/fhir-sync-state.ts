@@ -10,6 +10,7 @@ type, and it has to survive every subsequent successful run.
 text can quote the request, and the request carries a patient id.
 */
 
+import { CUT_SHORT_WARNING_CODES } from "../../sync/sync-state-codes.ts";
 import { all, batch, one } from "../client.ts";
 import { parseJsonColumn, syncWarningsSchema } from "../schemas.ts";
 
@@ -68,8 +69,12 @@ export function makeFhirSyncStateRepo(ctx: Ctx) {
     */
     async record(healthSystemId: string, resourceType: string, input: RecordInput): Promise<void> {
       const now = ctx.now();
+      // Only a whole pass ends the baseline: not one cut short (see CUT_SHORT_WARNING_CODES).
+      const whole = (input.warnings ?? []).every(
+        (warning) => !CUT_SHORT_WARNING_CODES.has(warning.code),
+      );
       const tracking =
-        input.ok && isTrackedType(resourceType)
+        whole && input.ok && isTrackedType(resourceType)
           ? [changes.trackingStatement(healthSystemId, resourceType, now)]
           : [];
       await batch(ctx.db, [

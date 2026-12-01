@@ -225,6 +225,19 @@ function trackingRows(
     }));
 }
 
+/**
+The warnings the per-item policy runs raise when they drop a whole item. They
+are never passed on: raised only when a hidden change exists, they would say
+that one did. (Field-level warnings concern items that are shown, and stay.)
+*/
+function isDenialWarning(warning: string): boolean {
+  return (
+    warning.startsWith("policy_resource_denied:") ||
+    warning.startsWith("policy_tool_denied:") ||
+    warning === "policy_health_system_denied"
+  );
+}
+
 /** The changes `get_changes`' own policy keeps whole: what the cut and the cursor count. */
 function visibleRows(rules: PolicyRules, rows: readonly ChangeRow[]): ChangeRow[] {
   return rows.filter((row) => {
@@ -257,9 +270,10 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         "`changes_window_gap:<healthSystemId>:<type>` means that pair has not had a " +
         "successful sync since the window began (or its last one failed): there, " +
         "no change is not evidence of none. A change that was undone between two " +
-        "syncs is never seen. A daily caller that keeps no state passes `since` = now " +
-        "minus 48 hours (which survives one missed run) and drops the `changeId`s it " +
-        "has already raised: a `changeId` is stable across calls.",
+        "syncs is never seen. A daily caller that records what it raised passes " +
+        "`since` = now minus 48 hours (which survives one missed run) and drops the " +
+        "`changeId`s it already raised: a `changeId` is stable across calls. One that " +
+        "records nothing passes 25 hours, and a missed run loses that day.",
       schema: CHANGE_ARGS,
     },
     async (args, run) => {
@@ -284,10 +298,13 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
       const log = await deps.changeLog(
         cursor === null ? { sinceAt: windowStart } : { afterSeq: cursor.seq },
       );
+      // A denied health system or resource type is dropped before anything is
+      // resolved or counted, so no warning or count can say it had changes.
       const entries = log.entries.filter(
         (entry) =>
           wanted.has(entry.healthSystemId) &&
           typeSet.has(entry.itemType) &&
+          !run.rules.resources.has(resourceTypeOfItem(entry.itemType)) &&
           (kinds === null || kinds.has(entry.kind)),
       );
       const resolved = await resolveChanges(
@@ -339,7 +356,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         jq: args.jq,
         healthSystemIds: selected.map((healthSystem) => healthSystem.id),
         warnings: [
-          ...resolved.warnings,
+          ...resolved.warnings.filter((warning) => !isDenialWarning(warning)),
           ...(args.raw === true ? [NO_RAW_WARNING] : []),
           ...Array.from(
             resolved.untooled,

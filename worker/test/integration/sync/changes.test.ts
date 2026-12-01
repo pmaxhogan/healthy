@@ -15,6 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { decideChanges } from "../../../src/db/change-decisions.ts";
 import { makeToolDeps } from "../../../src/mcp/deps-d1.ts";
 import { registerTools } from "../../../src/mcp/tools/index.ts";
 import { runFullRefresh } from "../../../src/sync/full-refresh.ts";
@@ -549,5 +550,230 @@ describe("migration 0023's seeding", () => {
     await reseed(h);
 
     expect(await trackedTypes(h.healthSystemId)).toStrictEqual([]);
+  });
+});
+
+async function tableCount(table: string, healthSystemId: string): Promise<number> {
+  // The table name comes from this file's own literals.
+  const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE health_system_id = ?`)
+    .bind(healthSystemId)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+function plainThread(subject: string, messages: PortalThread["messages"]): PortalThread {
+  return { subject, folder: "conversations", external: false, practitioners: [], messages };
+}
+
+function plainMessage(sent: string, body: string): PortalThread["messages"][number] {
+  return { sent, role: "practitioner", body, attachments: [], unread: false };
+}
+
+describe("where a baseline may end", () => {
+  const first = plainThread("Subject A", [plainMessage("2026-06-01T10:00:00Z", "One.")]);
+  const second = plainThread("Subject B", [plainMessage("2026-06-01T11:00:00Z", "Two.")]);
+
+  it("starts message tracking on a read whose only gaps are the standing kind", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    await repos.portalMessages.record(h.healthSystemId, [first], {
+      complete: false,
+      gaps: [{ folder: "conversations", reason: "external_org_unsummarised", count: 1 }],
+    });
+
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual(["portal_message"]);
+  });
+
+  it("does not on a read that failed to parse part of the inbox, so the rest is not new later", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    await repos.portalMessages.record(h.healthSystemId, [first], {
+      complete: false,
+      gaps: [{ folder: "conversations", reason: "thread_unparsed", count: 1 }],
+    });
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual([]);
+
+    // The next read parses everything: still the baseline, so nothing is new.
+    h.time.advance(3600);
+    await repos.portalMessages.record(h.healthSystemId, [first, second], { complete: true });
+
+    expect(await changeRows()).toStrictEqual([]);
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual(["portal_message"]);
+  });
+
+  it("does not start FHIR tracking on a pass the document cap cut short, but does past a refused category", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    await repos.fhirSyncState.record(h.healthSystemId, "DocumentReference", {
+      ok: true,
+      warnings: [{ code: "4135", count: 1 }],
+    });
+    await repos.fhirSyncState.record(h.healthSystemId, "CarePlan", {
+      ok: true,
+      warnings: [{ code: "category_rejected:assess-plan", count: 1 }],
+    });
+
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual(["CarePlan"]);
+  });
+});
+
+describe("overlapping passes", () => {
+  it("log one change when two passes read the same state and both commit", async () => {
+    const h = await setup();
+    await refresh(h);
+    const repos = syncRepos(h.ctx);
+    const conditions = [
+      condition("cond-1", "Example condition one", "2026-01-01"),
+      condition("cond-2", "Example condition two", "2026-02-01"),
+    ].map((resource) => ({ ...resource, id: resource.id ?? "" }));
+    h.time.advance(3600);
+    // Both passes read the registry before either commits.
+    await Promise.all([
+      repos.fhirCache.upsertMany(h.healthSystemId, conditions, 8 * DAY * 1000),
+      repos.fhirCache.upsertMany(h.healthSystemId, conditions, 8 * DAY * 1000),
+    ]);
+
+    const logged = await changeRows();
+    expect(logged.map((row) => row.kind)).toStrictEqual(["new"]);
+  });
+
+  it("log one status change, and never a backwards one, when the slower pass commits second", async () => {
+    const h = await setup();
+    await refresh(h);
+    const repos = syncRepos(h.ctx);
+    const state = await repos.itemChanges.readState(h.healthSystemId, ["portal_visit"]);
+    // Two passes decided from the same state: the item is new to both.
+    const [decision] = decideChanges({ ...state, tracked: new Set(["portal_visit"]) }, [
+      { type: "portal_visit", key: "v-race", status: "scheduled", digest: null },
+    ]);
+    if (decision === undefined) throw new Error("a decision");
+    const now = h.time.now();
+    await env.DB.batch(repos.itemChanges.statementsFor(h.healthSystemId, decision, now));
+    await env.DB.batch(repos.itemChanges.statementsFor(h.healthSystemId, decision, now));
+    const logged = await changeRows();
+    expect(logged.map((row) => row.kind)).toStrictEqual(["new"]);
+
+    // Two passes that both read "scheduled": one says canceled, one (stale) says arrived.
+    const read = await repos.itemChanges.readState(h.healthSystemId, ["portal_visit"]);
+    const tracked = { ...read, tracked: new Set(["portal_visit"]) };
+    const [cancel] = decideChanges(tracked, [
+      { type: "portal_visit", key: "v-race", status: "canceled", digest: null },
+    ]);
+    const [stale] = decideChanges(tracked, [
+      { type: "portal_visit", key: "v-race", status: "arrived", digest: null },
+    ]);
+    if (cancel === undefined || stale === undefined) throw new Error("two decisions");
+    await env.DB.batch(repos.itemChanges.statementsFor(h.healthSystemId, cancel, now));
+    await env.DB.batch(repos.itemChanges.statementsFor(h.healthSystemId, stale, now));
+
+    const raced = await changeRows();
+    expect(raced.map((row) => [row.kind, row.status])).toStrictEqual([
+      ["new", "scheduled"],
+      ["status_changed", "canceled"],
+    ]);
+  });
+});
+
+describe("the registry's lifetime", () => {
+  it("survives a reconnect that clears the sync state as well as the cache", async () => {
+    const h = await setup();
+    await refresh(h);
+    await syncRepos(h.ctx).fhirCache.clearHealthSystem(h.healthSystemId);
+    await env.DB.prepare("DELETE FROM fhir_sync_state WHERE health_system_id = ?")
+      .bind(h.healthSystemId)
+      .run();
+    h.time.advance(DAY);
+    await refresh(h);
+
+    expect(await changeRows()).toStrictEqual([]);
+  });
+
+  it("goes with its health system when that is deleted", async () => {
+    const h = await setup();
+    await refresh(h);
+    h.time.advance(3600);
+    setConditions(h.server, [
+      condition("cond-1", "Example condition one", "2026-01-01"),
+      condition("cond-2", "Example condition two", "2026-02-01"),
+    ]);
+    await refresh(h);
+    for (const table of ["item_registry", "item_changes", "item_tracking"]) {
+      expect(await tableCount(table, h.healthSystemId), table).toBeGreaterThan(0);
+    }
+
+    await env.DB.prepare("DELETE FROM health_systems WHERE id = ?").bind(h.healthSystemId).run();
+
+    for (const table of ["item_registry", "item_changes", "item_tracking"]) {
+      expect(await tableCount(table, h.healthSystemId), table).toBe(0);
+    }
+  });
+});
+
+describe("get_changes across a commit between pages", () => {
+  it("hands over a change detected mid-walk exactly once", async () => {
+    const h = await setup();
+    await refresh(h);
+    h.time.advance(3600);
+    setConditions(h.server, [
+      condition("cond-1", "Example condition one", "2026-01-01"),
+      condition("cond-2", "Example condition two", "2026-02-01"),
+      condition("cond-3", "Example condition three", "2026-02-02"),
+    ]);
+    await refresh(h);
+
+    const client = await connect(h);
+    const seen: unknown[] = [];
+    const firstPage = await call(client, "get_changes", { since: iso(T0), limit: 1 });
+    seen.push(...firstPage.items.map((item) => item.changeId));
+
+    // A refresh commits a new change between the two pages.
+    h.time.advance(3600);
+    setConditions(h.server, [
+      condition("cond-1", "Example condition one", "2026-01-01"),
+      condition("cond-2", "Example condition two", "2026-02-01"),
+      condition("cond-3", "Example condition three", "2026-02-02"),
+      condition("cond-4", "Example condition four", "2026-02-03"),
+    ]);
+    await refresh(h);
+
+    let page = await call(client, "get_changes", { cursor: firstPage.cursor, limit: 1 });
+    for (let step = 0; step < 10 && page.items.length > 0; step++) {
+      seen.push(...page.items.map((item) => item.changeId));
+      page = await call(client, "get_changes", { cursor: page.cursor, limit: 1 });
+    }
+
+    expect(seen).toHaveLength(3);
+    expect(new Set(seen).size).toBe(3);
+  });
+});
+
+describe("a visit's digest", () => {
+  it("does not call a flipped confirmation or payment flag an update", async () => {
+    const h = await setup();
+    const repos = syncRepos(h.ctx);
+    const visit: PortalVisit = {
+      csn: "v-flags",
+      start: "2026-07-20T15:00:00Z",
+      timeZone: "UTC",
+      visitType: "Example visit",
+      isVideo: false,
+      status: "scheduled",
+      confirmed: false,
+    };
+    await repos.portalVisits.record(h.healthSystemId, [visit], { complete: true });
+    h.time.advance(3600);
+    await repos.portalVisits.record(h.healthSystemId, [{ ...visit, confirmed: true }], {
+      complete: true,
+    });
+    expect(await changeRows()).toStrictEqual([]);
+
+    h.time.advance(3600);
+    await repos.portalVisits.record(
+      h.healthSystemId,
+      [{ ...visit, confirmed: true, start: "2026-07-21T15:00:00Z" }],
+      { complete: true },
+    );
+    const updated = await changeRows();
+    expect(updated.map((row) => row.kind)).toStrictEqual(["updated"]);
   });
 });

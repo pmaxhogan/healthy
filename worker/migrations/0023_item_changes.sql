@@ -7,7 +7,7 @@
 --
 -- Additive only: three new tables, filled from the existing ones by plain
 -- INSERT ... SELECT. Nothing existing is rewritten, and every statement is
--- safe to run twice (`INSERT OR IGNORE`).
+-- safe to run twice (`CREATE ... IF NOT EXISTS`, `INSERT OR IGNORE`).
 --
 -- Why side tables and not columns on the caches: `fhir_cache` rows expire
 -- (`purgeExpired`, eight days) and are deleted on disconnect, and the next
@@ -25,7 +25,7 @@
 -- item that was already there when tracking began for its (health system,
 -- type) -- see `item_tracking` -- and is never faked. `last_changed_at` is the
 -- time of the item's latest change event, NULL until it has one.
-CREATE TABLE item_registry (
+CREATE TABLE IF NOT EXISTS item_registry (
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
   item_type        TEXT NOT NULL,
   item_key         TEXT NOT NULL,
@@ -43,7 +43,7 @@ CREATE TABLE item_registry (
 -- so a row is never visible before its seq is final). `kind` is not CHECKed
 -- here so a new kind does not need a rebuild of a log that must never be
 -- rebuilt; the repo writes only its own fixed vocabulary.
-CREATE TABLE item_changes (
+CREATE TABLE IF NOT EXISTS item_changes (
   seq              INTEGER PRIMARY KEY AUTOINCREMENT,
   at               INTEGER NOT NULL,
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
@@ -53,12 +53,12 @@ CREATE TABLE item_changes (
   status           TEXT,
   previous_status  TEXT
 );
-CREATE INDEX item_changes_at ON item_changes (at);
+CREATE INDEX IF NOT EXISTS item_changes_at ON item_changes (at);
 
 -- `item_tracking`: per (health system, type), when change tracking began. A
 -- pair with no row is in baseline mode: its next successful pass registers
 -- what it sees with no first-seen time and emits nothing, then writes the row.
-CREATE TABLE item_tracking (
+CREATE TABLE IF NOT EXISTS item_tracking (
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
   item_type        TEXT NOT NULL,
   tracking_since   INTEGER NOT NULL,
@@ -98,12 +98,15 @@ SELECT health_system_id, 'portal_visit', csn, NULL, NULL, NULL, NULL, NULL
 -- by an outage, or cleared by a disconnect) must stay in baseline, or its next
 -- pass would report the whole chart as new.
 --   - a FHIR type whose last full-refresh pass succeeded within the cache's
---     eight-day lifetime, for a health system that still has live cached rows;
+--     eight-day lifetime, was not cut short (Epic codes 4135, 4127, 59133; see
+--     CUT_SHORT_WARNING_CODES), for a health system that still has live cached rows;
 --   - a FHIR type with live cached rows (only a successful pass writes them --
 --     except Encounter, which the hourly calendar sync also writes from a
 --     partial window, so Encounter counts only through the first rule);
---   - a Message Center that has been read successfully (its messages are never
---     purged, and are cleared together with that sync row);
+--   - a Message Center whose last read succeeded and was COMPLETE (its messages
+--     are never purged, and are cleared together with that sync row). A portal
+--     that is permanently partial for a standing reason starts tracking on its
+--     first qualifying hourly read after deploy instead;
 --   - a portal with stored visits, or one that has answered a signed-in read,
 --     is active and has no failing visit-list streak. Not "visits are stored"
 --     alone: a portal with no upcoming visits would then treat its first one
@@ -116,6 +119,8 @@ SELECT s.health_system_id, s.resource_type, CAST(strftime('%s', 'now') AS INTEGE
    AND EXISTS (SELECT 1 FROM fhir_cache c
                 WHERE c.health_system_id = s.health_system_id
                   AND c.expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+   AND NOT EXISTS (SELECT 1 FROM json_each(s.warnings_json) w
+                    WHERE json_extract(w.value, '$.code') IN ('4135', '4127', '59133'))
    AND s.resource_type IN ('Patient', 'Encounter', 'Condition', 'Observation',
                            'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
                            'Immunization', 'Procedure', 'DiagnosticReport',
@@ -123,9 +128,13 @@ SELECT s.health_system_id, s.resource_type, CAST(strftime('%s', 'now') AS INTEGE
                            'Coverage', 'ServiceRequest', 'Specimen');
 
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
-SELECT DISTINCT health_system_id, resource_type, CAST(strftime('%s', 'now') AS INTEGER)
-  FROM fhir_cache
- WHERE expires_at > CAST(strftime('%s', 'now') AS INTEGER)
+SELECT DISTINCT c.health_system_id, c.resource_type, CAST(strftime('%s', 'now') AS INTEGER)
+  FROM fhir_cache c
+ WHERE c.expires_at > CAST(strftime('%s', 'now') AS INTEGER)
+   AND NOT EXISTS (SELECT 1 FROM fhir_sync_state s, json_each(s.warnings_json) w
+                    WHERE s.health_system_id = c.health_system_id
+                      AND s.resource_type = c.resource_type
+                      AND json_extract(w.value, '$.code') IN ('4135', '4127', '59133'))
    AND resource_type IN ('Patient', 'Condition', 'Observation',
                          'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
                          'Immunization', 'Procedure', 'DiagnosticReport',
@@ -135,7 +144,8 @@ SELECT DISTINCT health_system_id, resource_type, CAST(strftime('%s', 'now') AS I
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
 SELECT health_system_id, 'portal_message', CAST(strftime('%s', 'now') AS INTEGER)
   FROM portal_message_sync
- WHERE last_ok_at IS NOT NULL;
+ WHERE last_ok_at IS NOT NULL
+   AND complete = 1;
 
 INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
 SELECT DISTINCT health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)

@@ -263,6 +263,17 @@ function judged(input: ResolveInput, candidate: Candidate): Outcome {
   };
 }
 
+/** The changed items' stored keys, per health system. */
+function keysByHealthSystem(entries: readonly ChangeLogEntry[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const entry of entries) {
+    const keys = out.get(entry.healthSystemId) ?? [];
+    keys.push(entry.itemKey);
+    out.set(entry.healthSystemId, keys);
+  }
+  return out;
+}
+
 /** Every change of one FHIR type, resolved through its own tool. */
 async function resolveFhir(
   input: ResolveInput,
@@ -277,7 +288,7 @@ async function resolveFhir(
   const collected = await collect(
     input.deps,
     input.selected.filter((healthSystem) => involved.has(healthSystem.id)),
-    { specs: [{ resourceType: itemType }] },
+    { specs: [{ resourceType: itemType, keys: keysByHealthSystem(entries) }] },
   );
   const candidates = new Map<string, Candidate>();
   for (const [index, item] of collected.items.entries()) {

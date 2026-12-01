@@ -563,6 +563,12 @@ export function fakeDeps(state: FakeState): ToolDeps {
     healthSystems: () => Promise.resolve(state.healthSystems),
     resources: (healthSystemId, resourceType) =>
       Promise.resolve(rows(healthSystemId, resourceType)),
+    resourcesByKey: (healthSystemId, resourceType, keys) =>
+      Promise.resolve(
+        rows(healthSystemId, resourceType).filter(
+          (row) => row.key !== undefined && keys.includes(row.key),
+        ),
+      ),
     referencePool: (healthSystemId) => {
       const pool = state.pools.get(healthSystemId);
       return Promise.resolve([

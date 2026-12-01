@@ -64,6 +64,11 @@ export interface CollectSpec {
   keep?: ((item: NormalizedResource, resource: fhir4.FhirResource) => boolean) | undefined;
   /** Rewrite the normalized item before it is tagged (appointments do this). */
   project?: ((item: NormalizedResource) => TaggedItem) | undefined;
+  /**
+  Read only the rows with these stored keys, per health system (`get_changes`,
+  which opens only the items that changed). Absent: every row of the type.
+  */
+  keys?: ReadonlyMap<string, readonly string[]> | undefined;
 }
 
 /**
@@ -295,7 +300,11 @@ export async function collect(
     const ctx: NormalizeCtx = { healthSystem: healthSystem.displayName, refs };
 
     for (const current of options.specs) {
-      const rows = await deps.resources(healthSystem.id, current.resourceType);
+      const keys = current.keys?.get(healthSystem.id);
+      const rows =
+        current.keys === undefined
+          ? await deps.resources(healthSystem.id, current.resourceType)
+          : await deps.resourcesByKey(healthSystem.id, current.resourceType, keys ?? []);
       entries.push(...entriesFor(healthSystem, ctx, current, rows, after, before));
     }
   }

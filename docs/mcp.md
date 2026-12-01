@@ -407,10 +407,24 @@ so a change that was made and undone between two syncs is never seen, and a
 change seen during an outage is reported once, with the state the sync found,
 not every step it went through.
 
-**Baseline.** The first successful pass of a (health system, type) registers
-what it finds with `firstSeenAt: null` and reports nothing; tracking begins
-there. That holds for the migration (everything already cached), for a newly
-connected health system, and for any source added later.
+**Baseline.** The first WHOLE successful pass of a (health system, type)
+registers what it finds with `firstSeenAt: null` and reports nothing; tracking
+begins there. That holds for the migration (everything already cached), for a
+newly connected health system, and for any source added later. "Whole" means:
+
+- a FHIR pass that was not cut short (Epic's document cap 4135, or 4127 /
+  59133, "matched more than it returns"). A pass with a refused category
+  (`category_rejected:*`) does count: several types are partial that way for
+  good. A category the organisation later starts answering is then reported as
+  new, once.
+- a Message Center read that was complete, or whose only gaps are the standing
+  `external_org_unsummarised` kind. A read that failed to parse part of the
+  inbox does not end the baseline, so what it missed is not reported as new
+  later. If a linked organisation's back catalogue later appears (its summary
+  starts arriving), those messages are reported as new, once.
+
+Until a pair's baseline ends, nothing of it is reported (`trackingSince` is
+null and `changes_window_gap` says so).
 
 **Through the item's own policy.** A change is reported only when its item
 survives the policy of the tool that serves it (tool, resource and
@@ -418,21 +432,57 @@ health-system rules, field rules, withheld names), and its `label`, ids and
 status are read from the filtered item. Then `get_changes`' own rules apply on
 top. A message several portals show, or a visit several organisations list,
 is reported once, from the copy `get_messages` / `get_appointments` answer
-with.
+with. A change to a denied resource type or health system is dropped before
+anything is counted, and no warning names it. One thing does leak, by design:
+`changeId` is a sequence number shared by every change, so a gap between two
+ids a caller sees means changes it may not see happened in between (how many,
+never what).
 
-**The recommended daily call.** A scheduled assistant that keeps no state
-between runs calls `get_changes` with a fixed window twice its cadence long:
-for a daily run, `since` = now minus 48 hours. That window survives one missed
-run. Each change then appears in two consecutive runs; `changeId` is stable
-across calls (it is the change's own sequence number and never reused), so the
-caller drops the ones it already raised by matching them against wherever it
-records what it raised (a ticket, a note, a card). A caller that can keep one
-value between runs can pass the previous answer's `cursor` instead and see
-each change exactly once.
+**Overlapping syncs.** The hourly sync, a full refresh and a message refresh
+can run at once. Every change row is written only if the registry still holds
+what that pass read, in the same transaction as the item's own write, so two
+passes that saw the same arrival or the same status change log it once, and a
+slower pass carrying older content does not log a change backwards. What
+remains (as before this feature): such a slower pass can still write its older
+copy of the item into the cache until the next pass corrects it.
+
+**One appointment, two records.** A visit the portal lists and a FHIR Encounter
+for the same appointment are two items: a cancellation both report is two
+changes (`portal_visit` and `Encounter`, each with its own `tool`). They are not
+merged here. A visit's `updated` covers only its time, length, place,
+department, practitioner, type, video flag and own instructions; confirmation,
+pre-visit tasks, payment and the wait list are not changes.
+
+**The recommended daily call.** For a scheduled assistant on a daily cadence:
+
+- If it keeps a record of what it has already raised (tickets, notes, cards):
+  `since` = now minus 48 hours. That survives one missed run, and every change
+  is returned on two consecutive runs, so it MUST drop the `changeId`s it
+  already raised. `changeId` is stable across calls (the change's own sequence
+  number, never reused).
+- If it keeps nothing at all: `since` = now minus 25 hours. Each change comes
+  back once (the hour covers a late run), but a missed run loses that day's
+  changes for good.
+- If it can keep one value between runs: pass the previous answer's `cursor`.
+  Every change exactly once, missed runs included.
 
 **No `since: "last_call"`.** The audit row is written when a call ends, in
 whole seconds, and records nothing of that call's filters or `limit`, so it
 cannot say what the previous call saw.
+
+**What is kept.** `item_changes` is never pruned: the record of what changed
+is part of the record (see "never cap what is fetched or stored"). It grows by
+one row per detected change; what would bloat it is an organisation that
+rewrites content on every refresh (every item `updated` every four hours) or a
+parser change that re-keys messages (below). Watch `changes` in the
+`fhir_cache.upserted` / `portal_messages.recorded` log lines.
+
+**Message identity is content.** A message is keyed by its delivery instant,
+author role and text; a conversation by its subject and first message. A parser
+change that alters any of those, or a first message that newly parses, re-keys
+the message or the whole conversation: it is reported as new, and the old keys
+as no longer listed. `CHANGE_DIGEST_REVISION` cannot absorb that; a change to
+how message keys are derived needs a migration plan of its own.
 
 **Stamps on every item.** Every item of every tool that reads the record
 carries `firstSeenAt` (when the sync first saw it; null: already there when

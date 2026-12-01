@@ -234,13 +234,13 @@ const PINNED: Record<string, string> = {
   Observation: "2a863377e2eee1b12de58ee3530a5266f7610b307807fc154266780639e14ccd",
   Encounter: "fe848a5136d01cee66360de2997746c8cac95d42f0a980ce43f9d94078e77355",
   MedicationRequest: "b8c48c0975dff0e9dc4bb5bfdc1ace77433b39e31f02aada5390eb68da2a2b4b",
-  ServiceRequest: "ab201767cd7c30a5f28dae2671e40211881711fe43e43505fc902e44316ef944",
+  ServiceRequest: "11499af69913e04573ed0a5ede36f2a597b2d1f079766e64f2643e69a6761ebe",
   Patient: "b9b6eaa7e1ed22087ab675d2aabafbd3b613cb1459c4c3deb7c924320ecb5c15",
   MedicationDispense: "01f24cbd170fd6fb61676fc1dc4d1554fec2f3ff41889883e71e3403f22ce7b2",
   AllergyIntolerance: "533c1ab284159063cd473bb84b674fed72009146fe8f3ece6e4545c7250ab1e3",
   Immunization: "46526354cefcee95a9c2cd001492949d24dde9709fa8e5bdd7b293c98e0a7302",
   Procedure: "224eaf1acaa9da32b9cff534149d1cd1910550778a98138fcfe9037d31190c5b",
-  DiagnosticReport: "520ff5647cbb632ae58f6d13cb6540615f1e662635ca4e612a86d80f8bb866d3",
+  DiagnosticReport: "0658835500c9d053f645d746e6d3329f5b02ce6c1be76dc631b88b8ac6b96a22",
   DocumentReference: "c8397038a19cffcd9c4eed91cdbed7a1de38eb7ef0402252db5daecd7bd23d85",
   CarePlan: "531be69d6095dd280937dd43498784f592d487b7669c59d591d0a719712098a6",
   CareTeam: "38873c726abf181928cc90a537a95db89dd9b9feeeb23cad6200f0deef251191",
@@ -289,7 +289,6 @@ describe("CHANGE_DIGEST_REVISION", () => {
 });
 
 describe("migration 0023", () => {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- a fixed path inside the repo, resolved against this file
   const sql = readFileSync(new URL("../../../migrations/0023_item_changes.sql", import.meta.url), {
     encoding: "utf8",
   });

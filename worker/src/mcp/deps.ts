@@ -474,6 +474,15 @@ export interface ToolDeps {
   /** Cached resources of one type for one health system, most recently updated first. */
   resources(healthSystemId: string, resourceType: string): Promise<CachedRow[]>;
   /**
+  Only the cached resources of one type with these stored keys (`CachedRow.key`):
+  what `get_changes` reads, so it opens the items that changed and nothing else.
+  */
+  resourcesByKey(
+    healthSystemId: string,
+    resourceType: string,
+    keys: readonly string[],
+  ): Promise<CachedRow[]>;
+  /**
   The Practitioner / Location / Organization / PractitionerRole / Medication
   rows one health system's references resolve against, for `mapResolver`.
   */

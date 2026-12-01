@@ -123,8 +123,17 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   found the change. Never filter or date a change by the item's own dates.
 - **Only a whole successful pass ends a baseline**: the
   `fhirSyncState.record(ok)` batch for a FHIR type (never `upsertMany`, which
-  the hourly calendar sync calls with a partial Encounter window), the record
-  call for a portal type.
+  the hourly calendar sync calls with a partial Encounter window), and not a
+  pass cut short (`CUT_SHORT_WARNING_CODES`); for messages, a read that is
+  complete or whose only gaps are standing (`readMayEndBaseline`); the record
+  call for visits. For this owner a missed change is worse than a one-time
+  flood: when in doubt, stay in baseline rather than end it early.
+- **Every log and registry write is guarded** on the state its pass read, and
+  runs in the item's group BEFORE the item's own write, so overlapping passes
+  log a change once. Never add an unguarded `INSERT INTO item_changes`.
+- **`item_changes` is never pruned**, and message keys are content: a change to
+  how they are derived re-keys messages and needs a migration plan, not a
+  revision bump.
 - **Bump `CHANGE_DIGEST_REVISION`** (`worker/src/db/item-vocabulary.ts`)
   whenever a normalizer changes what it emits for a tracked type, or the portal
   visit parser changes what a `PortalVisit` holds (a visit's digest is the

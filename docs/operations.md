@@ -551,6 +551,11 @@ npx wrangler d1 execute healthy --remote --command "DELETE FROM mcp_audit"
 
 A few things this does **not** do, worth knowing before you rely on it:
 
+- **The change log (`item_changes`) is never pruned.** It grows by one row
+  per detected change. A steady climb of `changes` in the
+  `fhir_cache.upserted` log line across refreshes with nothing new upstream
+  means an organisation is rewriting content (or a normalizer changed without
+  a `CHANGE_DIGEST_REVISION` bump): look before it bloats.
 - **It does not reset the change registry** (`item_registry`, `item_changes`,
   `item_tracking`), which outlives the cache on purpose: a refresh after
   clearing `fhir_cache` reports nothing as new. To start change tracking over

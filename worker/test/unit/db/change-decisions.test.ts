@@ -7,12 +7,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  readMayEndBaseline,
   decideChanges,
   entryKey,
   packGroups,
   parseState,
 } from "../../../src/db/change-decisions.ts";
 import { CHANGE_DIGEST_REVISION } from "../../../src/db/item-vocabulary.ts";
+import { partsOf } from "../../../src/mcp/message-gaps.ts";
 
 import type { Observation, RegistryState } from "../../../src/db/change-decisions.ts";
 
@@ -70,6 +72,7 @@ describe("decideChanges: baseline", () => {
         key: "k1",
         write: { mode: "upsert", group: null, status: "active", digest: D1, firstSeen: false },
         event: null,
+        prior: null,
       },
     ]);
   });
@@ -197,6 +200,7 @@ describe("decideChanges: tracked", () => {
       key: "v1",
       write: { mode: "touch", group: null },
       event: { kind: "no_longer_listed", status: "scheduled", previousStatus: null },
+      prior: { status: "scheduled", digest: D1 },
     });
   });
 
@@ -234,5 +238,44 @@ describe("packGroups", () => {
       ["a1", "a2"],
       ["b1", "b2", "b3", "c1"],
     ]);
+  });
+});
+
+/** A partial read with one gap of this reason. */
+const partialRead = (reason: string): Parameters<typeof partsOf>[0] => ({
+  healthSystemId: "hs",
+  lastAttemptAt: 0,
+  lastOkAt: 0,
+  lastErrorCode: null,
+  complete: false,
+  gaps: [{ folder: "conversations", reason, count: 1 }],
+});
+
+describe("readMayEndBaseline", () => {
+  it("ends a baseline on a complete read, or one whose only gaps are standing", () => {
+    expect(readMayEndBaseline({ complete: true, gaps: [] })).toBe(true);
+    expect(
+      readMayEndBaseline({ complete: false, gaps: [{ reason: "external_org_unsummarised" }] }),
+    ).toBe(true);
+    expect(
+      readMayEndBaseline({
+        complete: false,
+        gaps: [{ reason: "external_org_unsummarised" }, { reason: "thread_unparsed" }],
+      }),
+    ).toBe(false);
+    // Partial with nothing recorded: nothing proves the gaps are standing ones.
+    expect(readMayEndBaseline({ complete: false, gaps: [] })).toBe(false);
+    expect(readMayEndBaseline({ complete: false, gaps: undefined })).toBe(false);
+  });
+
+  it.each([
+    "external_org_unsummarised",
+    "messages_unparsed",
+    "thread_unparsed",
+    "undated",
+    "list_short",
+  ])("agrees with what coverage calls expected for %s", (reason) => {
+    const [part] = partsOf(partialRead(reason));
+    expect(readMayEndBaseline({ complete: false, gaps: [{ reason }] })).toBe(part?.expected);
   });
 });

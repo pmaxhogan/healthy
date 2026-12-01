@@ -143,6 +143,51 @@ function changeOfRow(row: ItemChangeRow): ItemChange {
   };
 }
 
+/**
+The source table a listing change (`no_longer_listed`, `reappeared`) is
+guarded on: the row must still be in the state this pass read it in.
+*/
+export interface ListingGuard {
+  table: "portal_messages" | "portal_visits";
+  keyColumn: "message_key" | "csn";
+}
+
+interface Guard {
+  clause: string;
+  binds: unknown[];
+}
+
+const REGISTRY_ROW = `SELECT 1 FROM item_registry
+  WHERE health_system_id = ? AND item_type = ? AND item_key = ?`;
+
+/** The condition this pass's view of the item must still hold for it to write anything. */
+function guardFor(
+  decision: Decision,
+  key: readonly [string, string, string],
+  listing: ListingGuard | undefined,
+): Guard {
+  const base: Guard =
+    decision.prior === null
+      ? { clause: `NOT EXISTS (${REGISTRY_ROW})`, binds: [...key] }
+      : {
+          clause: `EXISTS (${REGISTRY_ROW} AND status IS ? AND change_digest IS ?)`,
+          binds: [...key, decision.prior.status, decision.prior.digest],
+        };
+  const kind = decision.event?.kind;
+  if (listing === undefined || (kind !== "reappeared" && kind !== "no_longer_listed")) {
+    return base;
+  }
+  // The table and column come from a closed union, never from input.
+  const listed = `EXISTS (SELECT 1 FROM ${listing.table}
+    WHERE health_system_id = ? AND ${listing.keyColumn} = ? AND state = ?)`;
+  const want = kind === "reappeared" ? "missing" : "active";
+  // A removal may have no registry row (an item registered before the
+  // registry knew it); the listing state alone decides it.
+  return kind === "no_longer_listed"
+    ? { clause: listed, binds: [key[0], key[2], want] }
+    : { clause: `${base.clause} AND ${listed}`, binds: [...base.binds, key[0], key[2], want] };
+}
+
 export function makeItemChangesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
 
@@ -171,6 +216,75 @@ export function makeItemChangesRepo(ctx: Ctx) {
     ];
   };
 
+  /** The registry side of one decision, under the same guard as its log row. */
+  const registryWrites = (
+    decision: Decision,
+    key: readonly [string, string, string],
+    now: number,
+    guard: Guard,
+  ): D1PreparedStatement[] => {
+    const { write } = decision;
+    if (write === null) return [];
+    const changedAt = decision.event === null ? null : now;
+    if (write.mode === "touch") {
+      return [
+        ctx.db
+          .prepare(
+            `INSERT OR IGNORE INTO item_registry
+               (health_system_id, item_type, item_key, group_key, status, change_digest,
+                first_seen_at, last_changed_at)
+             VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
+          )
+          .bind(...key, write.group),
+        ctx.db
+          .prepare(
+            `UPDATE item_registry SET last_changed_at = ?
+              WHERE health_system_id = ? AND item_type = ? AND item_key = ? AND ${guard.clause}`,
+          )
+          .bind(changedAt, ...key, ...guard.binds),
+      ];
+    }
+    if (decision.prior === null) {
+      return [
+        ctx.db
+          .prepare(
+            `INSERT INTO item_registry
+               (health_system_id, item_type, item_key, group_key, status, change_digest,
+                first_seen_at, last_changed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (health_system_id, item_type, item_key) DO NOTHING`,
+          )
+          .bind(
+            ...key,
+            write.group,
+            write.status,
+            write.digest,
+            write.firstSeen ? now : null,
+            changedAt,
+          ),
+      ];
+    }
+    return [
+      ctx.db
+        .prepare(
+          `UPDATE item_registry
+              SET group_key = ?, status = ?, change_digest = ?,
+                  last_changed_at = COALESCE(?, last_changed_at)
+            WHERE health_system_id = ? AND item_type = ? AND item_key = ?
+              AND status IS ? AND change_digest IS ?`,
+        )
+        .bind(
+          write.group,
+          write.status,
+          write.digest,
+          changedAt,
+          ...key,
+          decision.prior.status,
+          decision.prior.digest,
+        ),
+    ];
+  };
+
   return {
     stateStatements,
     parseState,
@@ -190,69 +304,43 @@ export function makeItemChangesRepo(ctx: Ctx) {
       return `${String(CHANGE_DIGEST_REVISION)}:${value}`;
     },
 
-    /** The registry and log statements one decision needs. Put them beside the item's own. */
-    statementsFor(healthSystemId: string, decision: Decision, now: number): D1PreparedStatement[] {
+    /**
+    The log and registry statements one decision needs. Put them in the same
+    group as the item's own write, BEFORE it: every one of them is guarded on
+    the state this pass read (no registry row yet; the registry still holding
+    the status and digest it read; the source row still listed or still
+    missing), so of two overlapping passes that read the same state, only the
+    first to commit logs or writes anything. `listing` names the source table
+    a `no_longer_listed` / `reappeared` is guarded on.
+    */
+    statementsFor(
+      healthSystemId: string,
+      decision: Decision,
+      now: number,
+      listing?: ListingGuard,
+    ): D1PreparedStatement[] {
+      const key = [healthSystemId, decision.type, decision.key] as const;
+      const guard = guardFor(decision, key, listing);
       const out: D1PreparedStatement[] = [];
-      const changedAt = decision.event === null ? null : now;
-      const { write } = decision;
-      if (write?.mode === "upsert") {
-        out.push(
-          ctx.db
-            .prepare(
-              `INSERT INTO item_registry
-                 (health_system_id, item_type, item_key, group_key, status, change_digest,
-                  first_seen_at, last_changed_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT (health_system_id, item_type, item_key) DO UPDATE SET
-                 group_key = excluded.group_key,
-                 status = excluded.status,
-                 change_digest = excluded.change_digest,
-                 last_changed_at = COALESCE(excluded.last_changed_at, item_registry.last_changed_at)`,
-            )
-            .bind(
-              healthSystemId,
-              decision.type,
-              decision.key,
-              write.group,
-              write.status,
-              write.digest,
-              write.firstSeen ? now : null,
-              changedAt,
-            ),
-        );
-      } else if (write?.mode === "touch") {
-        out.push(
-          ctx.db
-            .prepare(
-              `INSERT INTO item_registry
-                 (health_system_id, item_type, item_key, group_key, status, change_digest,
-                  first_seen_at, last_changed_at)
-               VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)
-               ON CONFLICT (health_system_id, item_type, item_key) DO UPDATE SET
-                 last_changed_at = COALESCE(excluded.last_changed_at, item_registry.last_changed_at)`,
-            )
-            .bind(healthSystemId, decision.type, decision.key, write.group, changedAt),
-        );
-      }
       if (decision.event !== null) {
         out.push(
           ctx.db
             .prepare(
               `INSERT INTO item_changes
                  (at, health_system_id, item_type, item_key, kind, status, previous_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+               SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.clause}`,
             )
             .bind(
               now,
-              healthSystemId,
-              decision.type,
-              decision.key,
+              ...key,
               decision.event.kind,
               decision.event.status,
               decision.event.previousStatus,
+              ...guard.binds,
             ),
         );
       }
+      out.push(...registryWrites(decision, key, now, guard));
       return out;
     },
 

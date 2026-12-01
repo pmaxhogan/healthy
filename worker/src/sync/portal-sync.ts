@@ -563,6 +563,7 @@ export async function syncMessages(
     const messages = result.threads.reduce((sum, thread) => sum + thread.messages.length, 0);
     const recorded = await repos.portalMessages.record(healthSystemId, result.threads, {
       complete: result.complete,
+      gaps: result.gaps,
     });
     await repos.portalMessages.markSync(healthSystemId, {
       ok: true,
