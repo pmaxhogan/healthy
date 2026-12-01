@@ -32,11 +32,11 @@ import {
   optional,
   str,
   strings,
-  tiebreakOf,
+  NO_TWINS,
 } from "./pages.ts";
 import { PAGE_NONCE_KEY, PATHS } from "./wire.ts";
 
-import type { PageGap, PageLoad, PagePost } from "./pages.ts";
+import type { PageGap, PageLoad, PagePost, TwinBook } from "./pages.ts";
 
 /** How a standing (repeating) order repeats, as the portal words it. */
 interface StandingInfo {
@@ -50,6 +50,11 @@ interface StandingInfo {
 export interface PortalOrder {
   /** A content digest: see `pages.ts`. */
   identity: string;
+  /**
+  The order's own id in the portal: what pairs it with its stored twin. Read
+  by storage, never stored in the payload.
+  */
+  rowId?: string;
   name: string;
   /** ISO dates. `latestDate` is the portal's "due by". */
   orderedOn?: string;
@@ -168,6 +173,7 @@ function toOrder(
 export async function loadUpcomingOrders(
   post: PagePost,
   nonce: () => string,
+  twins: TwinBook = NO_TWINS,
 ): Promise<PageLoad<PortalOrder>> {
   const answer = await post(PATHS.healthUpkeep, "HealthUpkeep", { [PAGE_NONCE_KEY]: nonce() });
   if (!isRecord(own(answer, "upcomingOrders"))) {
@@ -181,26 +187,18 @@ export async function loadUpcomingOrders(
   for (const [orderKey, order] of keyed(answer, "upcomingOrders")) {
     const row = isRecord(order) ? toOrder(orderKey, order, lookup) : null;
     if (row === null) addGap(gaps, "list", "unparsed");
-    else parsed.push(row);
+    else parsed.push({ ...row, rowId: str(order, "orderId") || orderKey });
   }
+  // Keyed on the order's own row: its name and date. Not the clinician, the
+  // organisation (and so `external`) or the category: each is looked up in a
+  // map the same answer carries, and a lookup that comes back blank once must
+  // not re-key the order. Twins keep the numbers storage remembers, paired by
+  // the order's own id (`identitiesOf`).
   const identities = await identitiesOf(
     "ord",
-    // Keyed on the order's own row: its name and date. Not the clinician, the
-    // organisation (and so `external`) or the category: each is looked up in
-    // a map the same answer carries, and a lookup that comes back blank once
-    // must not re-key the order.
     parsed.map((order) => [order.name, order.orderedOn ?? ""]),
-    // The object's key order is its per-session tokens': twins are numbered by
-    // their own content instead, the looked-up fields left out for the same reason.
-    await Promise.all(
-      parsed.map((order) => {
-        const content: Record<string, unknown> = { ...order };
-        for (const field of ["orderedBy", "organization", "external", "category"]) {
-          Reflect.deleteProperty(content, field);
-        }
-        return tiebreakOf([JSON.stringify(content)]);
-      }),
-    ),
+    parsed.map((order) => order.rowId ?? ""),
+    twins,
   );
   const items = parsed.map((order, index) => ({ identity: identities.at(index) ?? "", ...order }));
   return { items, complete: listComplete(gaps), gaps, requests: 1 };

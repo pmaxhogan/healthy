@@ -58,26 +58,6 @@ function resultAt(instant: string): PagesState {
   return state;
 }
 
-/** The same document twice: only the portal's tokens and the new flag differ. */
-function twins(newFirst: boolean): PagesState {
-  const state = documentsState();
-  const answer = documentsAnswer([{ n: 1 }, { n: 2 }]);
-  const rows = answer.documents as Record<string, unknown>[];
-  for (const row of rows)
-    Object.assign(row, { docDesc: "Twin", date: "2/1/2026", dateRaw: "50001" });
-  const [first, second] = rows;
-  if (first === undefined || second === undefined) throw new Error("no rows");
-  first.new = newFirst;
-  second.new = !newFirst;
-  state.answers.set(PATHS.otherDocuments, answer);
-  return state;
-}
-
-async function unreadIdentity(state: PagesState): Promise<string | undefined> {
-  const done = await load(state);
-  return done.items.find((item) => item.unread === true)?.identity;
-}
-
 describe("loadPortalDocuments: letters", () => {
   it("reads unread from viewed, and author and department from their maps", async () => {
     const state = documentsState({
@@ -281,12 +261,6 @@ describe("loadPortalDocuments: My Documents", () => {
       before.items.map((item) => item.identity),
     );
     expect(after.items.at(1)).not.toHaveProperty("fileExtension");
-  });
-
-  it("numbers identical twins unread first, so a swap in the portal's order moves no flag", async () => {
-    const before = await unreadIdentity(twins(true));
-    expect(before).toMatch(/#1$/u);
-    expect(await unreadIdentity(twins(false))).toBe(before);
   });
 
   it("fewer than 25 documents is complete", async () => {

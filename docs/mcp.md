@@ -1006,18 +1006,21 @@ How the pass stops asking:
 - Every page request has a 20-second deadline (the bound every retried
   upstream call here gets per attempt), headers and body alike; a portal that
   does not answer in time is `portal_unreachable`. The three pages together get
-  90 seconds per health system; details not reached in time are
-  `pass_deadline`, a page not started is simply read next pass.
+  90 seconds per health system, checked before each page and each details
+  call (not between the pages of one paged list, which is read to its end or
+  not at all); details not reached in time are `pass_deadline`, a page not
+  started is simply read next pass.
 - A refusal (`portal_bot_blocked`: a 403, a 429, a challenge page) or a dead
   session stops the pass for that health system at once: no later page and no
   later details call. A page that fails outright on a 5xx or a timeout does
   too (the portal is down). One item's details call meeting a 5xx or a
   timeout stops only that page's remaining details calls (`portal_refused`);
   the next pages' lists are still read. Nothing it did not get to is held back.
-- The item whose call stopped the details gets a strike. Next pass it is tried
-  after every item never tried; a second strike in a row holds it back a day,
-  like an item whose own details fail to parse. So one item that always fails
-  can never stop the rest of the queue, or the other pages.
+- The item whose call met the 5xx or timeout gets a strike (a refusal or a
+  dead session strikes nothing: it says nothing about the item). Next pass it
+  is tried after every item never tried; a second strike in a row holds it
+  back a day, like an item whose own details fail to parse. So one item that
+  always fails can never stop the rest of the queue, or the other pages.
 - A pass whose messages read ended on a refusal, a 5xx, a timeout or a dead
   session asks for no page at all.
 - A page the portal answers with a web page (or a non-200 status) where its JSON
@@ -1072,11 +1075,15 @@ Three rules shape what is there:
   (25) or more shorter than the last complete read, or empty where that read
   was not, is `shorter_than_last` and flags nothing - unless the read before it
   was short in exactly the same way (the same count, the same documents): two
-  reads that agree are taken as the list's truth.
+  reads that agree are taken as the list's truth. An EMPTY read where the last
+  was not (what a session that never reset its position would give, every
+  time) needs agreeing empty reads over at least a day and three passes.
 - **No row is flagged missing on one read.** On all three pages, an item a
   complete read did not return is marked no longer listed only when the next
   complete read agrees (`absence_unconfirmed`, expected, meanwhile); one that
-  comes back in between is never flagged.
+  comes back in between is never flagged. A scan its reopened result no longer
+  lists is confirmed the same way: the result is reopened once more on the
+  next pass, and only a second reopen without it flags it.
 - **A details call that fails is held back a day** for that list entry, so a
   few that always fail cannot use up every pass; they count as
   `details_failed` meanwhile, and `details_stuck` once they have failed (unread
@@ -1091,8 +1098,14 @@ Three rules shape what is there:
   its name and type, same-named results numbered oldest first; a referral its
   number. Never a name looked up in a map the same answer carries, never how
   the portal offers a file, never anything that changes over an item's life.
-  Identical twins are numbered unread first, then in the portal's order
-  (stable pass to pass), so a swap in that order never moves an unread flag.
+  Items identical in all of that are twins, told apart by a number
+  (`#1`, `#2`, ...) that is assigned once and remembered, never recomputed
+  from anything that can change: each row is paired with its stored twin by
+  the portal's own id for it (a document's, a letter's, a result's or an
+  order's id), the rest oldest first, and a new twin always takes the next
+  free number. So reading one of two twins, a new twin arriving, an old one
+  leaving, a list reordered, or a new session's ids never moves another
+  twin's identity, its flags or its file.
 - **One blank read is not a change.** A live read has returned a My Documents
   row with its extension blank and its download-only flag flipped for one
   call. A field a read leaves blank where the stored copy has a value keeps the
@@ -1119,22 +1132,22 @@ plain `meaning`, `expected` (a known limitation of the portal, not a fault) and,
 for a problem that has lasted three days on the same items, `standing: true`
 (still a problem, but no longer holding change tracking's baseline):
 
-| Reason                | Meaning                                                                            | expected | standing |
-| --------------------- | ---------------------------------------------------------------------------------- | -------- | -------- |
-| `unparsed`            | Rows the portal sent that could not be read; the list is not complete.             | no       |          |
-| `unparsed_standing`   | The same, in every read for three days or more.                                    | no       | yes      |
-| `part_failed`         | A part could not be read at all, or its paging repeated rows.                      | no       |          |
-| `part_unavailable`    | A part answered with a web page where its data belongs.                            | no       |          |
-| `paging_unverified`   | The list may go on past what was read.                                             | no       |          |
-| `shorter_than_last`   | My Documents a page or more shorter than the last complete read (first time).      | no       |          |
-| `absence_unconfirmed` | Rows missing from a complete read, flagged only if the next complete read agrees.  | yes      |          |
-| `details_failed`      | Items whose details failed; each keeps what was stored, tried again a day later.   | no       |          |
-| `details_stuck`       | The same, for items failing (unread since) for three days or more.                 | no       | yes      |
-| `session_ended`       | The session ended while details were being read; the rest wait a pass.             | no       |          |
-| `portal_refused`      | The portal refused or failed a details call; this page's details stopped.          | no       |          |
-| `pass_deadline`       | The pass ran out of time for this health system before these details.              | no       |          |
-| `backfill_pending`    | Details waiting their turn at the pace (10 referrals, 15 results a pass).          | yes      |          |
-| `unread_not_opened`   | Test results the portal marks unread are never opened, so their scans are unknown. | yes      |          |
+| Reason                | Meaning                                                                                      | expected | standing |
+| --------------------- | -------------------------------------------------------------------------------------------- | -------- | -------- |
+| `unparsed`            | Rows the portal sent that could not be read; the list is not complete.                       | no       |          |
+| `unparsed_standing`   | The same, in every read for three days or more (a page's clock: one clean read restarts it). | no       | yes      |
+| `part_failed`         | A part could not be read at all, or its paging repeated rows.                                | no       |          |
+| `part_unavailable`    | A part answered with a web page where its data belongs.                                      | no       |          |
+| `paging_unverified`   | The list may go on past what was read.                                                       | no       |          |
+| `shorter_than_last`   | My Documents a page or more shorter than the last complete read (first time).                | no       |          |
+| `absence_unconfirmed` | Rows missing from a complete read, flagged only if the next complete read agrees.            | yes      |          |
+| `details_failed`      | Items whose details failed; each keeps what was stored, tried again a day later.             | no       |          |
+| `details_stuck`       | The same, for items failing (unread since) for three days or more.                           | no       | yes      |
+| `session_ended`       | The session ended while details were being read; the rest wait a pass.                       | no       |          |
+| `portal_refused`      | The portal refused or failed a details call; this page's details stopped.                    | no       |          |
+| `pass_deadline`       | The pass ran out of time for this health system before these details.                        | no       |          |
+| `backfill_pending`    | Details waiting their turn at the pace (10 referrals, 15 results a pass).                    | yes      |          |
+| `unread_not_opened`   | Test results the portal marks unread are never opened, so their scans are unknown.           | yes      |          |
 
 `coverage` is `portal_referrals` / `portal_orders` / `portal_documents` per
 health system, in the usual vocabulary: `not_applicable` (`reason:

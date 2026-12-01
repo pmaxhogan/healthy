@@ -245,9 +245,13 @@ describe("portal page storage", () => {
     const second = order({ identity: "ord:two#1", name: "SECOND PANEL" });
     await storeOrders(repos, healthSystemId, [order(), second]);
 
-    // One complete read that misses it only counts; the second that agrees flags it.
-    const once = await storeOrders(repos, healthSystemId, [order()]);
-    expect(once).toMatchObject({ missing: 0, pending: 1 });
+    // One complete read that misses it only counts, and says so; the second
+    // that agrees flags it.
+    const read = pageLoad([order()]);
+    const planned = await repos.portalPages.planOrders(healthSystemId, read);
+    await repos.portalPages.commit(planned.groups.map((group) => group.statements));
+    expect(planned.report).toMatchObject({ missing: 0, pending: 1 });
+    expect(read.gaps).toContainEqual({ part: "list", reason: "absence_unconfirmed", count: 1 });
     const gone = await storeOrders(repos, healthSystemId, [order()]);
 
     expect(gone.missing).toBe(1);
@@ -338,6 +342,7 @@ describe("portal page storage", () => {
           {
             identity: RESULT,
             listDigest: "r-1",
+            rowId: "",
             detailed: false,
             scans: 0,
             failure: "portal_parse_failed",
@@ -366,7 +371,7 @@ describe("portal page storage", () => {
   it("keeps a result's scans until the result leaves the list or is reopened without them", async () => {
     const repos = testRepos();
     const healthSystemId = await seedHealthSystem(repos);
-    const first = { identity: "res:a#1", listDigest: "r-1", detailed: true, scans: 2 };
+    const first = { identity: "res:a#1", listDigest: "r-1", rowId: "", detailed: true, scans: 2 };
     await storeDocuments(repos, healthSystemId, load([scan(1), scan(2)], [first]));
 
     const plan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
@@ -381,7 +386,9 @@ describe("portal page storage", () => {
     );
     expect(quiet.missing).toBe(0);
 
-    // Reopened with one scan, twice: the other is flagged on the second.
+    // Reopened with one scan: the other is only counted, and the result is
+    // left to be reopened once more -- the plan says so, which is what makes
+    // the second reopen happen at all.
     const reopen = () =>
       storeDocuments(
         repos,
@@ -389,9 +396,14 @@ describe("portal page storage", () => {
         load([scan(1)], [{ ...first, detailed: true, scans: 1 }]),
       );
     const reopenedOnce = await reopen();
-    expect(reopenedOnce.missing).toBe(0);
+    expect(reopenedOnce).toMatchObject({ missing: 0, pending: 1 });
+    const replan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    expect(await replan.state("res:a#1", "r-1")).toBe("open");
+    // The second reopen agrees: flagged, and the result is settled again.
     const reopenedTwice = await reopen();
     expect(reopenedTwice.missing).toBe(1);
+    const settled = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    expect(await settled.state("res:a#1", "r-1")).toBe("known");
 
     // Gone from two complete lists: the rest are flagged too.
     await storeDocuments(repos, healthSystemId, load([], []));
@@ -412,7 +424,10 @@ describe("portal page storage", () => {
     await storeDocuments(
       repos,
       healthSystemId,
-      load([scan(1)], [{ identity: "res:a#1", listDigest: "r-1", detailed: true, scans: 1 }]),
+      load(
+        [scan(1)],
+        [{ identity: "res:a#1", listDigest: "r-1", rowId: "", detailed: true, scans: 1 }],
+      ),
     );
     await repos.portalPages.commit([
       [
@@ -541,28 +556,36 @@ describe("My Documents, paged by a position the session keeps", () => {
   // A live check showed the reset IS honored; these keep a session that did not
   // from flagging anything on its first short read, and show that a short read
   // repeated exactly is then taken as the list's truth (`judgeShortfall`).
-  it("refuses a first short read from a position that did not reset (a list over a page)", async () => {
-    const repos = testRepos({ now: clock().now });
+  it("refuses empty reads from a position that did not reset, until a day and three passes agree", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
     const healthSystemId = await seedHealthSystem(repos);
     const portal: SessionPortal = { documents: numbered(60), position: 0, resetHonored: false };
     await storeRead(repos, healthSystemId, await readFrom(portal));
 
-    const { read, report } = await storeRead(repos, healthSystemId, await readFrom(portal));
-    expect(read.partComplete.document).toBe(false);
-    expect(read.gaps).toContainEqual({
-      part: "my_documents",
-      reason: "shorter_than_last",
-      count: 1,
-    });
-    expect(report.removals).toStrictEqual([]);
+    // Hourly passes on a session whose position never resets: every one empty.
+    for (let pass = 0; pass < 3; pass++) {
+      time.advance(3600);
+      const { read, report } = await storeRead(repos, healthSystemId, await readFrom(portal));
+      expect(read.items).toHaveLength(0);
+      expect(read.partComplete.document).toBe(false);
+      expect(read.gaps).toContainEqual({
+        part: "my_documents",
+        reason: "shorter_than_last",
+        count: 1,
+      });
+      expect(report.removals).toStrictEqual([]);
+    }
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
     const [sync] = await repos.portalPages.listSync();
     expect(sync).toMatchObject({ complete: false, documentsCount: 60 });
 
-    // The same short read again agrees with it: accepted, but nothing is
-    // flagged before one more complete read agrees on each absence.
-    const again = await storeRead(repos, healthSystemId, await readFrom(portal));
-    expect(again.read.partComplete.document).toBe(true);
-    expect(again.report.removals).toStrictEqual([]);
+    // Still empty a day later: accepted, but nothing flagged before one more
+    // complete read agrees on each absence.
+    time.advance(24 * 3600);
+    const late = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(late.read.partComplete.document).toBe(true);
+    expect(late.report.removals).toStrictEqual([]);
     expect(await missingDocuments(repos, healthSystemId)).toBe(0);
   });
 
@@ -679,7 +702,7 @@ describe("a details call that keeps stopping the pass", () => {
     const repos = testRepos({ now: time.now });
     const healthSystemId = await seedHealthSystem(repos);
     const struck = referral({ detailsStopper: "portal_unreachable" });
-    const result = { identity: RESULT, listDigest: "r-1", detailed: false, scans: 0 };
+    const result = { identity: RESULT, listDigest: "r-1", rowId: "", detailed: false, scans: 0 };
 
     await storeReferrals(repos, healthSystemId, [struck]);
     await storeDocuments(
@@ -766,5 +789,128 @@ describe("a My Documents list that really got shorter", () => {
     // And the normal rule: one more complete read that agrees flags the 30 gone.
     const third = await storeRead(repos, healthSystemId, await readFrom(portal));
     expect(third.report.missing).toBe(30);
+  });
+});
+
+/** One My Documents row of a content-identical pair: only its own ids and flags differ. */
+function twinRow(
+  n: number,
+  options: { isNew?: boolean; ids?: string } = {},
+): Record<string, unknown> {
+  const [row = {}] = documentsAnswer([{ n, isNew: options.isNew ?? false, docDesc: "Twin" }])
+    .documents as Record<string, unknown>[];
+  const ids = options.ids ?? String(n);
+  return {
+    ...row,
+    dcsID: `WP-24dcs-${ids}-24x`,
+    docID: `WP-24doc-${ids}-24x`,
+    date: "2/1/2026",
+    dateRaw: "50001",
+  };
+}
+
+/** A portal that lists exactly these My Documents rows, newest first, and nothing else. */
+function listing(rows: () => Record<string, unknown>[]): PagePost {
+  return (path) =>
+    Promise.resolve(
+      path === PATHS.otherDocuments
+        ? { documents: rows() }
+        : (EMPTY_ANSWERS.get(path) ?? EMPTY_RESULTS),
+    );
+}
+
+async function readTwins(repos: Repos, healthSystemId: string, rows: Record<string, unknown>[]) {
+  const twins = await repos.portalPages.twinBook(healthSystemId, "documents");
+  const load = await loadPortalDocuments(
+    listing(() => rows),
+    () => NONCE,
+    undefined,
+    twins,
+  );
+  return storeRead(repos, healthSystemId, load);
+}
+
+/** Each stored document's key with its row ref and unread flag. */
+async function twinState(repos: Repos) {
+  const { results } = await repos.ctx.db
+    .prepare(
+      "SELECT document_key, row_ref, unread, state FROM portal_documents ORDER BY document_key",
+    )
+    .all<{ document_key: string; row_ref: string | null; unread: number; state: string }>();
+  return results;
+}
+
+async function loggedKinds(repos: Repos): Promise<string[]> {
+  const { results } = await repos.ctx.db
+    .prepare("SELECT kind FROM item_changes ORDER BY seq")
+    .all<{ kind: string }>();
+  return results.map((row) => row.kind);
+}
+
+async function twinBaseline() {
+  const time = clock();
+  const repos = testRepos({ now: time.now });
+  const healthSystemId = await seedHealthSystem(repos);
+  // B is newer (listed first) and unread; A older and read.
+  await readTwins(repos, healthSystemId, [twinRow(2, { isNew: true }), twinRow(1)]);
+  time.advance(3600);
+  return { repos, healthSystemId, time, before: await twinState(repos) };
+}
+
+describe("content-identical twins keep their identities", () => {
+  it("when the owner reads one: no swap, nothing logged", async () => {
+    const { repos, healthSystemId, before } = await twinBaseline();
+    await readTwins(repos, healthSystemId, [twinRow(2), twinRow(1)]);
+    const after = await twinState(repos);
+    expect(after.map((row) => row.row_ref)).toStrictEqual(before.map((row) => row.row_ref));
+    expect(after.map((row) => row.unread)).toStrictEqual([0, 0]);
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+  });
+
+  it("when a new unread twin arrives at the top: exactly one new, the others untouched", async () => {
+    const { repos, healthSystemId, before } = await twinBaseline();
+    await readTwins(repos, healthSystemId, [
+      twinRow(3, { isNew: true }),
+      twinRow(2, { isNew: true }),
+      twinRow(1),
+    ]);
+    const after = await twinState(repos);
+    expect(after).toHaveLength(3);
+    for (const row of before) expect(after).toContainEqual(row);
+    expect(await loggedKinds(repos)).toStrictEqual(["new"]);
+  });
+
+  it("when the oldest twin leaves: only its identity is absent, the other keeps its own", async () => {
+    const { repos, healthSystemId, before } = await twinBaseline();
+    const { report } = await readTwins(repos, healthSystemId, [twinRow(2, { isNew: true })]);
+    expect(report.pending).toBe(1);
+    const after = await twinState(repos);
+    expect(after.map((row) => row.row_ref)).toStrictEqual(before.map((row) => row.row_ref));
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+  });
+
+  it("when one read blanks a field, or the two swap places: nothing moves", async () => {
+    const { repos, healthSystemId, before } = await twinBaseline();
+    const blank = { ...twinRow(1), docExt: "", downloadOnly: true };
+    await readTwins(repos, healthSystemId, [twinRow(2, { isNew: true }), blank]);
+    await readTwins(repos, healthSystemId, [twinRow(1), twinRow(2, { isNew: true })]);
+    expect(await twinState(repos)).toStrictEqual(before);
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+  });
+
+  it("when every row id rotates in a new session: no new, nothing missing", async () => {
+    const { repos, healthSystemId, before } = await twinBaseline();
+    const { report } = await readTwins(repos, healthSystemId, [
+      twinRow(2, { isNew: true, ids: "x2" }),
+      twinRow(1, { ids: "x1" }),
+    ]);
+    expect(report).toMatchObject({ written: 0, missing: 0, pending: 0 });
+    const after = await twinState(repos);
+    // Paired oldest first: each identity keeps its own flag, and takes the new id.
+    expect(after.map((row) => [row.document_key, row.unread])).toStrictEqual(
+      before.map((row) => [row.document_key, row.unread]),
+    );
+    expect(after.map((row) => row.row_ref)).not.toStrictEqual(before.map((row) => row.row_ref));
+    expect(await loggedKinds(repos)).toStrictEqual([]);
   });
 });

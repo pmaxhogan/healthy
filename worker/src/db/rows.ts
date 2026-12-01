@@ -508,6 +508,8 @@ export interface PortalPageSyncRow {
   documents_count: number | null;
   short_count: number | null;
   short_digest: string | null;
+  short_since: number | null;
+  short_passes: number;
   unparsed_since: number | null;
   unavailable_streak: number;
   unavailable_since: number | null;

@@ -12,7 +12,9 @@ looked up in a map the same answer carries, never how the portal offers it,
 never anything that changes over the item's life. A document: type,
 description, date. A letter: date, reason, raw department and author ids. An
 order: name, date. A test result (whose scans are `<result>/scan<n>`): name and
-type, same-named results numbered oldest first. A referral: its number.
+type. A referral: its number. Items identical in all of that are twins, whose
+numbers are assigned once and remembered (`pairTwins`, paired by the row's
+own id in the portal, kept as `row_ref`).
 
 ### Digests
 
@@ -94,13 +96,14 @@ export function referralDigestInput(referral: PortalReferral): string {
       "detailsStopper",
       "detailed",
       "authorizationVisible",
+      "rowId",
     ]),
   );
 }
 
 /** What an upcoming order's change digest is taken over. */
 export function orderDigestInput(order: PortalOrder): string {
-  return canonicalJson(without(order, ["identity"]));
+  return canonicalJson(without(order, ["identity", "rowId"]));
 }
 
 /** What a document's change digest is taken over: see the module comment. */
@@ -114,6 +117,7 @@ export function documentDigestInput(document: PortalDocument): string {
       "downloadOnly",
       "previewOnly",
       "external",
+      "rowId",
     ]),
   );
 }

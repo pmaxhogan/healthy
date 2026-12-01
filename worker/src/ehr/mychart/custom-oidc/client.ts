@@ -332,9 +332,9 @@ export function createCustomOidcClient(deps: CustomOidcClientDeps): PortalClient
     loadMessages: () => classic.loadMessages(),
     loadMessageAttachment: (handle) => classic.loadMessageAttachment(handle),
     // The list pages, likewise: classic-session JSON behind the same bridge.
-    loadReferrals: (plan) => classic.loadReferrals(plan),
-    loadUpcomingOrders: () => classic.loadUpcomingOrders(),
-    loadPortalDocuments: (plan) => classic.loadPortalDocuments(plan),
+    loadReferrals: (plan, twins) => classic.loadReferrals(plan, twins),
+    loadUpcomingOrders: (twins) => classic.loadUpcomingOrders(twins),
+    loadPortalDocuments: (plan, twins) => classic.loadPortalDocuments(plan, twins),
     isSessionAlive: (): Promise<boolean> => classic.isSessionAlive(),
     jar,
   };

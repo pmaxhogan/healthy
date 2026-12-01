@@ -44,6 +44,7 @@ import { AppError, isAppError } from "../../lib/errors.ts";
 
 import {
   DetailPace,
+  NO_TWINS,
   OPEN_EVERYTHING,
   addGap,
   detailOrder,
@@ -61,7 +62,15 @@ import {
 } from "./pages.ts";
 import { PAGE_NONCE_KEY, PATHS } from "./wire.ts";
 
-import type { DetailPlan, DetailState, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
+import type {
+  DetailPlan,
+  DetailState,
+  Json,
+  PageGap,
+  PageLoad,
+  PagePost,
+  TwinBook,
+} from "./pages.ts";
 
 export type PortalDocumentKind = "letter" | "document" | "result_scan";
 
@@ -121,12 +130,20 @@ export interface PortalDocument {
   /** For a result scan: true when the result is another organisation's. */
   external: boolean;
   handle?: PortalDocumentHandle;
+  /**
+  The row's own id in the portal (a letter's id, a My Documents row's
+  `dcsID|docID`): what pairs it with its stored twin. Read by storage, never
+  stored in the payload.
+  */
+  rowId?: string;
 }
 
 /** One listed test result, and what this load did about it. */
 interface ResultSighting {
   identity: string;
   listDigest: string;
+  /** The result's own key in the portal: what pairs it with its stored twin. */
+  rowId: string;
   /** True when this load opened it, so its scans in `items` are all it has. */
   detailed: boolean;
   scans: number;
@@ -147,7 +164,11 @@ const MY_DOCUMENTS_PAGE = 25;
 
 // --- letters ---------------------------------------------------------------------
 
-async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocument[]> {
+async function loadLetters(
+  post: PagePost,
+  gaps: PageGap[],
+  twins: TwinBook,
+): Promise<PortalDocument[]> {
   const answer = await post(PATHS.lettersList, "LettersList", {});
   const list = own(answer, "letters");
   if (!Array.isArray(list)) {
@@ -167,9 +188,7 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
   // Keyed on the letter's own row only: its date, reason and the raw
   // department and author ids it carries. Their NAMES come from maps the same
   // answer carries, and a lookup that comes back blank once must not re-key
-  // it. Twins are numbered unread first, then in the portal's order (stable
-  // pass to pass), so whichever of two identical letters is unread, the same
-  // number is: a swap in the portal's order moves no unread flag.
+  // it. Twins keep the numbers storage remembers (`identitiesOf`).
   const identities = await identitiesOf(
     "let",
     rows.map(({ letter }) => [
@@ -178,7 +197,8 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
       str(letter, "depId"),
       str(letter, "empId"),
     ]),
-    rows.map(({ letter }) => (own(letter, "viewed") === false ? "0" : "1")),
+    rows.map(({ letter }) => letterRowId(letter)),
+    twins,
   );
   return rows.map(({ letter, author, department }, index) => {
     const viewed = own(letter, "viewed");
@@ -191,6 +211,7 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
       ...optional("author", author),
       ...optional("department", department),
       external: false,
+      ...optional("rowId", letterRowId(letter)),
       handle: {
         ...optional("letterId", str(letter, "hnoId")),
         ...optional("csn", str(letter, "csn")),
@@ -216,6 +237,7 @@ function myDocument(entry: Json, identity: string): PortalDocument {
     ...(bool(entry, "onlyAllowedPreview") && { previewOnly: true }),
     ...(bool(entry, "pendingRequiredSignatures") && { signaturePending: true }),
     external: false,
+    ...optional("rowId", documentRowId(entry)),
     handle: {
       ...optional("dcsId", str(entry, "dcsID")),
       ...optional("docId", str(entry, "docID")),
@@ -238,6 +260,18 @@ async function documentsPage(
     });
   }
   return { entries: records(answer, "documents"), sent: list.length };
+}
+
+/** A letter's own id in the portal: what pairs it with its stored twin. */
+function letterRowId(letter: unknown): string {
+  return str(letter, "hnoId");
+}
+
+/** A My Documents row's own id in the portal, or "" when it names none. */
+function documentRowId(entry: unknown): string {
+  const dcs = str(entry, "dcsID");
+  const doc = str(entry, "docID");
+  return dcs === "" && doc === "" ? "" : `${dcs}|${doc}`;
 }
 
 /**
@@ -288,19 +322,23 @@ async function allDocuments(post: PagePost, gaps: PageGap[]): Promise<Json[]> {
   }
 }
 
-async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalDocument[]> {
+async function loadMyDocuments(
+  post: PagePost,
+  gaps: PageGap[],
+  twins: TwinBook,
+): Promise<PortalDocument[]> {
   const entries = await allDocuments(post, gaps);
   // Keyed on what the document is, never on how the portal offers it: a live
   // read has returned a row's extension blank (and its download-only flag
   // flipped) for one call, so `docExt` and the offer flags are in neither the
   // key nor the twins' numbering (`worker/src/db/portal-page-changes.ts`
-  // `steadyDocument` keeps the last known values instead). Twins are numbered
-  // unread first, then in the portal's order (stable pass to pass), so a swap
-  // in that order moves no unread flag from one to the other.
+  // `steadyDocument` keeps the last known values instead). Twins keep the
+  // numbers storage remembers (`identitiesOf`).
   const identities = await identitiesOf(
     "doc",
     entries.map((entry) => [str(entry, "docType"), str(entry, "docDesc"), str(entry, "dateRaw")]),
-    entries.map((entry) => (own(entry, "new") === true ? "0" : "1")),
+    entries.map((entry) => documentRowId(entry)),
+    twins,
   );
   return entries.map((entry, index) => myDocument(entry, identities.at(index) ?? ""));
 }
@@ -558,16 +596,18 @@ async function loadResultScans(
   nonce: () => string,
   plan: DetailPlan,
   gaps: PageGap[],
+  twins: TwinBook,
 ): Promise<ScanPass> {
   const listed = await listResults(post, gaps);
   // Keyed on the result's name and type, never its prioritized instant (which
-  // can move when a result is finalised, and would re-key every scan of it):
-  // same-named results are numbered oldest first, so a new one takes the next
-  // number and the others keep theirs.
+  // can move when a result is finalised, or come back blank once): same-named
+  // results keep the numbers storage remembers (`identitiesOf`), paired by the
+  // result's own key.
   const identities = await identitiesOf(
     "res",
     listed.map((result) => [result.name, result.type ?? ""]),
-    listed.map((result) => result.date ?? ""),
+    listed.map((result) => result.token),
+    twins,
   );
   const pass: ScanPass = { items: [], sightings: [], stopped: null };
   const pace = new DetailPace(plan.pace, gaps, "result_details", plan.expired);
@@ -578,6 +618,7 @@ async function loadResultScans(
     pass.sightings.push({
       identity: identities.at(index) ?? "",
       listDigest: result.listDigest,
+      rowId: result.token,
       detailed: false,
       scans: 0,
     });
@@ -639,6 +680,7 @@ export async function loadPortalDocuments(
   portalPost: PagePost,
   nonce: () => string,
   plan: DetailPlan = OPEN_EVERYTHING,
+  twins: TwinBook = NO_TWINS,
 ): Promise<PortalDocumentsLoad> {
   let requests = 0;
   const post: PagePost = (path, label, body) => {
@@ -646,9 +688,9 @@ export async function loadPortalDocuments(
     return portalPost(path, label, body);
   };
   const gaps: PageGap[] = [];
-  const letters = await part("letters", gaps, () => loadLetters(post, gaps));
-  const documents = await part("my_documents", gaps, () => loadMyDocuments(post, gaps));
-  const scans = await part("results", gaps, () => loadResultScans(post, nonce, plan, gaps));
+  const letters = await part("letters", gaps, () => loadLetters(post, gaps, twins));
+  const documents = await part("my_documents", gaps, () => loadMyDocuments(post, gaps, twins));
+  const scans = await part("results", gaps, () => loadResultScans(post, nonce, plan, gaps, twins));
   if (letters === null && documents === null && scans === null && unavailableEverywhere(gaps)) {
     // Not one part of the page is offered: the page's failure, not three gaps.
     throw new AppError("portal_parse_failed", "no part of the documents page answered with JSON", {

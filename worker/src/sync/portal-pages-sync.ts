@@ -63,7 +63,7 @@ import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 
 import type { PlannedItems } from "../db/repos/portal-page-items.ts";
-import type { PortalPageSync } from "../db/repos/portal-pages.ts";
+import type { PortalPageSync, ShortRead } from "../db/repos/portal-pages.ts";
 import type { PortalPage } from "../db/rows.ts";
 import type { PageLoad } from "../ehr/mychart/index.ts";
 import type { PortalSession } from "./portal-signin.ts";
@@ -77,10 +77,16 @@ export const RESULT_DETAILS_PER_PASS = 15;
 /**
 The time one health system's three pages may take in one pass. A steady pass
 is about a dozen requests of a second or two each; 90 seconds is that several
-times over, and caps a slow portal that keeps answering (every request is
-bounded on its own, at 20 seconds) at a minute and a half plus the one request
-in flight. What is not reached is read next pass: details as `pass_deadline`,
-a page not started not at all (its sync row says when it was last read).
+times over. It is checked before each page and each details call, so a slow
+portal that keeps answering (every request bounded on its own, at 20 seconds)
+stops there; the pages of one paged list (My Documents, the results) are not
+cut mid-list -- a list is read to its end or not at all -- so a long list can
+run past it. What is not reached is read next pass: details as
+`pass_deadline`, a page not started not at all (its sync row says when).
+
+The standing clock for unparseable rows (`standUnparsed`) is the page's, not a
+row's: rows that cannot be parsed have no identity to track, so a new one
+inherits the running clock and one clean read restarts it.
 */
 const PAGE_PASS_SECONDS = 90;
 
@@ -91,7 +97,7 @@ interface PageRead {
   /** The documents page's My Documents count, for the sync row (see `planDocuments`). */
   documentsCount?: number | null;
   /** The documents page's short read waiting for a second to agree (see `planDocuments`). */
-  short?: { count: number; digest: string } | null;
+  short?: ShortRead | null;
   /** When this run of reads with unparseable rows began (see `standUnparsed`). */
   unparsedSince: number | null;
 }
@@ -256,7 +262,8 @@ function pageReaders(
         ? null
         : async () => {
             const plan = await pages.referralDetailPlan(healthSystemId, REFERRAL_DETAILS_PER_PASS);
-            const load = await loadReferrals({ ...plan, expired });
+            const twins = await pages.twinBook(healthSystemId, "referrals");
+            const load = await loadReferrals({ ...plan, expired }, twins);
             const unparsedSince = standUnparsed(load, synced.get("referrals"), ctx.now());
             return {
               load,
@@ -270,7 +277,7 @@ function pageReaders(
       loadUpcomingOrders === undefined
         ? null
         : async () => {
-            const load = await loadUpcomingOrders();
+            const load = await loadUpcomingOrders(await pages.twinBook(healthSystemId, "orders"));
             const unparsedSince = standUnparsed(load, synced.get("orders"), ctx.now());
             return { load, planned: await pages.planOrders(healthSystemId, load), unparsedSince };
           },
@@ -281,7 +288,8 @@ function pageReaders(
         ? null
         : async () => {
             const plan = await pages.resultDetailPlan(healthSystemId, RESULT_DETAILS_PER_PASS);
-            const load = await loadPortalDocuments({ ...plan, expired });
+            const twins = await pages.twinBook(healthSystemId, "documents");
+            const load = await loadPortalDocuments({ ...plan, expired }, twins);
             const unparsedSince = standUnparsed(load, synced.get("documents"), ctx.now());
             const { documentsCount, short, ...planned } = await pages.planDocuments(
               healthSystemId,

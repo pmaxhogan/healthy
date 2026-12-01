@@ -79,6 +79,11 @@ export interface PageItemInput<P> {
   read names different ones (`PageItemSpec.handles`).
   */
   handle?: unknown;
+  /**
+  The portal's own id for the row, as this read named it, or absent: stored
+  as a keyed digest (`row_ref`) so its twin numbering survives the next read.
+  */
+  rowId?: string | undefined;
 }
 
 export interface PageItemSpec {
@@ -111,6 +116,8 @@ export interface KnownItem {
   absentReads: number;
   /** The keyed digest of its stored handles, or null (none, or the table keeps none). */
   handleDigest: string | null;
+  /** The keyed digest of the row id it was last seen with (`row_ref`), or null. */
+  rowRef: string | null;
   payloadEnc: string;
 }
 
@@ -132,6 +139,8 @@ interface PageItemReport {
   missing: number;
   /** Rows not returned that wait for a second complete read before being flagged. */
   pending: number;
+  /** Their keys. */
+  pendingKeys: string[];
   /** Unchanged rows whose fetch handles were refreshed. */
   handles: number;
   /** One per item this read returned. */
@@ -188,6 +197,18 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   const aad = (healthSystemId: string, key: string): string =>
     aadFor(spec.table, "payload_enc", `${healthSystemId}:${key}`);
 
+  /** The keyed digest a row id is stored as: the same for every row of the table. */
+  const refOf = (healthSystemId: string, rowId: string): Promise<string> =>
+    blinder.digest(`${spec.table}.row_ref`, `${healthSystemId}\u{0}${rowId}`);
+
+  const rowRefOf = (
+    healthSystemId: string,
+    item: PageItemInput<unknown>,
+  ): Promise<string | null> =>
+    item.rowId === undefined || item.rowId === ""
+      ? Promise.resolve(null)
+      : refOf(healthSystemId, item.rowId);
+
   const keyOf = (healthSystemId: string, identity: string): Promise<string> =>
     blinder.id(`${spec.table}.key`, `${healthSystemId}\u{0}${identity}`);
 
@@ -214,6 +235,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       "t.state",
       "t.first_party",
       "t.fetched_at",
+      "t.row_ref",
       ...own.map((column) => `t.${column}`),
       "t.payload_enc",
     ].join(", ");
@@ -241,6 +263,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         absentReads: typeof cell("absent_reads") === "number" ? Number(cell("absent_reads")) : 0,
         handleDigest:
           typeof cell("handle_digest") === "string" ? String(cell("handle_digest")) : null,
+        rowRef: typeof cell("row_ref") === "string" ? String(cell("row_ref")) : null,
         payloadEnc: String(cell("payload_enc")),
       });
     }
@@ -292,6 +315,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       item.values[index] ?? null,
     ]);
     if (spec.confirmAbsence !== undefined) extra.push(["absent_reads", 0]);
+    extra.push(["row_ref", await rowRefOf(healthSystemId, item)]);
     if (spec.handles === true) {
       extra.push(
         ["handle_digest", await handleDigestOf(healthSystemId, key, item)],
@@ -345,6 +369,12 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       binds.push(now);
     }
     if (prior.absentReads > 0) sets.push("absent_reads = 0");
+    const ref = await rowRefOf(healthSystemId, item);
+    if (ref !== null && ref !== prior.rowRef) {
+      // The row id this read paired the item with (`pairTwins`): a new session's.
+      sets.push("row_ref = ?");
+      binds.push(ref);
+    }
     let handle = false;
     if (spec.handles === true && item.handle !== undefined) {
       const digest = await handleDigestOf(healthSystemId, prior.key, item);
@@ -436,6 +466,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     if (spec.confirmAbsence?.(row) === true && row.absentReads < 1) {
       // The first complete read to disagree: counted, not flagged.
       report.pending += 1;
+      report.pendingKeys.push(row.key);
       return { key: row.key, statements: [markAbsent(healthSystemId, row.key)] };
     }
     report.removals.push(row.key);
@@ -445,6 +476,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
 
   return {
     keyOf,
+    refOf,
     known,
     knownStatement,
     parseKnown,
@@ -506,6 +538,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         unchanged: 0,
         missing: 0,
         pending: 0,
+        pendingKeys: [],
         handles: 0,
         observations: [],
         removals: [],
@@ -548,6 +581,22 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
           ? [changes.trackingStatement(healthSystemId, spec.itemType, now)]
           : [];
       return { groups, tracking, report };
+    },
+
+    /**
+    The stored rows' keys and row refs, for numbering twins
+    (`worker/src/ehr/mychart/pages.ts` `pairTwins`): a light read, no payloads.
+    */
+    async refs(healthSystemId: string): Promise<Map<string, string | null>> {
+      const rows = await all<{ item_key: string; row_ref: string | null }>(
+        ctx.db
+          .prepare(
+            `SELECT ${keyColumn} AS item_key, row_ref FROM ${spec.table}
+              WHERE health_system_id = ?`,
+          )
+          .bind(healthSystemId),
+      );
+      return new Map(rows.map((row) => [row.item_key, row.row_ref]));
     },
 
     /**

@@ -30,6 +30,12 @@
 -- change detection needs it -- a referral's `status` word ('open', 'closed',
 -- 'code_<digits>' or 'unknown'), a document's `kind` and `unread` flag.
 --
+-- `row_ref` (every item table, and the result checks) is a keyed digest of the
+-- portal's own id for the row (a document's dcsID|docID, a letter's id, an
+-- order's id, a result's key): how two content-identical twins keep their
+-- numbers from one read to the next (worker/src/ehr/mychart/pages.ts
+-- `pairTwins`). A blind, never the id itself.
+--
 -- Rows are kept until the health system is deleted: an item is part of the record.
 CREATE TABLE portal_referrals (
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
@@ -55,6 +61,7 @@ CREATE TABLE portal_referrals (
   missing_since    INTEGER,
   absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
+  row_ref          TEXT,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, referral_key),
   CHECK (state IN ('active', 'missing')),
@@ -71,6 +78,7 @@ CREATE TABLE portal_orders (
   missing_since    INTEGER,
   absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
+  row_ref          TEXT,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, order_key),
   CHECK (state IN ('active', 'missing')),
@@ -105,6 +113,7 @@ CREATE TABLE portal_documents (
   fetched_at       INTEGER NOT NULL,
   handle_digest    TEXT,
   handle_enc       TEXT,
+  row_ref          TEXT,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, document_key),
   CHECK (kind IN ('letter', 'document', 'result_scan')),
@@ -134,6 +143,7 @@ CREATE TABLE portal_result_checks (
   -- this result's details first failed without being read since.
   strikes          INTEGER NOT NULL DEFAULT 0,
   failing_since    INTEGER,
+  row_ref          TEXT,
   PRIMARY KEY (health_system_id, result_key)
 );
 
@@ -162,6 +172,10 @@ CREATE TABLE portal_page_sync (
   -- returned: the next short read that agrees on both is accepted as the truth.
   short_count      INTEGER,
   short_digest     TEXT,
+  -- When that run of agreeing short reads began, and how many passes it has
+  -- had: an EMPTY one needs a day and three passes, not two reads.
+  short_since      INTEGER,
+  short_passes     INTEGER NOT NULL DEFAULT 0,
   -- When rows the reader could not parse first appeared, in an unbroken run of
   -- reads that had them: past three days the gap is reported as standing.
   unparsed_since   INTEGER,

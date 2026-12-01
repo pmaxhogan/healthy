@@ -78,7 +78,7 @@ import type { PortalDocumentsLoad } from "./documents.ts";
 import type { PortalHttpDeps, PortalResponse } from "./http.ts";
 import type { AttachmentHandle, PortalMessagesResult } from "./messages.ts";
 import type { PortalOrder } from "./orders.ts";
-import type { DetailPlan, PageLoad, PagePost } from "./pages.ts";
+import type { DetailPlan, PageLoad, PagePost, TwinBook } from "./pages.ts";
 import type { PortalReferral } from "./referrals.ts";
 import type { VisitDetails } from "./visit-details.ts";
 import type { PortalVisit } from "./visits.ts";
@@ -183,14 +183,20 @@ export interface PortalClient {
   read. Optional: a vendor whose portal has no such page leaves it out, and the
   sync records the page as unsupported.
   */
-  readonly loadReferrals?: (plan?: DetailPlan) => Promise<PageLoad<PortalReferral>>;
+  readonly loadReferrals?: (
+    plan?: DetailPlan,
+    twins?: TwinBook,
+  ) => Promise<PageLoad<PortalReferral>>;
   /** Every upcoming order with its instructions, in one call (`orders.ts`). Optional, as above. */
-  readonly loadUpcomingOrders?: () => Promise<PageLoad<PortalOrder>>;
+  readonly loadUpcomingOrders?: (twins?: TwinBook) => Promise<PageLoad<PortalOrder>>;
   /**
   Letters, My Documents and test-result scans: metadata and fetch handles only,
   never a document's content (`documents.ts`). Optional, as above.
   */
-  readonly loadPortalDocuments?: (plan?: DetailPlan) => Promise<PortalDocumentsLoad>;
+  readonly loadPortalDocuments?: (
+    plan?: DetailPlan,
+    twins?: TwinBook,
+  ) => Promise<PortalDocumentsLoad>;
   /** A cheap authenticated GET. False means the session is gone, not that it failed. */
   isSessionAlive(): Promise<boolean>;
   /** The live jar, for the caller to seal after any call. */
@@ -976,20 +982,26 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     });
   };
 
-  const referrals = async (plan?: DetailPlan): Promise<PageLoad<PortalReferral>> => {
-    const load = await loadReferrals(pagePost, plan);
+  const referrals = async (
+    plan?: DetailPlan,
+    twins?: TwinBook,
+  ): Promise<PageLoad<PortalReferral>> => {
+    const load = await loadReferrals(pagePost, plan, twins);
     logPage("portal.referrals", load);
     return load;
   };
 
-  const upcomingOrders = async (): Promise<PageLoad<PortalOrder>> => {
-    const load = await loadUpcomingOrders(pagePost, pageNonce);
+  const upcomingOrders = async (twins?: TwinBook): Promise<PageLoad<PortalOrder>> => {
+    const load = await loadUpcomingOrders(pagePost, pageNonce, twins);
     logPage("portal.orders", load);
     return load;
   };
 
-  const portalDocuments = async (plan?: DetailPlan): Promise<PortalDocumentsLoad> => {
-    const load = await loadPortalDocuments(pagePost, pageNonce, plan);
+  const portalDocuments = async (
+    plan?: DetailPlan,
+    twins?: TwinBook,
+  ): Promise<PortalDocumentsLoad> => {
+    const load = await loadPortalDocuments(pagePost, pageNonce, plan, twins);
     logPage("portal.documents", load);
     return load;
   };

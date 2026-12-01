@@ -90,25 +90,9 @@ describe("loadUpcomingOrders", () => {
     const { items } = await result;
     expect(items).toHaveLength(2);
     expect(items[0]?.identity).not.toBe(items[1]?.identity);
-    expect(items[0]?.identity).toMatch(/#1$/u);
-    expect(items[1]?.identity).toMatch(/#2$/u);
-  });
-
-  it("numbers twins by their content, not by the order the portal keyed them in", async () => {
-    // Two sessions: the same two orders under other per-session keys, in the
-    // other order. Each keeps its identity.
-    const first = await load([
-      { key: "a1", name: "Example repeat test", latest: "2026-03-01" },
-      { key: "a2", name: "Example repeat test", latest: "2026-04-01" },
-    ]).result;
-    const second = await load([
-      { key: "b1", name: "Example repeat test", latest: "2026-04-01" },
-      { key: "b2", name: "Example repeat test", latest: "2026-03-01" },
-    ]).result;
-    const byDue = (items: typeof first.items) =>
-      new Map(items.map((item) => [item.latestDate, item.identity]));
-    expect(byDue(second.items)).toEqual(byDue(first.items));
-    expect(new Set(first.items.map((item) => item.identity)).size).toBe(2);
+    // A first read numbers them oldest first: the portal lists newest first.
+    expect(items[0]?.identity).toMatch(/#2$/u);
+    expect(items[1]?.identity).toMatch(/#1$/u);
   });
 
   it("keys an order on its own row, so a blank category or organisation lookup does not re-key it", async () => {

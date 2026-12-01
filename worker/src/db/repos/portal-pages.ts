@@ -25,7 +25,8 @@ still be short. Three guards: the loader fails a read whose pages overlap
 (`documents.ts`); `planDocuments` refuses a read a page or more shorter than
 the last complete one (or empty where it was not) unless the read before it
 was short in exactly the same way, when the two agree and it is the truth
-(`judgeShortfall`); and, as on every page here, a row a complete read missed
+(an EMPTY read where the last was not needs a day and three agreeing passes:
+`judgeShortfall`); and, as on every page here, a row a complete read missed
 is flagged only by the next complete read agreeing (`absent_reads`).
 
 ### Details carried forward, and details that keep failing
@@ -76,6 +77,8 @@ import type {
   DetailPlan,
   PageGap,
   PageLoad,
+  StoredTwin,
+  TwinBook,
   PortalDocument,
   PortalDocumentKind,
   PortalDocumentsLoad,
@@ -116,10 +119,53 @@ outage is never mistaken for a permanent problem.
 */
 export const STANDING_AFTER_SECONDS = 72 * 60 * 60;
 
+/**
+A twin book over one table's stored keys and row refs: a group's stored
+twins are its keys `<base>#1`, `#2`, ... (rows are never deleted, so the
+ordinals in use run without gaps from 1).
+*/
+function bookOf(
+  refs: ReadonlyMap<string, string | null>,
+  keyOf: (identity: string) => Promise<string>,
+  refOf: (rowId: string) => Promise<string>,
+): Pick<TwinBook, "stored"> & { ref: (rowId: string) => Promise<string> } {
+  return {
+    stored: async (base) => {
+      const out: StoredTwin[] = [];
+      for (let ordinal = 1; ; ordinal += 1) {
+        const key = await keyOf(`${base}#${String(ordinal)}`);
+        if (!refs.has(key)) return out;
+        out.push({ ordinal, ref: refs.get(key) ?? null });
+      }
+    },
+    ref: refOf,
+  };
+}
+
+/** True for a test result's twin group: its numbers live in the result checks. */
+function isResult(base: string): boolean {
+  return base.startsWith("res:");
+}
+
+/** The documents page's part each kind is read in, for its gaps. */
+const PART_OF_KIND: ReadonlyMap<string, string> = new Map([
+  ["letter", "letters"],
+  ["document", "my_documents"],
+  ["result_scan", "results"],
+]);
+
 /** Each type's "blank never overwrites known" rule (`worker/src/db/portal-page-changes.ts`). */
 const DOCUMENT_RULE = { blanks: documentHasBlanks, steady: steadyDocument };
 const ORDER_RULE = { blanks: orderHasBlanks, steady: steadyOrder };
 const REFERRAL_RULE = { blanks: referralHasBlanks, steady: steadyReferral };
+
+/**
+An empty My Documents read, where the last accepted read was not empty, is
+accepted only after this many agreeing passes spanning `EMPTY_READS_SPAN_SECONDS`:
+a session that fails to reset its paging position reads empty every time.
+*/
+const EMPTY_READS_TO_ACCEPT = 3;
+const EMPTY_READS_SPAN_SECONDS = 24 * 60 * 60;
 
 /** Strikes in a row (calls that stopped a pass's details) that put an item on the day's hold. */
 const STRIKES_TO_HOLD = 2;
@@ -160,7 +206,10 @@ export const PAGE_UNAVAILABLE_PROBE_SECONDS = 24 * 60 * 60;
 const MY_DOCUMENTS_PAGE = 25;
 
 /** The sync row's columns a documents read is judged against. */
-type ShortfallRow = Pick<PortalPageSyncRow, "documents_count" | "short_count" | "short_digest">;
+type ShortfallRow = Pick<
+  PortalPageSyncRow,
+  "documents_count" | "short_count" | "short_digest" | "short_since" | "short_passes"
+>;
 
 /**
 What the documents sync row keeps after a read: the count to judge the next
@@ -169,7 +218,15 @@ agree (`short`: null clears it, absent leaves it).
 */
 interface Shortfall {
   documentsCount: number | null;
-  short?: { count: number; digest: string } | null;
+  short?: ShortRead | null;
+}
+
+/** A short My Documents read waiting for others to agree: its count, keys, start and passes. */
+export interface ShortRead {
+  count: number;
+  digest: string;
+  since: number;
+  passes: number;
 }
 
 /** A referral row's failure columns: failed digest, held at, strikes, failing since. */
@@ -234,8 +291,8 @@ export type PageSyncOutcome =
       gaps: readonly PageGap[];
       /** A complete My Documents read's count, to compare the next read against; null keeps the stored one. */
       documentsCount?: number | null;
-      /** A short My Documents read waiting for a second to agree; null clears it, absent keeps it. */
-      short?: { count: number; digest: string } | null;
+      /** A short My Documents read waiting for others to agree; null clears it, absent keeps it. */
+      short?: ShortRead | null;
       /** When the current run of reads with unparseable rows began; null: none now. Absent keeps it. */
       unparsedSince?: number | null;
     }
@@ -301,10 +358,11 @@ function syncOfRow(row: PortalPageSyncRow): PortalPageSync {
   };
 }
 
-/** A document without its per-session handle: what its content hash covers. */
-function withoutHandle(document: PortalDocument): Omit<PortalDocument, "handle"> {
+/** A document without its per-session handle and row id: what is sealed and hashed. */
+function withoutHandle(document: PortalDocument): Omit<PortalDocument, "handle" | "rowId"> {
   const rest: PortalDocument = { ...document };
   delete rest.handle;
+  delete rest.rowId;
   return rest;
 }
 
@@ -315,9 +373,13 @@ function readStatus(unread: boolean | undefined): string | null {
 }
 
 /** The input one upcoming order is stored from. Every order a read returns is `upcoming`. */
-function orderInput(order: PortalOrder): PageItemInput<PortalOrder> {
+function orderInput(read: PortalOrder): PageItemInput<PortalOrder> {
+  // The row id pairs twins (`row_ref`); it is never part of the payload.
+  const order: PortalOrder = { ...read };
+  delete order.rowId;
   return {
     identity: order.identity,
+    rowId: read.rowId,
     payload: order,
     hashed: order,
     firstParty: !order.external,
@@ -490,6 +552,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
     const referral: PortalReferral = { ...read };
     delete referral.detailsError;
     delete referral.detailsStopper;
+    delete referral.rowId;
     const { referral: payload, digest } = referral.detailed
       ? {
           referral,
@@ -509,6 +572,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       values: [status, digest, ...(await failureColumns(healthSystemId, read, prior))],
       status,
       digestInput: referralDigestInput(payload),
+      rowId: read.rowId,
     };
   };
 
@@ -531,6 +595,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       values: [document.kind, unread, group],
       status: readStatus(document.unread),
       digestInput: documentDigestInput(document),
+      rowId: document.rowId,
       ...(document.handle !== undefined && { handle: document.handle }),
     };
   };
@@ -539,12 +604,29 @@ export function makePortalPagesRepo(ctx: Ctx) {
   const resultCheckStatements = async (
     healthSystemId: string,
     load: PortalDocumentsLoad,
+    refs: ReadonlyMap<string, string | null>,
+    reconfirm: ReadonlySet<string>,
   ): Promise<D1PreparedStatement[]> => {
     const now = ctx.now();
     const out: D1PreparedStatement[] = [];
     for (const sighting of load.results) {
       const key = await resultKey(healthSystemId, sighting.identity);
       const digest = await resultDigest(healthSystemId, sighting.identity, sighting.listDigest);
+      const ref = sighting.rowId === "" ? null : await resultRefOf(healthSystemId, sighting.rowId);
+      if (ref !== null && (!refs.has(key) || refs.get(key) !== ref)) {
+        // Every listed result keeps the row id it was last seen with, so its
+        // twins keep their numbers (`pairTwins`), opened or not.
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO portal_result_checks (health_system_id, result_key, row_ref)
+               VALUES (?, ?, ?)
+               ON CONFLICT (health_system_id, result_key) DO UPDATE SET
+                 row_ref = excluded.row_ref`,
+            )
+            .bind(healthSystemId, key, ref),
+        );
+      }
       if (sighting.failure !== undefined) {
         out.push(
           ctx.db
@@ -615,11 +697,18 @@ export function makePortalPagesRepo(ctx: Ctx) {
                strikes = 0,
                failing_since = NULL`,
           )
-          .bind(healthSystemId, key, digest, sighting.scans, now),
+          // A result reopened without a scan it had is reopened once more next
+          // pass (no stored digest), so the two-agreeing-reads rule can see it
+          // a second time before flagging that scan.
+          .bind(healthSystemId, key, reconfirm.has(key) ? null : digest, sighting.scans, now),
       );
     }
     return out;
   };
+
+  /** The keyed digest a result's own key is stored as (`row_ref`). */
+  const resultRefOf = (healthSystemId: string, rowId: string): Promise<string> =>
+    blinder.digest("portal_result_checks.row_ref", `${healthSystemId}\u{0}${rowId}`);
 
   /**
   Judge a documents read's My Documents list against the last complete one:
@@ -652,13 +741,26 @@ export function makePortalPagesRepo(ctx: Ctx) {
       "portal_page_sync.short_digest",
       `${healthSystemId}\u{0}${keys.join("\u{0}")}`,
     );
-    if (row?.short_count === read.length && row.short_digest === digest) {
-      return { documentsCount: read.length, short: null };
-    }
+    const now = ctx.now();
+    const agrees = row?.short_count === read.length && row.short_digest === digest;
+    const short = {
+      count: read.length,
+      digest,
+      since: agrees ? (row.short_since ?? now) : now,
+      passes: agrees ? row.short_passes + 1 : 1,
+    };
+    // A non-empty shorter list is the truth once two reads agree. An EMPTY one,
+    // where the last was not, is what a session whose position did not reset
+    // gives every time: it needs a day and three passes of agreeing reads.
+    const accepted =
+      read.length > 0
+        ? short.passes >= 2
+        : short.passes >= EMPTY_READS_TO_ACCEPT && now - short.since >= EMPTY_READS_SPAN_SECONDS;
+    if (accepted) return { documentsCount: read.length, short: null };
     addGap(load.gaps, "my_documents", "shorter_than_last");
     load.partComplete.document = false;
     load.complete = false;
-    return { documentsCount: null, short: { count: read.length, digest } };
+    return { documentsCount: null, short };
   };
 
   /** Which scans a documents read may mark missing: see the module comment. */
@@ -743,8 +845,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
         `INSERT INTO portal_page_sync
            (health_system_id, page, last_attempt_at, last_ok_at, last_error_code,
             complete, count, gaps_json, documents_count, short_count, short_digest,
-            unparsed_since, unavailable_streak, unavailable_since)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
+            short_since, short_passes, unparsed_since, unavailable_streak, unavailable_since)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
          ON CONFLICT (health_system_id, page) DO UPDATE SET
            last_attempt_at = excluded.last_attempt_at,
            last_ok_at = excluded.last_ok_at,
@@ -755,6 +857,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
            documents_count = COALESCE(excluded.documents_count, documents_count),
            short_count = CASE WHEN ? = 1 THEN excluded.short_count ELSE short_count END,
            short_digest = CASE WHEN ? = 1 THEN excluded.short_digest ELSE short_digest END,
+           short_since = CASE WHEN ? = 1 THEN excluded.short_since ELSE short_since END,
+           short_passes = CASE WHEN ? = 1 THEN excluded.short_passes ELSE short_passes END,
            unparsed_since = CASE WHEN ? = 1 THEN excluded.unparsed_since ELSE unparsed_since END,
            unavailable_streak = 0,
            unavailable_since = NULL`,
@@ -770,7 +874,11 @@ export function makePortalPagesRepo(ctx: Ctx) {
         outcome.documentsCount ?? null,
         short?.count ?? null,
         short?.digest ?? null,
+        short?.since ?? null,
+        short?.passes ?? 0,
         outcome.unparsedSince ?? null,
+        short === undefined ? 0 : 1,
+        short === undefined ? 0 : 1,
         short === undefined ? 0 : 1,
         short === undefined ? 0 : 1,
         outcome.unparsedSince === undefined ? 0 : 1,
@@ -858,16 +966,15 @@ export function makePortalPagesRepo(ctx: Ctx) {
         const key = await referrals.keyOf(healthSystemId, referral.identity);
         inputs.push(await referralInput(healthSystemId, referral, stored.get(key)));
       }
-      return referrals.planItems(
+      const planned = await referrals.planItems(
         healthSystemId,
         inputs,
         stored,
         load.complete ? () => true : null,
-        {
-          state,
-          endsBaseline: pageReadMayEndBaseline(load),
-        },
+        { state, endsBaseline: pageReadMayEndBaseline(load) },
       );
+      addGap(load.gaps, "list", "absence_unconfirmed", planned.report.pending);
+      return planned;
     },
 
     /** The statements that store one upcoming-orders read, with the change registry's. */
@@ -879,10 +986,15 @@ export function makePortalPagesRepo(ctx: Ctx) {
       for (const read of load.items) {
         inputs.push(orderInput(await steadied(orders, healthSystemId, read, stored, ORDER_RULE)));
       }
-      return orders.planItems(healthSystemId, inputs, stored, load.complete ? () => true : null, {
-        state,
-        endsBaseline: pageReadMayEndBaseline(load),
-      });
+      const planned = await orders.planItems(
+        healthSystemId,
+        inputs,
+        stored,
+        load.complete ? () => true : null,
+        { state, endsBaseline: pageReadMayEndBaseline(load) },
+      );
+      addGap(load.gaps, "list", "absence_unconfirmed", planned.report.pending);
+      return planned;
     },
 
     /**
@@ -908,13 +1020,24 @@ export function makePortalPagesRepo(ctx: Ctx) {
         ...documents.readStatements(healthSystemId),
         ctx.db
           .prepare(
-            `SELECT documents_count, short_count, short_digest FROM portal_page_sync
-              WHERE health_system_id = ? AND page = 'documents'`,
+            `SELECT documents_count, short_count, short_digest, short_since, short_passes
+               FROM portal_page_sync WHERE health_system_id = ? AND page = 'documents'`,
+          )
+          .bind(healthSystemId),
+        ctx.db
+          .prepare(
+            "SELECT result_key, row_ref FROM portal_result_checks WHERE health_system_id = ?",
           )
           .bind(healthSystemId),
       ]);
       const { stored, state } = documents.parseRead(results.slice(0, 3));
       const [syncRow] = (results[3] ?? []) as ShortfallRow[];
+      const resultRefs = new Map(
+        ((results[4] ?? []) as { result_key: string; row_ref: string | null }[]).map((row) => [
+          row.result_key,
+          row.row_ref,
+        ]),
+      );
       const shortfall = await judgeShortfall(healthSystemId, load, syncRow);
       const inputs: PageItemInput<PortalDocument>[] = [];
       for (const read of load.items) {
@@ -929,12 +1052,54 @@ export function makePortalPagesRepo(ctx: Ctx) {
         await scanScope(healthSystemId, load),
         { state, endsBaseline: pageReadMayEndBaseline(load) },
       );
-      addGap(load.gaps, "my_documents", "absence_unconfirmed", planned.report.pending);
+      // Rows a complete read missed once, by part; and the results whose scans
+      // went missing, to be reopened once more (`resultCheckStatements`).
+      const reconfirm = new Set<string>();
+      for (const key of planned.report.pendingKeys) {
+        const row = stored.get(key);
+        const kind = row?.values.get("kind");
+        addGap(load.gaps, PART_OF_KIND.get(String(kind)) ?? "my_documents", "absence_unconfirmed");
+        const group = row?.values.get("group_key");
+        if (kind === "result_scan" && typeof group === "string") reconfirm.add(group);
+      }
       planned.groups.push({
         key: "",
-        statements: await resultCheckStatements(healthSystemId, load),
+        statements: await resultCheckStatements(healthSystemId, load, resultRefs, reconfirm),
       });
       return { ...planned, ...shortfall };
+    },
+
+    /**
+    What one page's twins are numbered from (`worker/src/ehr/mychart/pages.ts`
+    `pairTwins`): the stored keys and row refs of its table -- and, for the
+    documents page, of the result checks, which hold the results' numbers.
+    */
+    async twinBook(healthSystemId: string, page: PortalPage): Promise<TwinBook> {
+      const stores = { referrals, orders, documents };
+      const store = stores[page];
+      const items = bookOf(
+        await store.refs(healthSystemId),
+        (identity) => store.keyOf(healthSystemId, identity),
+        (rowId) => store.refOf(healthSystemId, rowId),
+      );
+      if (page !== "documents")
+        return { stored: items.stored, refOf: (_base, id) => items.ref(id) };
+      const rows = await all<{ result_key: string; row_ref: string | null }>(
+        ctx.db
+          .prepare(
+            "SELECT result_key, row_ref FROM portal_result_checks WHERE health_system_id = ?",
+          )
+          .bind(healthSystemId),
+      );
+      const results = bookOf(
+        new Map(rows.map((row) => [row.result_key, row.row_ref])),
+        (identity) => resultKey(healthSystemId, identity),
+        (rowId) => resultRefOf(healthSystemId, rowId),
+      );
+      return {
+        stored: (base) => (isResult(base) ? results : items).stored(base),
+        refOf: (base, rowId) => (isResult(base) ? results : items).ref(rowId),
+      };
     },
 
     /** One health system's sync rows, by page: what a pass checks before asking the portal. */

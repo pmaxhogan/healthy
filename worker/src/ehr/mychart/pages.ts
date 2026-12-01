@@ -289,44 +289,127 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 /**
-A content identity for each of several items, by the fields that never change
-for one item. Two items with the same fields are told apart by an ordinal
-(`#1`, `#2`, ...), so a list with honest duplicates still yields one identity
-per item.
+What storage remembers of one twin: its ordinal, and a keyed digest of the
+row id it was last seen with (the portal's own id for the row: a document's
+`dcsID|docID`, a letter's id, a result's key, an order's id), or null.
+*/
+export interface StoredTwin {
+  ordinal: number;
+  ref: string | null;
+}
 
-The ordinal must not follow the order the portal happened to list them in:
-some lists come from an object keyed by per-session tokens, whose order is
-the token's. So duplicates are numbered after sorting on `tiebreak[i]`, a
-stable digest of each item's other content -- never a read/unread flag, which
-would swap two twins' identities the moment one of them is read -- and only
-twins identical in that too fall back to the portal's order (which is then
-the only thing that tells them apart at all).
+/**
+Storage's side of numbering twins (`identitiesOf`): the stored twins of one
+group, and the digest a row id is stored as. `NO_TWINS` knows nothing, which
+is a first read.
+*/
+export interface TwinBook {
+  stored(base: string): Promise<readonly StoredTwin[]>;
+  refOf(base: string, rowId: string): Promise<string>;
+}
+
+export const NO_TWINS: TwinBook = {
+  stored: () => Promise.resolve([]),
+  refOf: (_base, rowId) => Promise.resolve(rowId),
+};
+
+/** One current row of a twin group, as `pairTwins` takes it. */
+interface CurrentTwin {
+  /** Its place in the portal's list: lower is listed first (newest first). */
+  position: number;
+  ref: string | null;
+}
+
+/**
+The ordinal of each current row of one twin group (rows that share every
+identity field), in `current` order. Ordinals are persistent assignments,
+never recomputed from anything that can change:
+
+ 1. A current row whose row id matches a stored twin's keeps that ordinal.
+ 2. The rest are paired to the stored twins left over, oldest first on both
+    sides: the portal lists newest first, so the current rows are walked from
+    the end of the list, the stored ones by ascending ordinal (they were
+    numbered oldest first).
+ 3. Any row still unpaired is new and takes the next free ordinal, oldest
+    first: never an ordinal that would shift an existing twin.
+
+A stored twin left unpaired is simply absent from this read.
+*/
+export function pairTwins(
+  current: readonly CurrentTwin[],
+  stored: readonly StoredTwin[],
+): number[] {
+  const out = new Map<number, number>();
+  const free = new Set(stored.map((twin) => twin.ordinal));
+  const byRef = new Map<string, number>();
+  for (const twin of stored) {
+    if (twin.ref !== null && !byRef.has(twin.ref)) byRef.set(twin.ref, twin.ordinal);
+  }
+  for (const [index, row] of current.entries()) {
+    const ordinal = row.ref === null ? undefined : byRef.get(row.ref);
+    if (ordinal === undefined || !free.has(ordinal)) continue;
+    out.set(index, ordinal);
+    free.delete(ordinal);
+  }
+  // Oldest first on both sides: the portal lists newest first; stored
+  // ordinals were given oldest first. Both arrays are this call's own.
+  const unpaired = current
+    .map((row, index) => ({ position: row.position, index }))
+    .filter(({ index }) => !out.has(index));
+  unpaired.sort((a, b) => b.position - a.position);
+  const leftover = stored.map((twin) => twin.ordinal).filter((ordinal) => free.has(ordinal));
+  leftover.sort((a, b) => a - b);
+  let next = Math.max(0, ...stored.map((twin) => twin.ordinal));
+  for (const { index } of unpaired) {
+    const ordinal = leftover.shift();
+    if (ordinal === undefined) {
+      next += 1;
+      out.set(index, next);
+    } else {
+      out.set(index, ordinal);
+    }
+  }
+  return current.map((_, index) => out.get(index) ?? 0);
+}
+
+/**
+A content identity for each of several items: `<prefix>:<digest of the fields
+that never change for one item>#<ordinal>`. Items that share every such field
+are twins, told apart by an ordinal that storage remembers (`pairTwins`):
+never by a read flag, a date or any other content that can change, so reading
+one of two twins, a new twin arriving or an old one leaving never moves
+another twin's identity. `rowIds[i]` is the portal's own id for the row, or
+"" when it has none.
 */
 export async function identitiesOf(
   prefix: string,
   parts: readonly (readonly string[])[],
-  tiebreak: readonly string[] = [],
+  rowIds: readonly string[] = [],
+  book: TwinBook = NO_TWINS,
 ): Promise<string[]> {
-  const bases = await Promise.all(parts.map((fields) => sha256Hex(fields.join("\u{0}"))));
-  const order = bases.map((base, index) => ({ base, index, key: tiebreak.at(index) ?? "" }));
-  order.sort((a, b) => {
-    if (a.base !== b.base) return a.base < b.base ? -1 : 1;
-    if (a.key !== b.key) return a.key < b.key ? -1 : 1;
-    return a.index - b.index;
-  });
-  const out: string[] = Array.from({ length: bases.length }, () => "");
-  const seen = new Map<string, number>();
-  for (const { base, index } of order) {
-    const ordinal = (seen.get(base) ?? 0) + 1;
-    seen.set(base, ordinal);
-    out[index] = `${prefix}:${base}#${String(ordinal)}`;
+  const bases = await Promise.all(
+    parts.map(async (fields) => `${prefix}:${await sha256Hex(fields.join("\u{0}"))}`),
+  );
+  const groups = new Map<string, number[]>();
+  for (const [index, base] of bases.entries()) {
+    const members = groups.get(base) ?? [];
+    members.push(index);
+    groups.set(base, members);
+  }
+  const out: string[] = bases.map(() => "");
+  for (const [base, members] of groups) {
+    const current = await Promise.all(
+      members.map(async (index) => {
+        const rowId = rowIds.at(index) ?? "";
+        return { position: index, ref: rowId === "" ? null : await book.refOf(base, rowId) };
+      }),
+    );
+    const ordinals = pairTwins(current, await book.stored(base));
+    for (const [slot, index] of members.entries()) {
+      out[index] = `${base}#${String(ordinals.at(slot) ?? 0)}`;
+    }
   }
   return out;
-}
-
-/** A digest of one item's tie-break fields: see `identitiesOf`. */
-export function tiebreakOf(fields: readonly string[]): Promise<string> {
-  return sha256Hex(fields.join("\u{0}"));
 }
 
 /** The digest of a list entry's change-relevant fields: what tells a pass to re-read details. */
@@ -398,6 +481,22 @@ export class DetailPace {
     return this.stopped !== null && sessionGone(this.stopped) ? "session_ended" : "portal_refused";
   }
 
+  /** What one details call's failure means for the pace, the item and the gaps. */
+  private failed<T>(code: string, stuck: boolean): DetailOutcome<T> {
+    if (!stopsDetails(code)) {
+      addGap(this.gaps, this.part, stuck ? "details_stuck" : "details_failed");
+      return { read: false, failure: code };
+    }
+    this.stopped = code;
+    // The item keeps its own standing gap if it has one; the rest wait.
+    addGap(this.gaps, this.part, stuck ? "details_stuck" : this.stoppedReason());
+    // Only the portal failing on this item (a 5xx, a timeout) is a strike
+    // against it: a refusal or a dead session says nothing about the item.
+    return code === "portal_unreachable"
+      ? { read: false, failure: null, stopper: code }
+      : { read: false, failure: null };
+  }
+
   /**
   Make one details call, or say why not. `failure` is the call's own error
   code, for storage to hold the item back a day; null when the call was not
@@ -421,14 +520,7 @@ export class DetailPace {
     try {
       return { read: true, value: await call() };
     } catch (error) {
-      const code = isAppError(error) ? error.code : "internal";
-      if (stopsDetails(code)) {
-        this.stopped = code;
-        addGap(this.gaps, this.part, this.stoppedReason());
-        return { read: false, failure: null, stopper: code };
-      }
-      addGap(this.gaps, this.part, stuck ? "details_stuck" : "details_failed");
-      return { read: false, failure: code };
+      return this.failed(isAppError(error) ? error.code : "internal", stuck);
     }
   }
 

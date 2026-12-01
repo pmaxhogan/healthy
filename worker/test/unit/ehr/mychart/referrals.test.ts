@@ -281,6 +281,16 @@ describe("loadReferrals: the details", () => {
     expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
   });
 
+  it("strikes no referral for a refusal or a dead session: they say nothing about the item", async () => {
+    for (const error of [new AppError("portal_bot_blocked", "synthetic"), sessionExpired()]) {
+      const state = referralsState([{ n: 1 }, { n: 2 }]);
+      failPath(state, PATHS.referralDetails, error, 1);
+      const load = await loadReferrals(fakePost(state));
+      expect(load.items.some((item) => item.detailsStopper !== undefined)).toBe(false);
+      expect(load.stopped).toBe(error.code);
+    }
+  });
+
   it("calls a failing referral's gap stuck once the plan says it has failed for days", async () => {
     const state = referralsState([{ n: 1 }]);
     failPath(state, PATHS.referralDetails, parseFailure(), 1);

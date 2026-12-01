@@ -35,11 +35,19 @@ import {
   records,
   str,
   strings,
-  tiebreakOf,
+  NO_TWINS,
 } from "./pages.ts";
 import { PATHS } from "./wire.ts";
 
-import type { DetailPlan, DetailState, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
+import type {
+  DetailPlan,
+  DetailState,
+  Json,
+  PageGap,
+  PageLoad,
+  PagePost,
+  TwinBook,
+} from "./pages.ts";
 
 /** The referral statuses whose meaning a capture confirmed. Anything else keeps its digits. */
 const REFERRAL_STATUS_WORDS: ReadonlyMap<string, string> = new Map([
@@ -109,6 +117,11 @@ export interface PortalReferral {
   stopped the details: a strike for storage to count. Never stored either.
   */
   detailsStopper?: string;
+  /**
+  The referral's own id in the portal: what pairs a referral with no number
+  with its stored twin. Read by storage, never stored in the payload.
+  */
+  rowId?: string;
 }
 
 /** A service string: `"12345 - What it is"` -> code and description. */
@@ -156,11 +169,6 @@ const LIST_FIELDS = [
   "referredToFacility",
 ] as const;
 
-/** The list fields that tell two fallback-keyed twins apart: see `identitiesOf`. */
-const TIEBREAK_FIELDS = LIST_FIELDS.filter(
-  (field) => field !== "status" && field !== "statusString",
-);
-
 /**
 The list fields whose change asks for the details again. Not the names on the
 list: a live read has returned a field blank for one call, and a blank name
@@ -182,7 +190,11 @@ interface ListedReferral {
   token: string;
 }
 
-async function listed(entries: readonly Json[], visible: boolean): Promise<ListedReferral[]> {
+async function listed(
+  entries: readonly Json[],
+  visible: boolean,
+  twins: TwinBook,
+): Promise<ListedReferral[]> {
   const fallback = await identitiesOf(
     "rd",
     entries.map((entry) => [
@@ -191,10 +203,8 @@ async function listed(entries: readonly Json[], visible: boolean): Promise<Liste
       str(entry, "referredToProviderName"),
       str(entry, "referredToFacility"),
     ]),
-    await Promise.all(
-      // Not the status: twins would swap identities the moment one closed.
-      entries.map((entry) => tiebreakOf(TIEBREAK_FIELDS.map((field) => str(entry, field)))),
-    ),
+    entries.map((entry) => str(entry, "internalId")),
+    twins,
   );
   const out: ListedReferral[] = [];
   for (const [index, entry] of entries.entries()) {
@@ -202,6 +212,7 @@ async function listed(entries: readonly Json[], visible: boolean): Promise<Liste
     const statusCode = str(entry, "status");
     const referral: PortalReferral = {
       identity: DIGITS.test(number) ? `rfl:${number}` : (fallback.at(index) ?? ""),
+      ...optional("rowId", str(entry, "internalId")),
       listDigest: await listDigestOf(LIST_DIGEST_FIELDS.map((field) => str(entry, field))),
       ...(DIGITS.test(number) && { referralNumber: number }),
       statusCode: DIGITS.test(statusCode) ? statusCode : "",
@@ -257,6 +268,7 @@ that fails is a gap, and a session that ends during the details stops them.
 export async function loadReferrals(
   post: PagePost,
   plan: DetailPlan = OPEN_EVERYTHING,
+  twins: TwinBook = NO_TWINS,
 ): Promise<PageLoad<PortalReferral>> {
   const answer = await post(PATHS.referralList, "ListReferrals", {});
   const list = own(answer, "referralList");
@@ -271,7 +283,7 @@ export async function loadReferrals(
   // The page's own script navigates elsewhere on this flag: whatever list came
   // with it is not one to trust as the whole (captured false on every portal).
   if (bool(answer, "shouldRedirect")) addGap(gaps, "list", "part_failed");
-  const rows = await listed(entries, bool(answer, "canSeeAuthorizations"));
+  const rows = await listed(entries, bool(answer, "canSeeAuthorizations"), twins);
 
   let requests = 1;
   const counted: PagePost = (path, label, body) => {
