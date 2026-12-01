@@ -20,7 +20,8 @@ The server registers (in `worker/src/mcp/tools/index.ts`): `get_health_summary`,
 `get_lab_results`, `get_vitals`, `get_social_history`, `get_procedures`,
 `get_diagnostic_reports`, `get_documents`, `get_document_text`,
 `get_messages`, `get_message_thread`, `get_message_attachment`, `refresh_messages`, `get_care_team`, `get_care_plans`, `get_goals`, `get_devices`,
-`get_coverage`, `get_service_requests`, and `get_changes` (what is new or
+`get_coverage`, `get_service_requests`, `get_referrals`, `get_portal_orders`,
+`get_portal_documents`, and `get_changes` (what is new or
 changed since a time; see [What changed](#what-changed-get_changes)). Most accept an optional
 `health_systems[]` filter and an optional `raw` flag that additionally returns
 the underlying FHIR resource (filtered by the same policy as the normalised
@@ -171,6 +172,9 @@ The tools that take a window compare it against one date field of each item
 | `get_goals`                                           | `startDate`                                |
 | `get_service_requests`                                | `occurrence`, else `authoredOn`            |
 | `get_messages`                                        | `sent`                                     |
+| `get_referrals`                                       | `createdOn`, else `validFrom`              |
+| `get_portal_orders`                                   | `orderedAt`                                |
+| `get_portal_documents`                                | `date`                                     |
 
 The other tools take no window (a `from` passed to them is a schema error).
 `get_health_summary` in particular is always "nearest to now".
@@ -961,6 +965,81 @@ that ends mid-pass leaves the rest for the next run.
   `never` for a portal that is configured but not yet read, and
   `not_applicable` (`reason: "no_portal"`) for a health system with no patient
   portal at all.
+
+### Referrals, upcoming orders and documents: three more portal pages
+
+After the messages, the same hourly portal pass (same session, never a sign-in
+of its own, never a call that marks anything read) reads three more of the
+portal's pages and stores them in `portal_referrals`, `portal_orders` and
+`portal_documents`, sealed and padded like the messages. `portal_page_sync`
+records how each health system's last read of each page went. Each page is
+read in its own `try`: one the portal answers badly costs that page's
+freshness and nothing else. A failing page is recorded on its sync row and in
+`coverage`; it does not yet open a sync-failing alert.
+
+- **`get_referrals`** - every referral the portal lists: `referralNumber`,
+  `status` (`open`, `closed`, `code_<n>` for a numeric status the portal uses
+  that has not been named yet, or `unknown`) with the portal's own
+  `statusCode` and `statusText`, `createdOn`, `validFrom`/`validThrough` (the
+  dates the referral is valid for), `referredBy` and `referredTo` (name,
+  specialty, department, facility, where the portal says), `specialty`, and
+  `services` (`{code, description}`, the code usually a CPT). A referral's
+  details are one more portal call each, so a pass opens only the referrals
+  that are new or whose list entry changed, ten at a time; `detailsRead` is
+  false until it has.
+- **`get_portal_orders`** - the portal's "upcoming tests and procedures"
+  list: `name`, `status` (`upcoming`, or `no_longer_listed` once the portal
+  stopped listing it - usually done or cancelled), `orderedAt`,
+  `earliestDate`, `latestDate` (the portal's "due by"), `standing` and
+  `standingInfo`, the full `instructions` as plain text, `category`,
+  `orderedBy`. These are the portal's own list, separate from FHIR's
+  `get_service_requests`.
+- **`get_portal_documents`** - metadata of the portal's letters (`kind:
+letter`), My Documents (`kind: document`: scanned and uploaded paperwork,
+  with the portal's own `docType` label) and scans attached to test results
+  (`kind: result_scan`, with the result's `name`, `date` and `type`). Each has
+  `title`, `date`, `unread` (the portal's own flag), `contentType`,
+  `fileExtension` and `fetchable`. The file itself is not served yet.
+
+Three rules shape what is there:
+
+- **Nothing is marked read.** Only list calls are made for letters and My
+  Documents. A test result's scans are named only in its details, so each
+  result is opened once to find them - but never while the portal marks it
+  unread (or it has an unread comment), because whether opening it marks it
+  read has not been observed. Such a result's scans are a standing gap,
+  `unread_not_opened`, until the owner reads it in the portal. Results are
+  opened fifteen a pass; the rest wait as `backfill_pending`.
+- **My Documents beyond its first page is not read.** The portal's "Load more
+  documents" request has not been captured, so a full first page is reported
+  as `paging_unverified` and the list as `partial`; nothing is marked
+  missing from it.
+- **Another organisation's items are kept, never flagged missing.** An order
+  or a result scan another organisation linked to the chart placed is marked
+  `firstParty: false` with `via`, as messages are.
+
+Every gap the last read recorded is a warning,
+`portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever
+the status. `coverage` is `portal_referrals` / `portal_orders` /
+`portal_documents` per health system, in the usual vocabulary, `unsupported`
+for a health system with no portal or a portal without the page.
+
+**Prior authorization.** The portal shows no insurance authorization status
+on a referral: on every portal read so far the referral's details carry an
+empty authorization list and the portal says it does not show
+authorizations (`authorizationVisible: false`, `authorization: null`). Where
+the health system sends authorization paperwork, it arrives as a My Documents
+item - look in `get_portal_documents` for a `document` whose `docType` names
+an authorization or a referral, and check its `unread` flag. The referral's
+own `status` and `validFrom`/`validThrough` are the only status signals the
+referral itself carries.
+
+The policy reaches these items as FHIR's analogues: referrals and orders are
+`ServiceRequest`, documents `DocumentReference`, so a `resource` rule on those
+types removes the portal copies with the FHIR ones and their field rules apply.
+The referring and ordering clinicians' names are judged like every other
+clinician's name, departments and facilities as Locations, another
+organisation's name as an Organization's.
 
 ### Conditions: the problem list and encounter diagnoses
 

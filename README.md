@@ -67,6 +67,12 @@ are largely in place; hardening and the first real deployment are ongoing.
   `get_message_attachment` returns an attached file the pass fetched and
   sealed), deduplicated across health systems, sealed at rest like everything
   else.
+- **Referrals, upcoming orders and portal documents.** The same pass reads
+  the portal's referrals (`get_referrals`: status, valid dates, services),
+  upcoming orders (`get_portal_orders`: instructions and due dates) and the
+  metadata of its letters, My Documents and test-result scans
+  (`get_portal_documents`), never marking anything read. See
+  [docs/mcp.md](docs/mcp.md#referrals-upcoming-orders-and-documents-three-more-portal-pages).
 - **Health Connect from your phone.** The Android companion app
   ([docs/setup-android.md](docs/setup-android.md)) reads every Health Connect
   record type it is granted, in the background every 15 minutes, plus a

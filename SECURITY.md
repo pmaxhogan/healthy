@@ -129,6 +129,18 @@ listed rather than left to be inferred:
   type, size and every byte are sealed; the key is a blind of the message's
   content and the file's position, never the portal's per-session id, which is
   used by the run that listed it and never stored.
+- **`portal_referrals.status`, `portal_documents.kind` and `unread`, and
+  `state`, `missing_since`, `fetched_at`, `first_party` on those two and
+  `portal_orders`**, **`portal_result_checks`** and **`portal_page_sync`**:
+  a referral's status word from a fixed vocabulary (`open`, `closed`,
+  `code_<digits>`, `unknown`), whether a document is a letter, a document or
+  a result scan and whether the portal marks it unread, whether an item is a
+  copy another organisation showed, bookkeeping, keyed digests, and each
+  page's last read (when, whether complete, a stable error code, a count and
+  gap codes with counts). Referral numbers, names, dates, services,
+  instructions, titles and the portal's fetch handles are all in the sealed
+  payloads; the keys are blinds of the referral number or of the item's own
+  content, never the portal's ids.
 - **`portal_accounts.session_state`, the attempt counters and the
   timestamps**: whether the session is live, how many sign-ins were spent
   today, and how many emailed codes the scheduled sync asked for and when.
