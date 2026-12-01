@@ -557,7 +557,9 @@ export function toDeviceCoverageRowDto(
     backlog: row.backlog,
     backfillComplete: row.backfillComplete,
     backfillOldestAt: isoFromMs(row.backfillOldestMs),
-    status: coverage.status,
+    // A phone's rows never are `not_applicable` (that is a portal's "none here"),
+    // and the Phone page has no word for it, so it reads as the nearest it has.
+    status: coverage.status === "not_applicable" ? "unsupported" : coverage.status,
     notice: coverage.notices?.[0]?.meaning ?? null,
     ageHours: coverage.ageHours ?? null,
   };
@@ -565,7 +567,7 @@ export function toDeviceCoverageRowDto(
 
 /** The part of a `CoverageEntry` the Phone page shows. */
 interface CoverageEntryLike {
-  status: DeviceCoverageRowDto["status"];
+  status: DeviceCoverageRowDto["status"] | "not_applicable";
   ageHours?: number | undefined;
   notices?: readonly { meaning: string }[] | undefined;
 }

@@ -67,14 +67,19 @@ export const MCP_INSTRUCTIONS =
   "before concluding there is no data. `coverage` says, per health system and " +
   "resource type, whether the cache is `ok`, `partial` (one part of the search " +
   "was rejected), `stale`, `failed`, `unsupported` (the health system does not " +
-  "offer that type -- not a problem), or `never` synced yet; its `notices` " +
+  "offer that type -- not a problem), `not_applicable` (the health system has no " +
+  "such source at all, e.g. no patient portal, `reason: no_portal` -- not a " +
+  "problem), or `never` synced yet; a `partial` portal-message entry lists why " +
+  "in `parts` (`{folder, reason, count, meaning, expected}`, `expected` true " +
+  "for a known limitation of how the portal lists linked organisations); its `notices` " +
   "explain any code the health system returned that is more than " +
   "informational (get_sync_status lists every code, each with a meaning and " +
   "a severity). Any pair that is " +
-  "not ok or unsupported also gets a plain-text `warnings` entry -- " +
+  "not ok, unsupported or not_applicable also gets a plain-text `warnings` entry -- " +
   "`sync_failed:<type>:<healthSystemId>:<errorCode>`, " +
   "`never_synced:<type>:<healthSystemId>`, `stale:<type>:<healthSystemId>:<age>h` " +
-  "or `partial:<type>:<healthSystemId>` -- whether or not `items` is empty, so " +
+  "or `partial:<type>:<healthSystemId>` (a partial portal-message read adds " +
+  "`partial:<type>:<healthSystemId>:<reason>` per reason) -- whether or not `items` is empty, so " +
   "a gap in one health system cannot hide behind another health system's data. " +
   "Check `coverage` and `warnings` -- especially `incomplete_no_data_is_not_absence` " +
   "on an empty `items` -- before concluding something does not exist: it may " +

@@ -283,6 +283,7 @@ async function loadMessageSync(repos: Repos): Promise<PortalMessageSyncEntry[]> 
     lastOkAt: row.lastOkAt,
     lastErrorCode: row.lastErrorCode,
     complete: row.complete,
+    gaps: row.gaps,
   }));
 }
 

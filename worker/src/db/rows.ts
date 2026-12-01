@@ -488,6 +488,8 @@ export interface PortalMessageSyncRow {
   complete: 0 | 1;
   threads: number;
   messages: number;
+  /** JSON array of `{folder, reason, count}` (migration 0024); `[]` when complete. */
+  gaps_json: string;
 }
 
 /** `google_health_sync`: one metric's bookkeeping (migration 0022). */

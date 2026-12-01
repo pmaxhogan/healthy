@@ -64,6 +64,7 @@ import {
 import type { Logger } from "../../lib/log.ts";
 import type { PortalClient, PortalCredentials } from "../mychart/client.ts";
 import type { CookieJar } from "../mychart/cookie-jar.ts";
+import type { MessageGap } from "../mychart/messages.ts";
 import type { PortalVisit } from "../mychart/visits.ts";
 import type { ModMedEndpoint } from "./discovery.ts";
 import type { PortalSignInStatus } from "@shared/types.ts";
@@ -527,11 +528,23 @@ export function createModMedClient(deps: ModMedClientDeps): PortalClient {
       if (parsed.undated > 0) {
         logger.warn("portal.modmed.messages_undated", { undated: parsed.undated });
       }
+      // Why, by folder, so a partial read can say what made it partial.
+      const gaps: MessageGap[] = [
+        ...(parsed.undatedBy.inbox > 0
+          ? [{ folder: "inbox", reason: "undated" as const, count: parsed.undatedBy.inbox }]
+          : []),
+        ...(parsed.undatedBy.sent > 0
+          ? [{ folder: "sent", reason: "undated" as const, count: parsed.undatedBy.sent }]
+          : []),
+        ...(inbox.short ? [{ folder: "inbox", reason: "list_short" as const, count: 1 }] : []),
+        ...(sent.short ? [{ folder: "sent", reason: "list_short" as const, count: 1 }] : []),
+      ];
       return {
         threads: parsed.threads,
         // Incomplete when a row could not be read or a list came up short of its
         // own count: the caller must not read an absence as a deletion then.
-        complete: parsed.undated === 0 && !inbox.short && !sent.short,
+        complete: gaps.length === 0,
+        gaps,
         pages: inbox.pages + sent.pages,
       };
     },

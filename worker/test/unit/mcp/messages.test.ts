@@ -94,13 +94,17 @@ function record(options: RecordOptions): PortalMessageRecord {
   };
 }
 
-function synced(healthSystemId: string, overrides: Partial<PortalMessageSyncEntry> = {}) {
+function synced(
+  healthSystemId: string,
+  overrides: Partial<PortalMessageSyncEntry> = {},
+): PortalMessageSyncEntry {
   return {
     healthSystemId,
     lastAttemptAt: NOW - 600,
     lastOkAt: NOW - 600,
     lastErrorCode: null,
     complete: true,
+    gaps: [],
     ...overrides,
   };
 }
@@ -537,6 +541,94 @@ describe("get_messages coverage", () => {
       expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_A, status: "partial" }),
       expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_B, status: "never" }),
     ]);
+  });
+
+  it("says a health system with no patient portal has nothing to read, not that it was never read", async () => {
+    world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
+      healthSystem.id === HEALTH_SYSTEM_B ? { ...healthSystem, portal: null } : healthSystem,
+    );
+    world.state.messageSync = [synced(HEALTH_SYSTEM_A)];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    expect(answer.coverage).toStrictEqual([
+      expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_A, status: "ok" }),
+      expect.objectContaining({
+        healthSystemId: HEALTH_SYSTEM_B,
+        resourceType: "Communication",
+        status: "not_applicable",
+        reason: "no_portal",
+      }),
+    ]);
+    // Not a gap: no never_synced warning, and with the other health system ok, nothing is incomplete.
+    expect(answer.warnings.join("\n")).not.toContain(HEALTH_SYSTEM_B);
+    expect(answer.warnings).not.toContain("incomplete_no_data_is_not_absence");
+  });
+
+  it("keeps never for a portal that is set up and has not been read yet", async () => {
+    world.state.messageSync = [synced(HEALTH_SYSTEM_A)];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    expect(answer.coverage).toContainEqual(
+      expect.objectContaining({ healthSystemId: HEALTH_SYSTEM_B, status: "never" }),
+    );
+    expect(answer.warnings).toContain(`never_synced:Communication:${HEALTH_SYSTEM_B}`);
+  });
+
+  it("explains a partial read: which folder, which reason, how many, and whether it is expected", async () => {
+    world.state.messageSync = [
+      synced(HEALTH_SYSTEM_A, {
+        complete: false,
+        gaps: [
+          { folder: "conversations", reason: "external_org_unsummarised", count: 2 },
+          { folder: "archive", reason: "external_org_unsummarised", count: 2 },
+          { folder: "conversations", reason: "messages_unparsed", count: 3 },
+          { folder: "automated", reason: "reason_from_a_later_version", count: 1 },
+        ],
+      }),
+      synced(HEALTH_SYSTEM_B),
+    ];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    const entry = answer.coverage?.find((row) => row.healthSystemId === HEALTH_SYSTEM_A);
+    expect(entry).toMatchObject({ status: "partial" });
+    const parts = entry?.parts as Record<string, unknown>[];
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toMatchObject({
+      folder: "conversations",
+      reason: "external_org_unsummarised",
+      count: 2,
+      expected: true,
+    });
+    expect(parts[0]?.meaning).toEqual(expect.stringContaining("linked organisations"));
+    expect(parts[2]).toMatchObject({ reason: "messages_unparsed", count: 3, expected: false });
+    // A code this version cannot explain is never called expected.
+    expect(parts[3]).toMatchObject({ reason: "reason_from_a_later_version", expected: false });
+    // The old warning stays, and one machine-readable warning per distinct reason sits beside it.
+    expect(answer.warnings).toContain(`partial:Communication:${HEALTH_SYSTEM_A}`);
+    expect(answer.warnings).toContain(
+      `partial:Communication:${HEALTH_SYSTEM_A}:external_org_unsummarised`,
+    );
+    expect(answer.warnings).toContain(`partial:Communication:${HEALTH_SYSTEM_A}:messages_unparsed`);
+    expect(
+      answer.warnings.filter((warning) => warning.endsWith(":external_org_unsummarised")),
+    ).toHaveLength(1);
+  });
+
+  it("gives a partial entry no parts when its reasons were never recorded", async () => {
+    world.state.messageSync = [
+      synced(HEALTH_SYSTEM_A, { complete: false }),
+      synced(HEALTH_SYSTEM_B),
+    ];
+
+    const answer = await callTool(world.client, "get_messages");
+
+    const entry = answer.coverage?.find((row) => row.healthSystemId === HEALTH_SYSTEM_A);
+    expect(entry).toMatchObject({ status: "partial" });
+    expect(entry).not.toHaveProperty("parts");
+    expect(answer.warnings).toContain(`partial:Communication:${HEALTH_SYSTEM_A}`);
   });
 
   it("lets a fresh second-hand copy speak once its own portal has gone quiet", async () => {

@@ -49,6 +49,11 @@ function many(orgId: string, tag: number, count: number, prefix: string): Fixtur
   }));
 }
 
+/** A message whose delivery instant cannot be read, so the crawl cannot keep it. */
+function bad(id: string) {
+  return { ...message(id, 1, { empKey: NURSE_KEY }), sent: "not a date" };
+}
+
 describe("loadMessageCenter paging", () => {
   it("reads every page of every organisation in every folder, keeping each conversation once", async () => {
     const state = messageCenter({
@@ -158,6 +163,53 @@ describe("loadMessageCenter paging", () => {
 
     expect(result.complete).toBe(false);
     expect(result.threads).toHaveLength(1);
+  });
+
+  it("says why, by folder: one linked organisation with no summary, in every folder", async () => {
+    const state = messageCenter({
+      conversations: many(LOCAL_ORG, 1, 1, "only"),
+      silent: new Set([EXTERNAL_ORG]),
+    });
+
+    const result = await load(state);
+
+    expect(result.gaps).toStrictEqual(
+      MESSAGE_FOLDERS.map(({ folder }) => ({
+        folder,
+        reason: "external_org_unsummarised",
+        count: 1,
+      })),
+    );
+    // Codes and counts only: the linked organisation's name is nowhere in it.
+    expect(JSON.stringify(result.gaps)).not.toContain("Other Example Clinic");
+  });
+
+  it("has no gaps when it proves it saw everything", async () => {
+    const result = await load(messageCenter({ conversations: many(LOCAL_ORG, 1, 2, "only") }));
+
+    expect(result.complete).toBe(true);
+    expect(result.gaps).toStrictEqual([]);
+  });
+
+  it("counts messages that would not parse, and conversations none of whose messages did", async () => {
+    const partly = many(LOCAL_ORG, 1, 1, "partly").map((conversation) => ({
+      ...conversation,
+      messages: [...conversation.messages, bad("partly-bad-1"), bad("partly-bad-2")],
+    }));
+    const wholly = many(LOCAL_ORG, 2, 1, "wholly").map((conversation) => ({
+      ...conversation,
+      messages: [bad("wholly-bad")],
+    }));
+    const state = messageCenter({ conversations: [...partly, ...wholly] });
+
+    const result = await load(state);
+
+    expect(result.complete).toBe(false);
+    expect(result.threads).toHaveLength(1);
+    expect(result.gaps).toStrictEqual([
+      { folder: "conversations", reason: "messages_unparsed", count: 2 },
+      { folder: "archive", reason: "thread_unparsed", count: 1 },
+    ]);
   });
 });
 

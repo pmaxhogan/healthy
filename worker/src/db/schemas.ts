@@ -279,5 +279,13 @@ export const syncWarningsSchema = z.array(
 
 export type SyncWarning = z.infer<typeof syncWarningsSchema>[number];
 
+/**
+`portal_message_sync.gaps_json`: why the last Message Center read was partial.
+A reason code and a count per folder, never a name or anything from a message.
+*/
+export const messageGapsSchema = z.array(
+  z.object({ folder: z.string(), reason: z.string(), count: z.number().int().nonnegative() }),
+);
+
 /** `mcp_audit.health_systems_json`: which health systems a tool call touched. */
 export const healthSystemIdsSchema = z.array(z.string());

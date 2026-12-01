@@ -110,6 +110,34 @@ export interface PortalThread {
   messages: PortalMessage[];
 }
 
+/**
+Why a read could not prove it saw everything. Codes, never an organisation's
+name or anything from a message: they are stored, logged and shown to an
+assistant as they are.
+
+  - `external_org_unsummarised`: a linked organisation's conversation list
+    came back with no summary for it, so its conversations may be missing.
+    `count` is organisations. A standing limitation of how this portal lists
+    linked organisations, not a fault.
+  - `messages_unparsed`: some messages of a conversation did not parse. `count`
+    is messages.
+  - `thread_unparsed`: no message of a conversation parsed, so it was dropped.
+    `count` is conversations.
+  - `undated` (ModMed): a row had no readable date. `count` is rows.
+  - `list_short` (ModMed): a list ended short of the total it reported.
+    `count` is lists.
+*/
+export type MessageGapReason =
+  "external_org_unsummarised" | "messages_unparsed" | "thread_unparsed" | "undated" | "list_short";
+
+/** One reason a read was partial, in one folder: how many, in the reason's own unit. */
+export interface MessageGap {
+  /** The portal's folder (`conversations`, `archive`, ...; ModMed's `inbox`, `sent`). */
+  folder: string;
+  reason: MessageGapReason;
+  count: number;
+}
+
 export interface PortalMessagesResult {
   threads: PortalThread[];
   /**
@@ -117,6 +145,8 @@ export interface PortalMessagesResult {
   conversations may be missing. The caller must not treat absence as deletion.
   */
   complete: boolean;
+  /** Why `complete` is false: empty exactly when it is true. */
+  gaps: MessageGap[];
   /** List and message pages read, for the log line. */
   pages: number;
 }
@@ -231,7 +261,18 @@ interface Crawl {
   /** Conversations by `<organizationId>\0<hthId>`, each with the folder it came from. */
   conversations: Map<string, { conversation: Json; folder: MessageFolder }>;
   complete: boolean;
+  /** Why it is not, by (folder, reason). */
+  gaps: Map<string, MessageGap>;
   pages: number;
+}
+
+/** Note that a read came up short, once per (folder, reason), summing the counts. */
+function noteGap(crawl: Crawl, folder: string, reason: MessageGapReason, count: number): void {
+  crawl.complete = false;
+  const key = `${folder}\u{0}${reason}`;
+  const known = crawl.gaps.get(key);
+  if (known === undefined) crawl.gaps.set(key, { folder, reason, count });
+  else known.count += count;
 }
 
 async function readOrganizations(deps: LoadMessagesDeps): Promise<Map<string, Organization>> {
@@ -249,17 +290,17 @@ function mergeInto(target: Map<string, unknown>, page: unknown, key: string): vo
 }
 
 /**
-True when a first page summarised every external organisation it was asked
-for. One that sends no summary back cannot be proven complete: whatever it
+How many of the external organisations a first page was asked for it sent no
+summary for. One that sends none back cannot be proven complete: whatever it
 holds may simply not have arrived.
 */
-function summarisesAll(page: unknown, externalIds: readonly string[]): boolean {
+function unsummarised(page: unknown, externalIds: readonly string[]): number {
   const summarised = new Set(
     [...keyed(page, "externalSummaries")].map(
       ([key, summary]) => str(summary, "organizationId") || key,
     ),
   );
-  return externalIds.every((id) => summarised.has(id));
+  return externalIds.filter((id) => !summarised.has(id)).length;
 }
 
 /** Keep one page's conversations, each once; how many were new. */
@@ -298,7 +339,10 @@ async function crawlFolder(
       [PAGE_NONCE_KEY]: deps.nonce(),
     });
     crawl.pages += 1;
-    if (first && !summarisesAll(page, externalIds)) crawl.complete = false;
+    if (first) {
+      const missing = unsummarised(page, externalIds);
+      if (missing > 0) noteGap(crawl, folder, "external_org_unsummarised", missing);
+    }
     first = false;
     mergeInto(crawl.users, page, "users");
     mergeInto(crawl.viewers, page, "viewers");
@@ -477,6 +521,7 @@ export async function loadMessageCenter(deps: LoadMessagesDeps): Promise<PortalM
     viewers: new Map(),
     conversations: new Map(),
     complete: true,
+    gaps: new Map(),
     pages: 0,
   };
   for (const { tag, folder } of MESSAGE_FOLDERS) await crawlFolder(deps, crawl, tag, folder);
@@ -490,11 +535,15 @@ export async function loadMessageCenter(deps: LoadMessagesDeps): Promise<PortalM
     // A conversation whose every message failed to parse is not a thread anyone
     // can read; it also cannot be keyed. Counted as incomplete rather than kept.
     if (parsed.length === 0) {
-      crawl.complete = false;
+      noteGap(crawl, folder, "thread_unparsed", 1);
       continue;
     }
-    if (parsed.length < messages.length) crawl.complete = false;
+    if (parsed.length < messages.length) {
+      noteGap(crawl, folder, "messages_unparsed", messages.length - parsed.length);
+    }
     threads.push(toThread(crawl, conversation, folder, parsed));
   }
-  return { threads, complete: crawl.complete, pages: crawl.pages };
+  // eslint-disable-next-line unicorn/prefer-iterator-to-array -- Iterator#toArray() needs a lib newer than the ES2022 one this Worker compiles against (see `mergeCoverage` in `worker/src/mcp/coverage.ts`).
+  const gaps = [...crawl.gaps.values()];
+  return { threads, complete: crawl.complete, gaps, pages: crawl.pages };
 }

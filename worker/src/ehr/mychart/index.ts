@@ -37,6 +37,8 @@ export type {
   AttachmentHandle,
   MessageAuthorRole,
   MessageFolder,
+  MessageGap,
+  MessageGapReason,
   PortalMessage,
   PortalMessageAttachment,
   PortalThread,

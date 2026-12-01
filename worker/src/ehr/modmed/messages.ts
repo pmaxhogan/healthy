@@ -303,6 +303,8 @@ export interface ParsedMessages {
   threads: PortalThread[];
   /** Rows dropped because no usable date could be read from them. */
   undated: number;
+  /** The same count by folder, for the read's gap report. */
+  undatedBy: { inbox: number; sent: number };
 }
 
 /** Join every item to what its links or its reply subject name. */
@@ -351,6 +353,7 @@ export function messagesOf(
   return {
     threads: byFirstSent(threads, (thread) => thread.messages[0]?.sent ?? ""),
     undated: inbox.undated + sent.undated,
+    undatedBy: { inbox: inbox.undated, sent: sent.undated },
   };
 }
 

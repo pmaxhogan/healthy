@@ -450,7 +450,13 @@ async function seedMessages(): Promise<void> {
     { name: "invented.png", extension: "PNG", contentType: "image/png" },
     new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
   );
-  await repos.portalMessages.markSync(id, { ok: true, complete: true, threads: 1, messages: 1 });
+  await repos.portalMessages.markSync(id, {
+    ok: true,
+    complete: true,
+    gaps: [],
+    threads: 1,
+    messages: 1,
+  });
 }
 
 describe("the rule builder on the secure-message tools", () => {

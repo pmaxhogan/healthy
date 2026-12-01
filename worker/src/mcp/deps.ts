@@ -160,6 +160,8 @@ export interface PortalMessageSyncEntry {
   lastErrorCode: string | null;
   /** False when that read could not prove it saw everything. */
   complete: boolean;
+  /** Why it could not, by folder and reason code; empty when it could or none was recorded. */
+  gaps: { folder: string; reason: string; count: number }[];
 }
 
 /** Live row counts, for `get_health_summary` and the admin overview. */

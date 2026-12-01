@@ -1076,7 +1076,13 @@ describe("portal messages through the MCP", () => {
       { complete: true },
     );
     for (const id of [world.seeded.healthSystemA, world.seeded.healthSystemB]) {
-      await db.portalMessages.markSync(id, { ok: true, complete: true, threads: 1, messages: 1 });
+      await db.portalMessages.markSync(id, {
+        ok: true,
+        complete: true,
+        gaps: [],
+        threads: 1,
+        messages: 1,
+      });
     }
   }
 

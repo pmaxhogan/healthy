@@ -567,6 +567,7 @@ export async function syncMessages(
     await repos.portalMessages.markSync(healthSystemId, {
       ok: true,
       complete: result.complete,
+      gaps: result.gaps,
       threads: result.threads.length,
       messages,
     });
@@ -576,6 +577,8 @@ export async function syncMessages(
       messages,
       written: recorded.written,
       complete: result.complete,
+      // Reason codes and counts only: never a folder's organisation or a message.
+      gaps: result.gaps.map((gap) => `${gap.reason}:${gap.folder}:${String(gap.count)}`),
     });
     await syncAttachments(input, healthSystemId, session, recorded.attachments);
     await noteSyncOk(ctx, { healthSystemId, portal: true }, "messages", input.deps);

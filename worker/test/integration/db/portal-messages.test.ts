@@ -243,6 +243,7 @@ describe("portal_message_sync", () => {
     await repos.portalMessages.markSync(healthSystemId, {
       ok: true,
       complete: true,
+      gaps: [],
       threads: 3,
       messages: 7,
     });
@@ -260,10 +261,47 @@ describe("portal_message_sync", () => {
         lastOkAt: okAt,
         lastErrorCode: "portal_session_expired",
         complete: true,
+        gaps: [],
         threads: 3,
         messages: 7,
       },
     ]);
+  });
+
+  it("keeps why a read was partial, through a later failure, until a complete read clears it", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const gaps = [
+      { folder: "conversations", reason: "external_org_unsummarised", count: 2 },
+      { folder: "archive", reason: "thread_unparsed", count: 1 },
+    ] as const;
+
+    await repos.portalMessages.markSync(healthSystemId, {
+      ok: true,
+      complete: false,
+      gaps,
+      threads: 3,
+      messages: 7,
+    });
+    const [partial] = await repos.portalMessages.listSync();
+    expect(partial).toMatchObject({ complete: false, gaps });
+
+    // A failed attempt says nothing new about why the last read was partial.
+    await repos.portalMessages.markSync(healthSystemId, { ok: false, errorCode: "internal" });
+    const [failed] = await repos.portalMessages.listSync();
+    expect(failed).toMatchObject({ complete: false, gaps });
+
+    // A complete read records no gaps, even if it were handed stale ones.
+    await repos.portalMessages.markSync(healthSystemId, {
+      ok: true,
+      complete: true,
+      gaps,
+      threads: 3,
+      messages: 7,
+    });
+    const [complete] = await repos.portalMessages.listSync();
+    expect(complete).toMatchObject({ complete: true, gaps: [] });
   });
 
   it("forgets a health system's messages and its sync row together", async () => {
@@ -275,6 +313,7 @@ describe("portal_message_sync", () => {
     await repos.portalMessages.markSync(healthSystemId, {
       ok: true,
       complete: true,
+      gaps: [],
       threads: 1,
       messages: 2,
     });

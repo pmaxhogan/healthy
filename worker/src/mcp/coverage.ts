@@ -23,6 +23,11 @@ produced:
   5. `ok` -- everything else.
   6. `never` -- no row at all: the refresh has not reached this pair yet.
 
+Apart from that chain, `not_applicable` is a source this health system does not
+have at all (a health system with no patient portal has no portal messages).
+It is decided by whoever builds the entry, never read from a sync row, carries a
+`reason`, and counts like `unsupported`: not a gap, and never a warning.
+
 Two invariants a test asserts on directly:
 
  - A resource type the exposure policy denies never produces a coverage
@@ -48,8 +53,10 @@ import {
 import type { PolicyRules } from "../policy/rules.ts";
 import type { ExplainedSyncWarning } from "../sync/sync-state-codes.ts";
 import type { HealthSystemInfo, SyncStatusEntry } from "./deps.ts";
+import type { CoveragePart } from "./message-gaps.ts";
 
-export type CoverageStatus = "ok" | "partial" | "stale" | "failed" | "never" | "unsupported";
+export type CoverageStatus =
+  "ok" | "partial" | "stale" | "failed" | "never" | "unsupported" | "not_applicable";
 
 export interface CoverageEntry {
   healthSystemId: string;
@@ -73,6 +80,14 @@ export interface CoverageEntry {
   lastOkAt?: string;
   /** Hours since the last successful full refresh. Present for `stale`. */
   ageHours?: number;
+  /** Present for `not_applicable`: why. Today only `no_portal`, a health system with no patient portal. */
+  reason?: "no_portal";
+  /**
+  Present for a `partial` read whose reasons were recorded (portal messages): why
+  it was partial, by folder, each with a plain meaning and whether it is a known
+  standing limitation (`expected`) or not. Absent when none was recorded.
+  */
+  parts?: CoveragePart[];
   /**
   How many records are stored for this pair. Only the Health Connect device
   rows (`healthSystemId` of the form `device:<id>`) set it: a `granted` row
@@ -207,10 +222,13 @@ be read as "nothing exists".
 `unsupported` is excluded on purpose: an organisation that does not offer a
 type is not a gap, it is the answer, and treating it as one would put the
 `incomplete` warning on nearly every call to an organisation smaller than
-Epic's full USCDI surface.
+Epic's full USCDI surface. `not_applicable` is the same answer for a source the
+health system does not have at all (no patient portal, so no portal messages).
 */
 function isConcerning(entry: CoverageEntry): boolean {
-  return entry.status !== "ok" && entry.status !== "unsupported";
+  return (
+    entry.status !== "ok" && entry.status !== "unsupported" && entry.status !== "not_applicable"
+  );
 }
 
 /** True when `coverage` says an empty answer might not be the whole story. */
@@ -234,7 +252,8 @@ function warningFor(entry: CoverageEntry): string | null {
       return `partial:${entry.resourceType}:${entry.healthSystemId}`;
     }
     case "ok":
-    case "unsupported": {
+    case "unsupported":
+    case "not_applicable": {
       return null;
     }
   }
@@ -259,6 +278,20 @@ export function coverageWarnings(coverage: readonly CoverageEntry[]): string[] {
   for (const entry of coverage) {
     const warning = warningFor(entry);
     if (warning !== null) out.push(warning);
+    out.push(...partWarnings(entry));
   }
   return out;
+}
+
+/**
+`partial:<type>:<healthSystemId>:<reason>`, once per distinct reason a partial
+entry recorded, so a script can match on a reason without opening `coverage`.
+It sits beside `partial:<type>:<healthSystemId>`, which is unchanged.
+*/
+function partWarnings(entry: CoverageEntry): string[] {
+  if (entry.status !== "partial") return [];
+  const reasons = new Set((entry.parts ?? []).map((part) => part.reason));
+  return [...reasons].map(
+    (reason) => `partial:${entry.resourceType}:${entry.healthSystemId}:${reason}`,
+  );
 }

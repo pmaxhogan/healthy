@@ -19,6 +19,7 @@ import { AppError } from "../../../src/lib/errors.ts";
 
 import type { Ctx } from "../../../src/db/client.ts";
 import type {
+  MessageGapReason,
   PortalAdapter,
   PortalAdapterDeps,
   PortalClient,
@@ -63,6 +64,8 @@ export interface FakePortal {
   threads: PortalThread[];
   /** False to make `loadMessages` report a read it could not prove complete. */
   messagesComplete: boolean;
+  /** The reasons `loadMessages` gives for an incomplete read. Ignored unless `messagesComplete` is false. */
+  messagesGaps: { folder: string; reason: MessageGapReason; count: number }[];
   /** Thrown by `loadMessages` instead of resolving. */
   messagesError: AppError | null;
   /**
@@ -126,6 +129,7 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
     loadError: null,
     threads: [],
     messagesComplete: true,
+    messagesGaps: [],
     messagesError: null,
     files: new Map(),
     details: new Map(),
@@ -189,6 +193,7 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
         return Promise.resolve({
           threads: structuredClone(state.threads),
           complete: state.messagesComplete,
+          gaps: state.messagesComplete ? [] : structuredClone(state.messagesGaps),
           pages: 1,
         });
       },

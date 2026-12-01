@@ -1463,6 +1463,26 @@ describe("portal secure messages", () => {
     ]);
   });
 
+  it("keeps why a read was partial on the sync row, as codes and counts only", async () => {
+    const fix = await fixture({
+      portal: {
+        threads: [THREAD],
+        messagesComplete: false,
+        messagesGaps: [{ folder: "conversations", reason: "external_org_unsummarised", count: 1 }],
+      },
+    });
+
+    await portalRun(fix);
+
+    expect(await syncRepos(fix.ctx).portalMessages.listSync()).toStrictEqual([
+      expect.objectContaining({
+        healthSystemId: fix.healthSystem.healthSystemId,
+        complete: false,
+        gaps: [{ folder: "conversations", reason: "external_org_unsummarised", count: 1 }],
+      }),
+    ]);
+  });
+
   it("records a failed read without costing the visits, and never signs in for it", async () => {
     const fix = await fixture({
       portal: {

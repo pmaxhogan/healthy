@@ -333,8 +333,8 @@ spending the bucket. To switch the tool off, add a `tool` rule for
 Every tool that reads a resource type answers with `coverage`: one entry per
 (health system, resource type) it read, with a `status` of `ok`, `partial`
 (one category of a category-split search was refused), `stale` (no success in
-36 hours), `failed` (with `errorCode` and `errorMeaning`), `unsupported` or
-`never`. An entry whose last refresh recorded a code that is more than
+36 hours), `failed` (with `errorCode` and `errorMeaning`), `unsupported`,
+`never` or `not_applicable` (below). An entry whose last refresh recorded a code that is more than
 informational carries it under `notices` as `{code, count, meaning,
 severity}`; the informational ones (4101, 4119, 59204) are left out there, as
 they are on nearly every search.
@@ -364,6 +364,29 @@ is never searched. It is harmless and is never reported as a gap. Specimen is
 the common one. No tool returns specimens - lab results come from Observation
 and DiagnosticReport - so an unsupported Specimen takes nothing away from any
 tool.
+
+**`not_applicable`** is the same answer for a whole source a health system does
+not have: today only portal messages (`Communication`) for a health system with
+no patient portal configured, with `reason: "no_portal"`. It is not a gap and
+is never a warning, exactly like `unsupported`: it does not raise
+`incomplete_no_data_is_not_absence` and gets no `never_synced` warning. It is
+told apart from **`never`**, which means a portal _is_ configured and its
+messages have not been read yet.
+
+**A `partial` message read says why.** The crawl records, per folder, a reason
+code and a count (never an organisation's name or anything from a message), and
+the entry carries them as `parts`:
+`[{folder, reason, count, meaning, expected}]`. `expected: true` marks a known,
+standing limitation of how the portal lists linked organisations
+(`external_org_unsummarised`: the portal sent no summary for that many linked
+organisations, so their conversations may be missing; it is not a fault of this
+server). Everything else is `expected: false`: `messages_unparsed` (messages of
+a conversation that could not be read), `thread_unparsed` (whole conversations
+dropped), and on a ModMed portal `undated` (rows with no readable date) and
+`list_short` (a list ended before the total it reported). A partial read whose
+reasons were not recorded (one written before they were kept) has no `parts`.
+Each distinct reason also adds `partial:Communication:<healthSystemId>:<reason>`
+to `warnings`, beside the existing `partial:Communication:<healthSystemId>`.
 
 #### What the codes mean
 
@@ -598,7 +621,11 @@ that ends mid-pass leaves the rest for the next run.
 - **Coverage** is `Communication` per health system, from the portal pass's own
   record: `failed` with the error code when the last read failed (for example
   `portal_session_expired`), `partial` when it could not prove it saw
-  everything, `stale` after six hours without a successful read.
+  everything (with `parts` saying why, and which parts are a known limitation:
+  see Freshness above), `stale` after six hours without a successful read,
+  `never` for a portal that is configured but not yet read, and
+  `not_applicable` (`reason: "no_portal"`) for a health system with no patient
+  portal at all.
 
 ### Conditions: the problem list and encounter diagnoses
 

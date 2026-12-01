@@ -132,11 +132,12 @@ describe("messagesOf", () => {
   });
 
   it("counts a row dropped for an unreadable date", () => {
-    const { threads, undated } = messagesOf(
+    const { threads, undated, undatedBy } = messagesOf(
       [inboxRow({ received: "yesterday", dateCreated: undefined })],
       [sentRow()],
     );
     expect(undated).toBe(1);
+    expect(undatedBy).toStrictEqual({ inbox: 1, sent: 0 });
     expect(threads).toHaveLength(1);
   });
 

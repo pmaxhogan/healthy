@@ -322,6 +322,7 @@ beforeAll(async () => {
         lastOkAt: NOW - 600,
         lastErrorCode: null,
         complete: true,
+        gaps: [],
       },
     ],
     document: {

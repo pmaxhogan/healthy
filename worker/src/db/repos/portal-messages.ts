@@ -33,9 +33,11 @@ for a while, with no error anywhere, and its messages come back with it.
 import { blinderFor } from "../blind.ts";
 import { BATCH_CHUNK, all, batch, chunk, run, sha256Hex } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
+import { messageGapsSchema, parseJsonColumn } from "../schemas.ts";
 
 import type {
   AttachmentHandle,
+  MessageGap,
   PortalMessage,
   PortalMessageAttachment,
   PortalThread,
@@ -118,13 +120,15 @@ export interface PortalMessageSync {
   /** Null when the last attempt succeeded. */
   lastErrorCode: string | null;
   complete: boolean;
+  /** Why `complete` is false, by folder and reason code; empty when it is true or unrecorded. */
+  gaps: MessageGap[];
   threads: number;
   messages: number;
 }
 
 /** What `markSync` records about one read. */
 export type MessageSyncOutcome =
-  | { ok: true; complete: boolean; threads: number; messages: number }
+  | { ok: true; complete: boolean; gaps: readonly MessageGap[]; threads: number; messages: number }
   | { ok: false; errorCode: string };
 
 const messageAad = (healthSystemId: string, messageKey: string): string =>
@@ -257,6 +261,13 @@ function syncOf(row: PortalMessageSyncRow): PortalMessageSync {
     lastOkAt: row.last_ok_at,
     lastErrorCode: row.last_error_code,
     complete: row.complete === 1,
+    // Reason codes are plain strings in the column; the reader that cares
+    // about the vocabulary (`mcp/message-gaps.ts`) knows the ones it can explain.
+    gaps: parseJsonColumn(
+      messageGapsSchema,
+      row.gaps_json,
+      `portal_message_sync.gaps_json.${row.health_system_id}`,
+    ) as MessageGap[],
     threads: row.threads,
     messages: row.messages,
   };
@@ -390,17 +401,26 @@ export function makePortalMessagesRepo(ctx: Ctx) {
       .prepare(
         `INSERT INTO portal_message_sync
            (health_system_id, last_attempt_at, last_ok_at, last_error_code,
-            complete, threads, messages)
-         VALUES (?, ?, ?, NULL, ?, ?, ?)
+            complete, threads, messages, gaps_json)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
          ON CONFLICT (health_system_id) DO UPDATE SET
            last_attempt_at = excluded.last_attempt_at,
            last_ok_at = excluded.last_ok_at,
            last_error_code = NULL,
            complete = excluded.complete,
            threads = excluded.threads,
-           messages = excluded.messages`,
+           messages = excluded.messages,
+           gaps_json = excluded.gaps_json`,
       )
-      .bind(healthSystemId, now, now, outcome.complete ? 1 : 0, outcome.threads, outcome.messages);
+      .bind(
+        healthSystemId,
+        now,
+        now,
+        outcome.complete ? 1 : 0,
+        outcome.threads,
+        outcome.messages,
+        JSON.stringify(outcome.complete ? [] : outcome.gaps),
+      );
   };
 
   return {

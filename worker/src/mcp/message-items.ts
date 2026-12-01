@@ -46,6 +46,7 @@ import {
 } from "../sync/message-dedupe.ts";
 
 import { withinWindow } from "./collect.ts";
+import { partsOf } from "./message-gaps.ts";
 
 import type { MessageAuthorRole, MessageFolder } from "../ehr/mychart/index.ts";
 import type { RawEntry } from "../policy/filter.ts";
@@ -250,10 +251,19 @@ export async function collectMessages(
   };
 }
 
+type MessageCoverageFields = Pick<
+  CoverageEntry,
+  "status" | "errorCode" | "lastOkAt" | "ageHours" | "reason" | "parts"
+>;
+
 function coverageStatus(
+  healthSystem: HealthSystemInfo,
   sync: PortalMessageSyncEntry | undefined,
   now: number,
-): Pick<CoverageEntry, "status" | "errorCode" | "lastOkAt" | "ageHours"> {
+): MessageCoverageFields {
+  // No patient portal at all: there is nothing to read, which is not the same as a
+  // portal that is set up and has never been read (`never`, below).
+  if (healthSystem.portal === null) return { status: "not_applicable", reason: "no_portal" };
   if (sync === undefined) return { status: "never" };
   const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
   const since = { ...(lastOkAt !== undefined && { lastOkAt }) };
@@ -261,7 +271,10 @@ function coverageStatus(
     const status: CoverageStatus = "failed";
     return { status, errorCode: sync.lastErrorCode, ...since };
   }
-  if (!sync.complete) return { status: "partial", ...since };
+  if (!sync.complete) {
+    const parts = partsOf(sync);
+    return { status: "partial", ...since, ...(parts.length > 0 && { parts }) };
+  }
   const age = sync.lastOkAt === null ? Infinity : now - sync.lastOkAt;
   if (age > MESSAGES_STALE_AFTER_SECONDS) {
     return {
@@ -293,6 +306,6 @@ export async function messageCoverage(
       healthSystemId: healthSystem.id,
       healthSystem: healthSystem.displayName,
       resourceType: MESSAGE_RESOURCE_TYPE,
-      ...coverageStatus(syncs.get(healthSystem.id), now),
+      ...coverageStatus(healthSystem, syncs.get(healthSystem.id), now),
     }));
 }

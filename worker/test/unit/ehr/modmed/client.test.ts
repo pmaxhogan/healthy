@@ -462,6 +462,7 @@ describe("reading secure messages", () => {
     const result = await client(stub.fetchImpl, now, signedInJar()).loadMessages();
 
     expect(result.complete).toBe(true);
+    expect(result.gaps).toStrictEqual([]);
     expect(result.pages).toBe(3);
     // 51 inbox messages, one of which the sent message started: 51 conversations.
     expect(result.threads).toHaveLength(51);
@@ -585,6 +586,8 @@ describe("review fixes", () => {
     const result = await client(stub.fetchImpl, now, signedInJar()).loadMessages();
     expect(result.complete).toBe(false);
     expect(result.threads).toHaveLength(1);
+    // Why: the inbox list ended short; the sent list was fine.
+    expect(result.gaps).toStrictEqual([{ folder: "inbox", reason: "list_short", count: 1 }]);
   });
 
   it("keeps the token pair when a refresh fails for any reason but a refused grant", async () => {

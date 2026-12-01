@@ -99,7 +99,11 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "search worked and nothing needs doing; `warning`, `error` and `unknown` " +
         "are the ones worth reading. `unsupported` means the health system does " +
         "not offer that type to patient apps (commonly Specimen) and is " +
-        "harmless. Filter with `jq` rather than reading every row.",
+        "harmless; a tool's `coverage` also says `not_applicable` for a source " +
+        "the health system does not have at all (no patient portal, so no portal " +
+        "messages) and, on a `partial` message read, `parts` naming why, each " +
+        "with whether it is an `expected` limitation. Filter with `jq` rather " +
+        "than reading every row.",
       schema: sharedOnlyArgs("get_sync_status"),
     },
     async (args, run) => {

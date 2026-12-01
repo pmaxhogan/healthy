@@ -312,10 +312,55 @@ describe("coverageIncomplete", () => {
     },
   );
 
+  it("is false for a source the health system does not have, like unsupported", () => {
+    const coverage: CoverageEntry[] = [
+      {
+        healthSystemId: HEALTH_SYSTEM_A,
+        healthSystem: NAME_A,
+        resourceType: "Communication",
+        status: "not_applicable",
+        reason: "no_portal",
+      },
+    ];
+
+    expect(coverageIncomplete(coverage)).toBe(false);
+  });
+
+  it("is still true when a not_applicable entry sits beside a real gap", () => {
+    const coverage: CoverageEntry[] = [
+      {
+        healthSystemId: HEALTH_SYSTEM_A,
+        healthSystem: NAME_A,
+        resourceType: "Communication",
+        status: "not_applicable",
+        reason: "no_portal",
+      },
+      {
+        healthSystemId: HEALTH_SYSTEM_B,
+        healthSystem: NAME_B,
+        resourceType: "Communication",
+        status: "never",
+      },
+    ];
+
+    expect(coverageIncomplete(coverage)).toBe(true);
+  });
+
   it("is false for an empty array", () => {
     expect(coverageIncomplete([])).toBe(false);
   });
 });
+
+/** One explained part of a partial read, as `coverage` carries it. */
+function part(folder: string, reason: string, count: number) {
+  return {
+    folder,
+    reason,
+    count,
+    meaning: "Invented meaning.",
+    expected: reason === "external_org_unsummarised",
+  };
+}
 
 describe("coverageWarnings", () => {
   it("names the type, health system id and error code for a failed pair", () => {
@@ -373,6 +418,42 @@ describe("coverageWarnings", () => {
       "stale:Encounter:prov_a:50h",
       "partial:Condition:prov_a",
     ]);
+  });
+
+  it("adds one partial:<type>:<id>:<reason> per distinct reason, beside the plain partial warning", () => {
+    const warnings = coverageWarnings([
+      {
+        healthSystemId: HEALTH_SYSTEM_A,
+        healthSystem: NAME_A,
+        resourceType: "Communication",
+        status: "partial",
+        parts: [
+          part("conversations", "external_org_unsummarised", 2),
+          part("archive", "external_org_unsummarised", 1),
+          part("conversations", "thread_unparsed", 1),
+        ],
+      },
+    ]);
+
+    expect(warnings).toStrictEqual([
+      "partial:Communication:prov_a",
+      "partial:Communication:prov_a:external_org_unsummarised",
+      "partial:Communication:prov_a:thread_unparsed",
+    ]);
+  });
+
+  it("says nothing for a not_applicable pair", () => {
+    const warnings = coverageWarnings([
+      {
+        healthSystemId: HEALTH_SYSTEM_A,
+        healthSystem: NAME_A,
+        resourceType: "Communication",
+        status: "not_applicable",
+        reason: "no_portal",
+      },
+    ]);
+
+    expect(warnings).toStrictEqual([]);
   });
 
   it("says nothing for ok or unsupported pairs", () => {
