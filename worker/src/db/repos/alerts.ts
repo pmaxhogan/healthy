@@ -66,6 +66,11 @@ export function uploadSubject(deviceId: string): string {
   return `upload:${deviceId}`;
 }
 
+/** `hc_runner:<deviceId>`: a phone's ingest runner that stopped making progress. */
+export function hcRunnerSubject(deviceId: string): string {
+  return `hc_runner:${deviceId}`;
+}
+
 /** The inbound mail intake. There is one. */
 export const MAIL_SUBJECT = "mail";
 

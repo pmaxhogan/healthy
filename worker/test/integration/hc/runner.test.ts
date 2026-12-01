@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { makeCtx } from "../../../src/db/client.ts";
 import { makeRepos } from "../../../src/db/index.ts";
+import { noteStall } from "../../../src/hc/runner.ts";
 import { HOUR_MS } from "../../../src/hc/store/keys.ts";
 import { pokeIngestRunners } from "../../../src/hc/store/poke.ts";
 import { readRecords, storeBacklog } from "../../../src/hc/store/read.ts";
@@ -182,5 +183,66 @@ describe("HcIngestRunner", () => {
 
     expect(await logRow(deviceId, "batch-0001")).toMatchObject({ status: "applied", applied: 1 });
     expect(await job()).toMatchObject({ failures: 0, head: { batchId: null, failures: 0 } });
+  });
+});
+
+// A runner that keeps working without getting anywhere (`MAX_IDLE_SLICES`) used
+// to say so only in a log line. It now opens an `hc_stuck` alert, once per
+// stall, on a subject of its own, and closes it when the runner moves again.
+async function openAlerts(): Promise<{ kind: string; subject: string }[]> {
+  return repos.alerts.listOpen();
+}
+
+describe("HcIngestRunner, a stall", () => {
+  it("opens one hc_stuck alert when a stall begins, and closes it when the runner moves", async () => {
+    const deviceId = await seedDevice(repos);
+
+    await noteStall(ctx, deviceId, { was: false, now: true });
+    // Still stuck at the next wake: the same stall, no second alert.
+    await noteStall(ctx, deviceId, { was: true, now: true });
+    expect(await openAlerts()).toMatchObject([
+      { kind: "hc_stuck", subject: `hc_runner:${deviceId}`, reason_code: "hc_stuck" },
+    ]);
+
+    await noteStall(ctx, deviceId, { was: true, now: false });
+    expect(await openAlerts()).toStrictEqual([]);
+  });
+
+  it("closes the alert from the first slice that finishes the work, and forgets the stall", async () => {
+    const deviceId = await seedDevice(repos);
+    await noteStall(ctx, deviceId, { was: false, now: true });
+    await enqueue(repos, deviceId, { batchId: "batch-0001", upserts: [steps("a", T, 100)] });
+    const stub = env.HC_INGEST.getByName(deviceId);
+    // What a stalled runner left behind.
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put("job", {
+        deviceId,
+        state: { cursor: null, tzDigest: null },
+        failures: 0,
+        head: { batchId: null, failures: 0 },
+        idle: 25,
+        stuck: true,
+      }),
+    );
+
+    await stub.wake(deviceId);
+    await settle(stub, deviceId);
+
+    expect(await openAlerts()).toStrictEqual([]);
+    const job = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<Record<string, unknown>>("job"),
+    );
+    expect(job?.stuck).toBeUndefined();
+    expect(job?.idle).toBe(0);
+  });
+
+  it("leaves a parked-uploads alert for the same phone alone", async () => {
+    const deviceId = await seedDevice(repos);
+    await repos.alerts.openOrGet(`device:${deviceId}`, "hc_parked", "apply_gave_up");
+
+    await noteStall(ctx, deviceId, { was: false, now: true });
+    await noteStall(ctx, deviceId, { was: true, now: false });
+
+    expect(await openAlerts()).toMatchObject([{ kind: "hc_parked" }]);
   });
 });

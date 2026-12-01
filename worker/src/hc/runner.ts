@@ -44,7 +44,9 @@ closed as failed with `apply_gave_up`, so the batches behind it are applied.
 import { DurableObject } from "cloudflare:workers";
 
 import { makeCtx } from "../db/client.ts";
+import { hcRunnerSubject } from "../db/repos/alerts.ts";
 import { errorFields, makeLogger } from "../lib/log.ts";
+import { openSilenceAlert, resolveSilenceAlert } from "../sync/alerts.ts";
 
 import { EMPTY_RUNNER_STATE, NO_HEAD_FAILURES, beginAttempt, runHcSlice } from "./apply.ts";
 
@@ -81,6 +83,30 @@ interface StoredJob {
   head: HeadFailures;
   /** Consecutive slices that reported more work and finished none. */
   idle: number;
+  /**
+  True once this device's `hc_stuck` alert has been opened for a stall, so it is
+  opened once and closed by the first slice that makes progress. Absent means no.
+  */
+  stuck?: boolean;
+}
+
+/**
+Open the `hc_stuck` alert when a stall begins, and close it when the runner
+moves again. Once per stall: the ten-minute poke wakes a stuck runner, and one
+still stuck then is the same stall, not a new one. Costs nothing on a slice
+that neither starts nor ends one, which is every slice in practice. Never
+throws.
+*/
+export async function noteStall(
+  ctx: Ctx,
+  deviceId: string,
+  stuck: { was: boolean; now: boolean },
+): Promise<void> {
+  if (stuck.now && !stuck.was) {
+    await openSilenceAlert(ctx, hcRunnerSubject(deviceId), "hc_stuck", "hc_stuck");
+  } else if (stuck.was && !stuck.now) {
+    await resolveSilenceAlert(ctx, hcRunnerSubject(deviceId), "hc_stuck");
+  }
 }
 
 export class HcIngestRunner extends DurableObject<Env> {
@@ -136,6 +162,12 @@ export class HcIngestRunner extends DurableObject<Env> {
   */
   async reset(): Promise<void> {
     this.cache.head = null;
+    // A device being wiped has nothing left to be stuck on: close a stall's alert.
+    const job = await this.ctx.storage.get<StoredJob>(JOB_KEY);
+    if (job?.stuck === true) {
+      const ctx = makeCtx(this.env.DB, this.env, { log: makeLogger({ src: "hc" }) });
+      await resolveSilenceAlert(ctx, hcRunnerSubject(job.deviceId), "hc_stuck");
+    }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
@@ -183,15 +215,20 @@ export class HcIngestRunner extends DurableObject<Env> {
     if ((await this.ctx.storage.get<StoredJob>(JOB_KEY)) === undefined) return;
 
     const idle = result.more && !result.progressed ? job.idle + 1 : 0;
+    const stalled = result.more && idle >= MAX_IDLE_SLICES;
+    // Still stuck until a slice gets somewhere: see `StoredJob.stuck`.
+    const stuck = stalled || (idle > 0 && job.stuck === true);
     await this.ctx.storage.put<StoredJob>(JOB_KEY, {
       deviceId,
       state: result.state,
       failures: 0,
       head: NO_HEAD_FAILURES,
       idle,
+      ...(stuck && { stuck: true }),
     });
+    await noteStall(ctx, deviceId, { was: job.stuck === true, now: stuck });
     if (!result.more) return;
-    if (idle >= MAX_IDLE_SLICES) {
+    if (stalled) {
       log.error("hc.runner_stuck", { deviceId, idle });
       return;
     }
