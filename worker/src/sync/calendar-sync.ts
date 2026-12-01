@@ -85,7 +85,7 @@ import { boilerplateOf } from "./portal-directions.ts";
 import { portalKeyPrefix, portalVisitView } from "./portal-mapping.ts";
 import { adoptPortalRows, readPortalPages, runPortalPass } from "./portal-sync.ts";
 import { collectEncounterReferences, resolveReferences } from "./references.ts";
-import { emptySummary, record } from "./run.ts";
+import { emptySummary, record, recordFailure } from "./run.ts";
 import { syncTargets } from "./targets.ts";
 import { titleDigest, titleDigestsFor, titledBody, titleSeeds } from "./titles.ts";
 import { getFhirClientFor } from "./tokens.ts";
@@ -168,20 +168,28 @@ export async function runCalendarSync(
 ): Promise<RunSummary> {
   const deps = options.deps ?? {};
   const repos = makeRepos(ctx);
-  const settings = await getAllSettings(ctx);
-
-  const backoffUntil = settings.sync_backoff_until;
-  if (backoffUntil !== null && backoffUntil > ctx.now()) {
-    if (options.force !== true) {
-      // No run row: a skipped run did nothing, and a row per skipped hour would
-      // bury the runs that did something.
-      ctx.log.info("sync.backoff.skip", { secondsRemaining: backoffUntil - ctx.now() });
-      return { ...emptySummary(), backedOff: true };
+  let settings: Settings;
+  try {
+    settings = await getAllSettings(ctx);
+    const backoffUntil = settings.sync_backoff_until;
+    if (backoffUntil !== null && backoffUntil > ctx.now()) {
+      if (options.force !== true) {
+        // No run row: a skipped run did nothing, and a row per skipped hour would
+        // bury the runs that did something.
+        ctx.log.info("sync.backoff.skip", { secondsRemaining: backoffUntil - ctx.now() });
+        return { ...emptySummary(), backedOff: true };
+      }
+      // A human pressed the button. The backoff exists to stop *automated*
+      // hammering, not to lock the owner out of their own app.
+      await clearSyncBackoff(ctx);
+      ctx.log.info("sync.backoff.cleared");
     }
-    // A human pressed the button. The backoff exists to stop *automated*
-    // hammering, not to lock the owner out of their own app.
-    await clearSyncBackoff(ctx);
-    ctx.log.info("sync.backoff.cleared");
+  } catch (error) {
+    // Settings that will not read (a decrypt or D1 error) stop the run before it
+    // starts. That is a failed run, recorded and counted, never a silent one.
+    const failed = await recordFailure(ctx, options.trigger ?? "calendar", error);
+    await noteRunOutcome(ctx, "calendar", failed.summary.errors, deps);
+    return failed.summary;
   }
 
   const outcome = await record(ctx, options.trigger ?? "calendar", async (state) => {

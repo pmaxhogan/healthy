@@ -121,6 +121,19 @@ run's row does not say which health systems it covers. A run whose invocation
 died stays open until the next run sweeps it (30 minutes), and requests are
 refused for that long.
 
+The same 30 minutes bounds a queued job that stops moving. The **Full refresh**
+button, `full` and `ordinary` requests are each a job stored on a Durable
+Object, and while it is stored the button and the tool answer "already
+running". Each chunk of a full refresh is counted before it runs; one that
+throws is retried after 30 s, doubling, and after five failures in a row the
+job is dropped and its run closed as failed with `refresh_gave_up`. A job no
+alarm has touched for 30 minutes is treated as abandoned: the next press (or
+request) clears it, records a failed run with `refresh_abandoned`, and starts
+afresh, and until then it no longer reports as running. Both codes count
+towards the run's failing-sync streak (`sync` subject). Settings that cannot be
+read (a decrypt or D1 error) are likewise a failed run with the error's code,
+not a run that silently never happened.
+
 ## The run log
 
 Every sync (scheduled or manual) writes one row to `run_log`: its kind

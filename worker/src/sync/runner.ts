@@ -48,6 +48,26 @@ recorded as `portal_session_expired` and costs no attempt and no emailed
 code. It never passes `force`, so a rate-limit backoff still holds.
 
 `busy()` is what lets the tool report a job in flight without starting one.
+
+### A job that stops making progress
+
+A stored job is what makes `start` answer `started: false`, so a job that
+nothing will ever finish would make the Refresh button and the MCP tool say
+"already running" for ever. Two rules keep that from happening.
+
+  - **Every chunk is counted before it runs** (`failures`, written with the
+    job), so an invocation that throws or is killed outright still leaves a
+    count behind. A chunk that throws is caught here and re-armed with a
+    growing delay; after `MAX_FAILED_CHUNKS` the job is dropped and its run
+    is closed as failed (`refresh_gave_up`). There is no unbounded retry and
+    no reliance on the platform's own alarm retries, which give up silently
+    after six.
+  - **A job not touched for `JOB_STALE_SECONDS` is abandoned.** Every alarm
+    stamps `touchedAt`; a job whose stamp is that old has no alarm driving it
+    (the alarm retries above all fall well inside the window), so `start`
+    clears it and records a failed run (`refresh_abandoned`) before queueing
+    the new one. `busy()` only reads: it reports such a job as not running
+    and leaves the clean-up to the next `start`.
 */
 
 import { DurableObject } from "cloudflare:workers";
@@ -56,9 +76,10 @@ import { makeCtx } from "../db/client.ts";
 import { errorFields, makeLogger } from "../lib/log.ts";
 import { nowSeconds } from "../lib/time.ts";
 
+import { noteRunOutcome } from "./alerts.ts";
 import { runCalendarSync } from "./calendar-sync.ts";
 import { CHUNK_BUDGET_MS, runFullRefreshChunk } from "./full-refresh.ts";
-import { abandon } from "./run.ts";
+import { abandon, recordFailedRun } from "./run.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
@@ -94,6 +115,32 @@ has no hyphen in it.
 */
 const CALENDAR_SYNC_OBJECT = "mcp-calendar-sync";
 
+/**
+How long a stored job may go untouched before it is treated as abandoned.
+
+Thirty minutes. Every alarm that runs the job stamps it, and the longest an
+alarm can hold a job without stamping it again is one invocation, which the
+platform cuts off at fifteen minutes. The retries below this file's own catch
+are at most eight minutes apart, and the platform's own alarm retries (six, from
+two seconds, doubling) are spent within about two. So a job this old has
+nothing left that will ever run it. It is also `STALE_RUN_SECONDS`, the age at
+which the run row the job holds is swept as aborted, so the two give up on the
+same clock.
+*/
+export const JOB_STALE_SECONDS = 30 * 60;
+
+/**
+Consecutive chunks that may fail (throw, or die without returning) before the
+job is dropped and its run closed as failed. Five tries over about a quarter
+of an hour (30 s, then doubling to 8 min) rides out a blip in D1 or the
+network; a fault that outlasts that is
+one the run row and the failing-sync alert should report, not one to retry.
+*/
+export const MAX_FAILED_CHUNKS = 5;
+
+/** The delay before retrying a failed chunk, doubled after each failure. */
+const RETRY_BASE_MS = 30_000;
+
 /** A job plus how many chunks it has already had. */
 interface StoredJob extends RefreshJob {
   chunks: number;
@@ -102,6 +149,21 @@ interface StoredJob extends RefreshJob {
   stored before this field existed.
   */
   calendar?: { portalOnly: boolean };
+  /**
+  Unix second the job was queued or an alarm last ran it. Absent on a job stored
+  before this field existed, for which `cycleStartedAt` stands in.
+  */
+  touchedAt?: number;
+  /**
+  Chunks counted as started and not (yet) seen to return, in a row. Written
+  before each chunk runs and reset after one that returns. Absent means none.
+  */
+  failures?: number;
+}
+
+/** Whether a stored job has gone untouched long enough to be abandoned. */
+function isAbandoned(job: StoredJob, now: number): boolean {
+  return now - (job.touchedAt ?? job.cycleStartedAt) >= JOB_STALE_SECONDS;
 }
 
 /** What `start` tells the caller. False means one was already in flight. */
@@ -127,7 +189,7 @@ export class FullRefreshRunner extends DurableObject<Env> {
       log.warn("sync.requested.abandoned", { healthSystems: job.pending.length });
       return;
     }
-    await this.ctx.storage.put<StoredJob>(JOB_KEY, { ...job, chunks: 1 });
+    await this.ctx.storage.put<StoredJob>(JOB_KEY, { ...job, chunks: 1, touchedAt: nowSeconds() });
     const ctx: Ctx = makeCtx(this.env.DB, this.env, { log });
     try {
       const summary = await runCalendarSync(ctx, {
@@ -150,20 +212,40 @@ export class FullRefreshRunner extends DurableObject<Env> {
   }
 
   /**
+  True when a job is stored and still alive. An abandoned one is cleared here,
+  its alarm with it, and its run recorded as failed; see the header.
+  */
+  private async hasLiveJob(): Promise<boolean> {
+    const job = await this.ctx.storage.get<StoredJob>(JOB_KEY);
+    if (job === undefined) return false;
+    if (!isAbandoned(job, nowSeconds())) return true;
+    await this.ctx.storage.delete(JOB_KEY);
+    await this.ctx.storage.deleteAlarm();
+    const log = makeLogger({ src: job.calendar === undefined ? "refresh" : "sync.requested" });
+    log.warn("refresh.job_abandoned", {
+      calendar: job.calendar !== undefined,
+      chunks: job.chunks,
+      failures: job.failures ?? 0,
+    });
+    await closeAsFailed(makeCtx(this.env.DB, this.env, { log }), job, "refresh_abandoned");
+    return false;
+  }
+
+  /**
   Queue a refresh for this object's health system and return.
 
   Fast by construction -- a storage write and an alarm -- so the route can await
   it and still answer 202 well inside any deadline.
   */
   async start(healthSystemIds: readonly string[]): Promise<RefreshStarted> {
-    const existing = await this.ctx.storage.get<StoredJob>(JOB_KEY);
-    if (existing !== undefined) return { started: false };
+    if (await this.hasLiveJob()) return { started: false };
     await this.ctx.storage.put<StoredJob>(JOB_KEY, {
       pending: [...healthSystemIds],
       cycleStartedAt: nowSeconds(),
       runId: null,
       state: null,
       chunks: 0,
+      touchedAt: nowSeconds(),
     });
     await this.ctx.storage.setAlarm(Date.now());
     return { started: true };
@@ -179,8 +261,7 @@ export class FullRefreshRunner extends DurableObject<Env> {
     healthSystemIds: readonly string[],
     options: { portalOnly: boolean },
   ): Promise<RefreshStarted> {
-    const existing = await this.ctx.storage.get<StoredJob>(JOB_KEY);
-    if (existing !== undefined) return { started: false };
+    if (await this.hasLiveJob()) return { started: false };
     await this.ctx.storage.put<StoredJob>(JOB_KEY, {
       pending: [...healthSystemIds],
       cycleStartedAt: nowSeconds(),
@@ -188,23 +269,30 @@ export class FullRefreshRunner extends DurableObject<Env> {
       state: null,
       chunks: 0,
       calendar: { portalOnly: options.portalOnly },
+      touchedAt: nowSeconds(),
     });
     await this.ctx.storage.setAlarm(Date.now());
     return { started: true };
   }
 
-  /** Whether a job is stored on this object: queued, running or waiting to re-arm. */
+  /**
+  Whether a job is stored on this object: queued, running or waiting to re-arm.
+
+  A job abandoned past `JOB_STALE_SECONDS` is not running, and says so. Read
+  only: the clean-up (and the failed run it records) is the next `start`'s.
+  */
   async busy(): Promise<boolean> {
-    return (await this.ctx.storage.get<StoredJob>(JOB_KEY)) !== undefined;
+    const job = await this.ctx.storage.get<StoredJob>(JOB_KEY);
+    return job !== undefined && !isAbandoned(job, nowSeconds());
   }
 
   /**
   One chunk, then either re-arm or finish.
 
-  `runFullRefreshChunk` never throws and writes its own run row, so there is
-  nothing here to catch on its behalf. A throw from *storage* is left to
-  propagate on purpose: the platform retries a failed alarm, the job is still
-  there, and a retry is exactly the right answer.
+  The chunk is counted before it runs and caught when it throws: see "A job
+  that stops making progress" in the header. Only a throw from this object's
+  own storage escapes, and the platform's retry of that alarm finds the count
+  already written.
   */
   override async alarm(): Promise<void> {
     const job = await this.ctx.storage.get<StoredJob>(JOB_KEY);
@@ -216,17 +304,48 @@ export class FullRefreshRunner extends DurableObject<Env> {
     const log = makeLogger({ src: "refresh" });
     const ctx: Ctx = makeCtx(this.env.DB, this.env, { log });
     const chunks = job.chunks + 1;
+    const failures = job.failures ?? 0;
 
-    const result = await runFullRefreshChunk(ctx, {
-      trigger: "full",
-      budgetMs: CHUNK_BUDGET_MS,
-      job: {
-        pending: job.pending,
-        cycleStartedAt: job.cycleStartedAt,
-        runId: job.runId,
-        state: job.state,
-      },
-    });
+    if (failures >= MAX_FAILED_CHUNKS) {
+      await this.ctx.storage.delete(JOB_KEY);
+      log.error("refresh.gave_up", { chunks, failures });
+      await closeAsFailed(ctx, job, "refresh_gave_up");
+      return;
+    }
+    // Written down BEFORE the chunk: an invocation that is killed outright never
+    // reaches the catch below, and the only trace it can leave is one made first.
+    const started: StoredJob = { ...job, failures: failures + 1, touchedAt: nowSeconds() };
+    await this.ctx.storage.put<StoredJob>(JOB_KEY, started);
+
+    let result: Awaited<ReturnType<typeof runFullRefreshChunk>>;
+    try {
+      result = await runFullRefreshChunk(ctx, {
+        trigger: "full",
+        budgetMs: CHUNK_BUDGET_MS,
+        job: {
+          pending: job.pending,
+          cycleStartedAt: job.cycleStartedAt,
+          runId: job.runId,
+          state: job.state,
+        },
+      });
+    } catch (error) {
+      // A run that cannot even open or close its row (D1 down, say). Retried on
+      // a growing delay, at most `MAX_FAILED_CHUNKS` times; the count is
+      // already stored.
+      const delayMs = RETRY_BASE_MS * 2 ** failures;
+      log.warn("refresh.chunk_failed", {
+        chunks,
+        failures: started.failures,
+        delayMs,
+        ...errorFields(error),
+      });
+      // A `start` that found this job abandoned may have cleared it meanwhile.
+      if ((await this.ctx.storage.get<StoredJob>(JOB_KEY)) === undefined) return;
+      await this.ctx.storage.setAlarm(Date.now() + delayMs);
+      return;
+    }
+    if ((await this.ctx.storage.get<StoredJob>(JOB_KEY)) === undefined) return;
 
     if (result.job === null) {
       await this.ctx.storage.delete(JOB_KEY);
@@ -243,7 +362,12 @@ export class FullRefreshRunner extends DurableObject<Env> {
       return;
     }
 
-    await this.ctx.storage.put<StoredJob>(JOB_KEY, { ...result.job, chunks });
+    await this.ctx.storage.put<StoredJob>(JOB_KEY, {
+      ...result.job,
+      chunks,
+      failures: 0,
+      touchedAt: nowSeconds(),
+    });
     await this.ctx.storage.setAlarm(Date.now());
     log.info("refresh.chunk", { chunks, pending: result.job.pending.length });
   }
@@ -256,6 +380,26 @@ async function closeGivenUp(ctx: Ctx, runId: string, state: RunStateSnapshot): P
   } catch (error) {
     ctx.log.warn("refresh.chunk_limit_close_failed", errorFields(error));
   }
+}
+
+/**
+Record a job that will not be finished: its open run row closed with `code`,
+or a new failed row when it never opened one, and the run counted as failed
+for the failing-sync alert. Never throws -- D1 may well be what is down, and
+the job is already gone either way.
+*/
+async function closeAsFailed(ctx: Ctx, job: StoredJob, code: string): Promise<void> {
+  const errors = [{ healthSystemId: "", code }];
+  try {
+    if (job.runId !== null && job.state !== null) {
+      await abandon(ctx, job.runId, job.state, code);
+    } else {
+      await recordFailedRun(ctx, job.calendar === undefined ? "full" : "manual", code);
+    }
+  } catch (error) {
+    ctx.log.warn("refresh.close_failed", { errorCode: code, ...errorFields(error) });
+  }
+  await noteRunOutcome(ctx, job.calendar === undefined ? "refresh" : "calendar", errors);
 }
 
 /**

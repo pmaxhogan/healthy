@@ -345,6 +345,8 @@ describe("a run in flight", () => {
       state.storage.put("job", {
         pending: [world.seeded.both],
         cycleStartedAt: 0,
+        // Touched now: an untouched job this old would be abandoned (JOB_STALE_SECONDS).
+        touchedAt: Math.floor(Date.now() / 1000),
         runId: null,
         state: null,
         chunks: 0,

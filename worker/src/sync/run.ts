@@ -267,6 +267,37 @@ export async function abandon(
   await repos.runLog.finish(runId, { ok: false, summary: toStoredSummary(state) });
 }
 
+/**
+A run that failed before it could do any work -- its settings would not read,
+say -- recorded as such: the row it would have opened (or the one an earlier
+chunk opened) closed with the error's code. Not caught here: when D1 is what
+failed, this fails too, and the caller decides what that means.
+*/
+export async function recordFailure(
+  ctx: Ctx,
+  kind: RunKind,
+  error: unknown,
+  options: RecordOptions = {},
+): Promise<RunOutcome> {
+  return record(
+    ctx,
+    kind,
+    () => {
+      throw error;
+    },
+    options,
+  );
+}
+
+/** One closed, failed row for a run that never opened one. Throws on a D1 failure. */
+export async function recordFailedRun(ctx: Ctx, kind: RunKind, code: string): Promise<void> {
+  const repos = makeRepos(ctx);
+  const state = newRunState();
+  state.summary.errors.push({ healthSystemId: "", code });
+  const runId = await repos.runLog.start(kind);
+  await repos.runLog.finish(runId, { ok: false, summary: toStoredSummary(state) });
+}
+
 /** Housekeeping, and never the reason a run does not happen: failures are logged. */
 async function sweepStaleRuns(ctx: Ctx, repos: Repos): Promise<void> {
   try {

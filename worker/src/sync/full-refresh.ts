@@ -68,14 +68,14 @@ import { noteRunOutcome, noteSyncFailure, noteSyncOk } from "./alerts.ts";
 import { backoffUntilSeconds, rateLimitOf } from "./backoff.ts";
 import { getCapabilityIndex } from "./discovery.ts";
 import { collectPractitionerReferences, resolveReferences } from "./references.ts";
-import { emptySummary, record } from "./run.ts";
+import { emptySummary, record, recordFailure } from "./run.ts";
 import { CATEGORY_REJECTED_PREFIX, UNSUPPORTED_ERROR_CODE } from "./sync-state-codes.ts";
 import { syncTargets } from "./targets.ts";
 import { getFhirClientFor } from "./tokens.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
-import type { SyncWarning } from "../db/schemas.ts";
+import type { Settings, SyncWarning } from "../db/schemas.ts";
 import type { FhirClient, SearchResult } from "../ehr/epic/fhir-client.ts";
 import type { RegistryEntry } from "../fhir/search-registry.ts";
 import type { Resource, SearchWarning } from "../fhir/types.ts";
@@ -176,7 +176,20 @@ export async function runFullRefreshChunk(
   // so asking whether `resuming` exists is the wrong question.
   const openRunId = resuming?.runId ?? null;
 
-  const settings = await getAllSettings(ctx);
+  let settings: Settings;
+  try {
+    settings = await getAllSettings(ctx);
+  } catch (error) {
+    // Unreadable settings (a decrypt or D1 error) stop the run before it starts,
+    // and that has to show up as a failed run, not as nothing at all: recorded on
+    // the row, closing the one an earlier chunk opened, and counted for the alert.
+    const failed = await recordFailure(ctx, options.trigger ?? "full", error, {
+      runId: openRunId,
+      state: resuming?.state ?? null,
+    });
+    await noteRunOutcome(ctx, "refresh", failed.summary.errors, deps);
+    return { summary: failed.summary, job: null };
+  }
   if (settings.sync_backoff_until !== null && settings.sync_backoff_until > ctx.now()) {
     ctx.log.info("sync.backoff.skip", {
       secondsRemaining: settings.sync_backoff_until - ctx.now(),
