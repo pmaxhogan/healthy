@@ -155,9 +155,13 @@ Every sync (scheduled or manual) writes one row to `run_log`: its kind
 (`calendar`, `full`, `refresh`, or `manual`), when it started and finished,
 whether it succeeded, and a `summary_json` of counts, plus the distinct
 warning and error codes seen (`warningCodes`, `errors`) - bare, stable codes
-such as an Epic OperationOutcome code, never a health system id or any clinical
-content. View recent runs in the admin UI's **Runs** page, or `GET
-/api/runs`.
+such as an Epic OperationOutcome code, never any clinical content. Each error
+is also in `errorSubjects` with what it was about: `health_system:<id>` (the
+internal id the logs carry, never a name or URL), `google`, or `sync` for the
+run itself, so a failed run says which health system failed without a trip to
+the logs. Portal errors (`portalErrors`) stay bare codes. View recent runs in
+the admin UI's **Runs** page (the expanded row shows the whole summary), or
+`GET /api/runs`.
 
 ## Alerts: the reconnect lifecycle
 

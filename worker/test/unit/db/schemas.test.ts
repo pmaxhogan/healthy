@@ -188,6 +188,7 @@ describe("runSummarySchema", () => {
       unchanged: 0,
       resources: 0,
       errors: [],
+      errorSubjects: [],
       warnings: [],
       warningCount: 0,
       filteredView: false,

@@ -202,6 +202,9 @@ const count = z.number().int().nonnegative().default(0);
 Counts and codes only. Nothing in here may identify an appointment, a person
 or an organisation -- the run log is the one table an operator reads casually.
 */
+/** One `runSummarySchema.errorSubjects` entry: what an error was about, and its code. */
+const runErrorSubject = z.object({ subject: z.string(), code: z.string() });
+
 export const runSummarySchema = z.object({
   healthSystems: count,
   inserted: count,
@@ -212,6 +215,14 @@ export const runSummarySchema = z.object({
   resources: count,
   /** Stable error codes, one per health system that failed. */
   errors: z.array(z.string()).default([]),
+  /**
+  The same errors, each with what it was about, as an `alerts.subject`:
+  `health_system:<id>` (the internal id, never a name or URL), `google`, or
+  `sync` for the run itself. What makes a run that failed diagnosable from the
+  row alone -- which health system's token endpoint, say. Empty on a row
+  written before it existed.
+  */
+  errorSubjects: z.array(runErrorSubject).default([]),
   /** OperationOutcome codes an org returned, e.g. "4119" -- which, not how many. */
   warnings: z.array(z.string()).default([]),
   /**

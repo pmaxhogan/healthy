@@ -210,6 +210,29 @@ describe("handleScheduled, one step at a time", () => {
   });
 });
 
+describe("the run row of a run that failed", () => {
+  it("says which health system failed, by id and code, and which failed for Google", async () => {
+    // A token inside the refresh skew, so the keepalive has to reach the endpoint.
+    const h = await setup({ accessTtlSeconds: 60 });
+    h.server.tokenStatus = 500;
+    await env.DB.prepare("UPDATE google_account SET status = 'disconnected'").run();
+
+    await runTokenKeepalive(h.ctx, h.upstreams.deps);
+
+    const row = await env.DB.prepare(
+      "SELECT summary_json FROM run_log WHERE kind = 'refresh' ORDER BY started_at DESC LIMIT 1",
+    ).first<{ summary_json: string }>();
+    const summary = JSON.parse(row?.summary_json ?? "{}") as {
+      errors: string[];
+      errorSubjects: { subject: string; code: string }[];
+    };
+    expect(summary.errorSubjects).toHaveLength(2);
+    expect(summary.errorSubjects[0]?.subject).toBe(`health_system:${h.healthSystemId}`);
+    expect(summary.errorSubjects[1]?.subject).toBe("google");
+    expect(summary.errorSubjects.map((entry) => entry.code)).toStrictEqual(summary.errors);
+  });
+});
+
 describe("runTokenKeepalive", () => {
   it("costs nothing when the tokens are comfortably valid", async () => {
     const h = await setup();

@@ -45,6 +45,7 @@ const FINISHED: RunDto = {
     filteredView: false,
     backedOff: false,
     errors: ["needs_reauth"],
+    errorSubjects: [{ subject: "health_system:hs-1", code: "needs_reauth" }],
   },
 };
 

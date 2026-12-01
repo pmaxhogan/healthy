@@ -203,6 +203,11 @@ it, e.g. an Epic OperationOutcome code -- which, not how many.
 */
 export interface RunSummaryDto extends Omit<RunSummary, "errors"> {
   errors: string[];
+  /**
+  `errors` again, each with what it was about: `health_system:<id>`, `google`
+  or `sync` (the run itself). Empty on a run recorded before it existed.
+  */
+  errorSubjects: { subject: string; code: string }[];
   warningCodes: string[];
 }
 

@@ -334,6 +334,10 @@ describe("toRunSummaryDto", () => {
     // by design, so this fixture does too rather than exercising a shape that
     // never actually reaches this function.
     errors: ["upstream_unavailable", "needs_reauth"],
+    errorSubjects: [
+      { subject: "health_system:hs-a", code: "upstream_unavailable" },
+      { subject: "google", code: "needs_reauth" },
+    ],
     warnings: ["4119", "4101"],
     warningCount: 9,
     filteredView: true,
@@ -357,6 +361,13 @@ describe("toRunSummaryDto", () => {
     expect(dto.eventsGhosted).toBe(4);
     expect(dto.eventsRestored).toBe(2);
     expect(dto.resourcesCached).toBe(120);
+  });
+
+  it("carries what each error was about, as ids and codes", () => {
+    expect(toRunSummaryDto(stored).errorSubjects).toStrictEqual([
+      { subject: "health_system:hs-a", code: "upstream_unavailable" },
+      { subject: "google", code: "needs_reauth" },
+    ]);
   });
 
   it("reports how many warnings there were, not how many distinct codes", () => {
@@ -411,6 +422,7 @@ describe("toRunDto", () => {
         unchanged: 0,
         resources: 0,
         errors: [],
+        errorSubjects: [],
         warnings: [],
         warningCount: 0,
         filteredView: false,

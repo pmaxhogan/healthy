@@ -11,14 +11,15 @@ as plain strings, and an `unchanged` count the working shape has no field for.
 `toStoredSummary` is the one place that translates, and every field the working
 shape has now survives the round trip -- a run that reports no changes is
 explained by `filteredView` or `backedOff` or by nothing, and reading the row
-back has to be able to say which. `healthSystemId` is dropped on the way in --
-the run log is the table an operator reads casually, and a health system id there is
-one join away from naming a health system.
+back has to be able to say which. `errors` stays bare codes; `errorSubjects`
+carries the same errors with what each was about (`health_system:<id>`,
+`google`, or `sync` for the run itself), because a failed run that does not say
+which health system failed cannot be diagnosed from state. The id is the
+internal one the logs already carry: never a display name, never a URL.
 
 A third shape, `RunSummaryDto` (also `worker/shared/types.ts`), is what actually
-reaches the admin UI: built by `worker/src/api/dto.ts` from the *stored* row, so its
-`errors` and `warningCodes` are the bare codes above, never a health system id --
-there was never one to reconstruct.
+reaches the admin UI: built by `worker/src/api/dto.ts` from the *stored* row. It is
+not served over MCP.
 
 A run row is opened before any work and closed after it, so a run cut off
 mid-flight (CPU limit, a deploy) leaves `finished_at IS NULL`. That is the only
@@ -53,6 +54,7 @@ render.
 */
 
 import { makeRepos } from "../db/index.ts";
+import { GOOGLE_SUBJECT, RUN_SUBJECT, healthSystemSubject } from "../db/repos/alerts.ts";
 import { errorFields } from "../lib/log.ts";
 
 import type { Ctx } from "../db/client.ts";
@@ -170,8 +172,12 @@ function toStoredSummary(state: RunState): RunSummaryInput {
     restored: summary.eventsRestored,
     unchanged: state.unchanged,
     resources: summary.resourcesCached,
-    // Codes only: a health system id here would identify an organisation.
     errors: summary.errors.map((error) => error.code),
+    // Ids and codes only. See the module comment.
+    errorSubjects: summary.errors.map((error) => ({
+      subject: errorSubjectOf(error.healthSystemId),
+      code: error.code,
+    })),
     // eslint-disable-next-line unicorn/no-array-sort -- `toSorted` is ES2023 and the Worker compiles against the ES2022 lib; the array is a fresh one from the spread, so sorting in place mutates nothing shared.
     warnings: [...state.warningCodes].sort((a, b) => a.localeCompare(b)),
     // The count as well as the codes: see `runSummarySchema`.
@@ -184,6 +190,17 @@ function toStoredSummary(state: RunState): RunSummaryInput {
     // Already bare codes: the portal pass never puts a health system id in here.
     portalErrors: [...summary.portalErrors],
   };
+}
+
+/**
+What a summary error was about, as an `alerts.subject`. The run summary uses
+"" for the run itself and "google" for the calendar account; anything else is
+a health system id.
+*/
+function errorSubjectOf(healthSystemId: string): string {
+  if (healthSystemId === "") return RUN_SUBJECT;
+  const isGoogle = healthSystemId === GOOGLE_SUBJECT;
+  return isGoogle ? GOOGLE_SUBJECT : healthSystemSubject(healthSystemId);
 }
 
 /** How to continue a run an earlier invocation left open. */

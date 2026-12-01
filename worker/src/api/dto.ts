@@ -359,6 +359,7 @@ export function toRunSummaryDto(summary: DbRunSummary): RunSummaryDto {
     filteredView: summary.filteredView,
     backedOff: summary.backedOff,
     errors: [...summary.errors],
+    errorSubjects: summary.errorSubjects.map((entry) => ({ ...entry })),
     portalVisits: summary.portalVisits,
     portalSkipped: summary.portalSkipped,
     portalMessages: summary.portalMessages,

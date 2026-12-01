@@ -26,6 +26,7 @@ describe("run_log.start and finish", () => {
         unchanged: 0,
         resources: 0,
         errors: [],
+        errorSubjects: [],
         warnings: [],
         warningCount: 0,
         filteredView: false,
