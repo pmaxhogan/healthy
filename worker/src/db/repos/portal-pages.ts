@@ -6,9 +6,12 @@ The MCP (`worker/src/mcp/portal-page-items.ts`) reads all of it back: the items
 to answer from, `portal_page_sync` to say whether they are current.
 
 Each `plan*` method returns statements rather than writing: the portal pass
-runs a page's items, then its sync row (and, once the change registry lands,
-the registry's rows beside the items) through one `commit`, so the sync row
-never describes a read whose items did not land. The shared write rules -- keys from content, never deleted,
+runs a page's items (each item's change-registry rows first in its own group),
+then its sync row, then the registry's tracking row when the read ends the
+type's baseline, through one `commit`, so neither row describes a read whose
+items did not land. Each reads its stored rows and the registry's state in one
+round trip (`readStatements`); the baseline rule is
+`worker/src/db/portal-page-changes.ts`'s. The shared write rules -- keys from content, never deleted,
 only first-party rows ever flagged missing, and only after a complete read --
 are `portal-page-items.ts`'s.
 
@@ -42,12 +45,24 @@ import {
 } from "../../ehr/mychart/index.ts";
 import { blinderFor } from "../blind.ts";
 import { BATCH_CHUNK, all, batch } from "../client.ts";
+import {
+  PORTAL_DOCUMENT_TYPE,
+  PORTAL_ORDER_TYPE,
+  PORTAL_REFERRAL_TYPE,
+} from "../item-vocabulary.ts";
+import {
+  documentDigestInput,
+  orderDigestInput,
+  pageReadMayEndBaseline,
+  referralDigestInput,
+} from "../portal-page-changes.ts";
 
 import { makePageItemStore } from "./portal-page-items.ts";
 
 import type {
   DetailPlan,
   PageGap,
+  PageLoad,
   PortalDocument,
   PortalDocumentKind,
   PortalDocumentsLoad,
@@ -118,6 +133,9 @@ export interface StoredPageItem<P> {
   firstParty: boolean;
   /** Unix seconds the row last changed. */
   fetchedAt: number;
+  /** From the change registry: null first-seen means "there before tracking began". */
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
 }
 
 /** How the last read of one page went, for one health system. */
@@ -221,7 +239,7 @@ function readStatus(unread: boolean | undefined): string | null {
   return unread ? "unread" : "read";
 }
 
-/** The input one upcoming order is stored from. */
+/** The input one upcoming order is stored from. Every order a read returns is `upcoming`. */
 function orderInput(order: PortalOrder): PageItemInput<PortalOrder> {
   return {
     identity: order.identity,
@@ -229,7 +247,8 @@ function orderInput(order: PortalOrder): PageItemInput<PortalOrder> {
     hashed: order,
     firstParty: !order.external,
     values: [],
-    status: null,
+    status: "upcoming",
+    digestInput: orderDigestInput(order),
   };
 }
 
@@ -243,11 +262,17 @@ export function makePortalPagesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
   const referrals = makePageItemStore(ctx, {
     table: "portal_referrals",
+    itemType: PORTAL_REFERRAL_TYPE,
     columns: ["status", "details_digest", "details_failed_digest", "details_failed_at"],
   });
-  const orders = makePageItemStore(ctx, { table: "portal_orders", columns: [] });
+  const orders = makePageItemStore(ctx, {
+    table: "portal_orders",
+    itemType: PORTAL_ORDER_TYPE,
+    columns: [],
+  });
   const documents = makePageItemStore(ctx, {
     table: "portal_documents",
+    itemType: PORTAL_DOCUMENT_TYPE,
     columns: ["kind", "unread", "group_key"],
     handles: true,
     // My Documents only: its paging lives in the session (see the module comment).
@@ -290,6 +315,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
         missing: row.state === "missing",
         firstParty: row.firstParty,
         fetchedAt: row.fetchedAt,
+        firstSeenAt: row.firstSeenAt,
+        lastChangedAt: row.lastChangedAt,
       })),
     );
   };
@@ -365,6 +392,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       firstParty: true,
       values: [status, digest, ...(await failedPair(healthSystemId, read, prior))],
       status,
+      digestInput: referralDigestInput(payload),
     };
   };
 
@@ -386,6 +414,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       firstParty: !document.external,
       values: [document.kind, unread, group],
       status: readStatus(document.unread),
+      digestInput: documentDigestInput(document),
       ...(document.handle !== undefined && { handle: document.handle }),
     };
   };
@@ -602,33 +631,42 @@ export function makePortalPagesRepo(ctx: Ctx) {
       );
     },
 
-    /** The statements that store one referrals read. */
+    /** The statements that store one referrals read, with the change registry's. */
     async planReferrals(
       healthSystemId: string,
-      items: readonly PortalReferral[],
-      complete: boolean,
+      load: PageLoad<PortalReferral>,
     ): Promise<PlannedItems> {
-      const stored = await referrals.known(healthSystemId);
+      const { stored, state } = referrals.parseRead(
+        await batch<unknown>(ctx.db, referrals.readStatements(healthSystemId)),
+      );
       const inputs: PageItemInput<PortalReferral>[] = [];
-      for (const referral of items) {
+      for (const referral of load.items) {
         const key = await referrals.keyOf(healthSystemId, referral.identity);
         inputs.push(await referralInput(healthSystemId, referral, stored.get(key)));
       }
-      return referrals.planItems(healthSystemId, inputs, stored, complete ? () => true : null);
+      return referrals.planItems(
+        healthSystemId,
+        inputs,
+        stored,
+        load.complete ? () => true : null,
+        {
+          state,
+          endsBaseline: pageReadMayEndBaseline(load),
+        },
+      );
     },
 
-    /** The statements that store one upcoming-orders read. */
-    async planOrders(
-      healthSystemId: string,
-      items: readonly PortalOrder[],
-      complete: boolean,
-    ): Promise<PlannedItems> {
-      const stored = await orders.known(healthSystemId);
+    /** The statements that store one upcoming-orders read, with the change registry's. */
+    async planOrders(healthSystemId: string, load: PageLoad<PortalOrder>): Promise<PlannedItems> {
+      const { stored, state } = orders.parseRead(
+        await batch<unknown>(ctx.db, orders.readStatements(healthSystemId)),
+      );
       return orders.planItems(
         healthSystemId,
-        items.map((order) => orderInput(order)),
+        load.items.map((order) => orderInput(order)),
         stored,
-        complete ? () => true : null,
+        load.complete ? () => true : null,
+        { state, endsBaseline: pageReadMayEndBaseline(load) },
       );
     },
 
@@ -650,8 +688,9 @@ export function makePortalPagesRepo(ctx: Ctx) {
       healthSystemId: string,
       load: PortalDocumentsLoad,
     ): Promise<PlannedItems & { documentsCount: number | null }> {
-      const [rows = [], syncRows = []] = await batch<unknown>(ctx.db, [
-        documents.knownStatement(healthSystemId),
+      // One round trip: the stored rows and the registry, then the last count.
+      const results = await batch<unknown>(ctx.db, [
+        ...documents.readStatements(healthSystemId),
         ctx.db
           .prepare(
             `SELECT documents_count FROM portal_page_sync
@@ -659,8 +698,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
           )
           .bind(healthSystemId),
       ]);
-      const stored = documents.parseKnown(rows as Record<string, unknown>[]);
-      const [syncRow] = syncRows as Pick<PortalPageSyncRow, "documents_count">[];
+      const { stored, state } = documents.parseRead(results.slice(0, 3));
+      const [syncRow] = (results[3] ?? []) as Pick<PortalPageSyncRow, "documents_count">[];
       const last = syncRow?.documents_count ?? null;
       let documentsCount: number | null = null;
       if (load.partComplete.document) {
@@ -675,11 +714,13 @@ export function makePortalPagesRepo(ctx: Ctx) {
       }
       const inputs: PageItemInput<PortalDocument>[] = [];
       for (const document of load.items) inputs.push(await documentInput(healthSystemId, document));
+      // After the shortfall check: a short read is not complete, so it cannot end the baseline.
       const planned = await documents.planItems(
         healthSystemId,
         inputs,
         stored,
         await scanScope(healthSystemId, load),
+        { state, endsBaseline: pageReadMayEndBaseline(load) },
       );
       addGap(load.gaps, "my_documents", "absence_unconfirmed", planned.report.pending);
       planned.groups.push({

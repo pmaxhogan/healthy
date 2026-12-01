@@ -35,11 +35,18 @@ also a warning,
 status: a standing limit (`unread_not_opened`) is visible without being an error.
 */
 
+import {
+  PORTAL_DOCUMENT_TYPE,
+  PORTAL_ORDER_TYPE,
+  PORTAL_REFERRAL_TYPE,
+} from "../db/item-vocabulary.ts";
 import { referralStatusWord } from "../ehr/mychart/index.ts";
 import { toIso } from "../lib/time.ts";
 import { isHealthSystemDenied } from "../policy/rules.ts";
 
 import { withinWindow } from "./collect.ts";
+import { trackingOf } from "./coverage.ts";
+import { stampFields } from "./stamps.ts";
 
 import type {
   PortalDocument,
@@ -71,7 +78,7 @@ passes running: as far as anyone can tell this portal does not offer it
 const PAGE_UNAVAILABLE_CODE = "portal_page_unavailable";
 
 /** The pass is hourly; six hours is the slack visits and messages get too. */
-const PAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
+export const PAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
 
 /** The resource type each page's items carry: FHIR's name for what they are. */
 const PAGE_RESOURCE_TYPE = {
@@ -97,6 +104,13 @@ function resourceTypeOf(page: PortalPageName): string {
 function coverageTypeOf(page: PortalPageName): string {
   return `portal_${page}`;
 }
+
+/** The change registry's item type for one page's items (`worker/src/db/item-vocabulary.ts`). */
+const PAGE_ITEM_TYPE = {
+  referrals: PORTAL_REFERRAL_TYPE,
+  orders: PORTAL_ORDER_TYPE,
+  documents: PORTAL_DOCUMENT_TYPE,
+} as const satisfies Record<PortalPageName, string>;
 
 /** The content type a portal file extension stands for, where it is a known one. */
 const CONTENT_TYPES = new Map([
@@ -145,6 +159,7 @@ function bookkeeping<P>(
     ...(!record.firstParty && { via: healthSystem.id }),
     ...(record.missing && { noLongerListed: true }),
     ...tags(healthSystem),
+    ...stampFields(record.stamps),
   };
 }
 
@@ -502,9 +517,14 @@ export async function pageCoverage(
   now: number,
 ): Promise<{ coverage: CoverageEntry[]; warnings: string[] }> {
   if (rules.resources.has(resourceTypeOf(page))) return { coverage: [], warnings: [] };
-  const entries = await deps.portalPageSync();
+  const [entries, tracking] = await Promise.all([deps.portalPageSync(), deps.changeTracking()]);
   const syncs = new Map(
     entries.filter((entry) => entry.page === page).map((entry) => [entry.healthSystemId, entry]),
+  );
+  const since = new Map(
+    tracking
+      .filter((entry) => entry.itemType === PAGE_ITEM_TYPE[page])
+      .map((entry) => [entry.healthSystemId, entry.trackingSince]),
   );
   const coverage: CoverageEntry[] = [];
   const warnings: string[] = [];
@@ -518,6 +538,8 @@ export async function pageCoverage(
       resourceType: coverageTypeOf(page),
       ...statusOf(healthSystem, sync, now),
       ...(parts.length > 0 && { parts }),
+      // When change tracking began for this page's items; null while in baseline.
+      ...(sync !== undefined && trackingOf(since.get(healthSystem.id) ?? null)),
     });
     if (sync?.lastErrorCode !== null) continue;
     for (const gap of sync.gaps) {

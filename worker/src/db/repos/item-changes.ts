@@ -33,7 +33,9 @@ next successful pass registers what it sees with `first_seen_at` NULL and
 emits nothing; the tracking row is then written by whatever knows that a
 WHOLE pass succeeded -- `fhirSyncState.record(ok)` for a FHIR type (the hourly
 calendar sync's partial Encounter window must never end a baseline), the
-record call itself for a portal type, whose one call is one whole read. A
+record call itself for a portal type, whose one call is one whole read (a
+list page's only when it saw its whole list with no gap but a standing one:
+`pageReadMayEndBaseline`). A
 registry status or digest that is NULL (seeded by the migration) is filled
 silently, as is a digest taken under an older {@link CHANGE_DIGEST_REVISION}.
 
@@ -71,7 +73,9 @@ removal.
    through its own tool's policy.
 
 `fhir-cache.ts`, `portal-messages.ts` and `portal-visits.ts` are the worked
-examples. A change to what a digest is taken over -- a normalizer's output, or
+examples; `portal-page-items.ts` `planItems` is the same for three tables at
+once (referrals, upcoming orders, documents), with its digests and baseline
+rule in `worker/src/db/portal-page-changes.ts`. A change to what a digest is taken over -- a normalizer's output, or
 a portal parser's (a visit's digest is the parsed `PortalVisit` itself) --
 needs `CHANGE_DIGEST_REVISION` raised.
 */
@@ -147,10 +151,12 @@ function changeOfRow(row: ItemChangeRow): ItemChange {
 The source table a listing change (`no_longer_listed`, `reappeared`) is
 guarded on: the row must still be in the state this pass read it in.
 */
-export interface ListingGuard {
-  table: "portal_messages" | "portal_visits";
-  keyColumn: "message_key" | "csn";
-}
+export type ListingGuard =
+  | { table: "portal_messages"; keyColumn: "message_key" }
+  | { table: "portal_visits"; keyColumn: "csn" }
+  | { table: "portal_referrals"; keyColumn: "referral_key" }
+  | { table: "portal_orders"; keyColumn: "order_key" }
+  | { table: "portal_documents"; keyColumn: "document_key" };
 
 interface Guard {
   clause: string;

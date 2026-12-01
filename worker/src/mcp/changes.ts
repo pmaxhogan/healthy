@@ -37,7 +37,13 @@ same way on every page of a cursor walk.
 Pure apart from `ToolDeps`: no bindings.
 */
 
-import { PORTAL_MESSAGE_TYPE, PORTAL_VISIT_TYPE } from "../db/item-vocabulary.ts";
+import {
+  PORTAL_DOCUMENT_TYPE,
+  PORTAL_MESSAGE_TYPE,
+  PORTAL_ORDER_TYPE,
+  PORTAL_REFERRAL_TYPE,
+  PORTAL_VISIT_TYPE,
+} from "../db/item-vocabulary.ts";
 import { statusFieldOf } from "../fhir/change-facts.ts";
 import { toIso } from "../lib/time.ts";
 import { applyPolicy } from "../policy/filter.ts";
@@ -47,10 +53,11 @@ import { collectAppointments } from "./appointment-items.ts";
 import { collect } from "./collect.ts";
 import { LABORATORY, SOCIAL_HISTORY, VITAL_SIGNS, hasCategory } from "./match.ts";
 import { collectMessages } from "./message-items.ts";
+import { collectPage } from "./portal-page-items.ts";
 
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
-import type { ChangeLogEntry, HealthSystemInfo, ToolDeps } from "./deps.ts";
+import type { ChangeLogEntry, HealthSystemInfo, PortalPageName, ToolDeps } from "./deps.ts";
 import type * as fhir4 from "fhir/r4";
 
 export const CHANGES_TOOL = "get_changes";
@@ -82,6 +89,53 @@ const APPOINTMENTS_TOOL = "get_appointments";
 const PORTAL_RESOURCE_TYPES: ReadonlyMap<string, string> = new Map([
   [PORTAL_MESSAGE_TYPE, "Communication"],
   [PORTAL_VISIT_TYPE, "Encounter"],
+  [PORTAL_REFERRAL_TYPE, "ServiceRequest"],
+  [PORTAL_ORDER_TYPE, "ServiceRequest"],
+  [PORTAL_DOCUMENT_TYPE, "DocumentReference"],
+]);
+
+/**
+The portal's list pages: each item type's page, the tool that serves it, the
+field its status is served in, and the label its change carries -- read from
+the policy-filtered item, never a person's name.
+*/
+const PORTAL_PAGES: ReadonlyMap<
+  string,
+  {
+    page: PortalPageName;
+    tool: string;
+    statusField: string;
+    label: (item: Record<string, unknown>) => string | null;
+  }
+> = new Map([
+  [
+    PORTAL_REFERRAL_TYPE,
+    {
+      page: "referrals",
+      tool: "get_referrals",
+      statusField: "status",
+      // What the referral is for; a referral's sides name people, so never them.
+      label: (item) => textOf(own(item, "specialty")) ?? null,
+    },
+  ],
+  [
+    PORTAL_ORDER_TYPE,
+    {
+      page: "orders",
+      tool: "get_portal_orders",
+      statusField: "status",
+      label: (item) => textOf(own(item, "name")) ?? null,
+    },
+  ],
+  [
+    PORTAL_DOCUMENT_TYPE,
+    {
+      page: "documents",
+      tool: "get_portal_documents",
+      statusField: "unread",
+      label: (item) => labelOf(item, PORTAL_DOCUMENT_TYPE),
+    },
+  ],
 ]);
 
 /** The resource type the policy judges a change of this item type as. */
@@ -116,6 +170,8 @@ interface Resolution {
   healthSystemId: string;
   /** Ids of the item, as its own tool reports them. */
   ids: Record<string, unknown>;
+  /** The change's label, when the type has its own rule for it (see `PORTAL_PAGES`). */
+  label?: string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -203,6 +259,8 @@ interface Candidate {
   statusField: string;
   /** Its ids, read from the item AFTER the policy. */
   ids: (kept: Record<string, unknown>) => Record<string, unknown>;
+  /** Its label, read from the item AFTER the policy; absent: `labelOf`. */
+  label?: (kept: Record<string, unknown>) => string | null;
 }
 
 /** What became of one change: resolved, left out for want of a tool, or hidden by the policy. */
@@ -259,6 +317,7 @@ function judged(input: ResolveInput, candidate: Candidate): Outcome {
       healthSystem: typeof healthSystem === "string" ? healthSystem : "",
       healthSystemId: typeof healthSystemId === "string" ? healthSystemId : "",
       ids: candidate.ids(kept),
+      ...(candidate.label !== undefined && { label: candidate.label(kept) }),
     },
   };
 }
@@ -395,6 +454,44 @@ async function resolveVisits(
   return resolveCandidates(input, entries, candidates, hideMissing);
 }
 
+/**
+Every change of one portal list page's type, resolved through that page's own
+tool: the same items, the same policy. An item's `id` there is its stored key,
+which is what the log names. A change whose item is not served (its health
+system or type denied, or the row gone) says nothing.
+*/
+async function resolvePortalPage(
+  input: ResolveInput,
+  itemType: string,
+  entries: readonly ChangeLogEntry[],
+): Promise<Resolved> {
+  const spec = PORTAL_PAGES.get(itemType);
+  if (spec === undefined) return new Map(entries.map((entry) => [entry.seq, UNTOOLED]));
+  const involved = new Set(entries.map((entry) => entry.healthSystemId));
+  const collected = await collectPage(
+    input.deps,
+    spec.page,
+    input.selected.filter((healthSystem) => involved.has(healthSystem.id)),
+    input.rules,
+    {},
+  );
+  const candidates = new Map<string, Candidate>();
+  for (const [index, item] of collected.items.entries()) {
+    const id = own(item, "id");
+    const healthSystemId = own(item, "healthSystemId");
+    if (typeof id !== "string" || typeof healthSystemId !== "string") continue;
+    candidates.set(locate(healthSystemId, id), {
+      item,
+      source: collected.sources.at(index),
+      tool: spec.tool,
+      statusField: spec.statusField,
+      ids: (kept) => ({ id: own(kept, "id") ?? null }),
+      label: spec.label,
+    });
+  }
+  return resolveCandidates(input, entries, candidates, hideMissing);
+}
+
 /** The change item `get_changes` hands `respond()`. */
 function changeItem(entry: ChangeLogEntry, resolution: Resolution): Record<string, unknown> {
   const { item } = resolution;
@@ -412,7 +509,7 @@ function changeItem(entry: ChangeLogEntry, resolution: Resolution): Record<strin
     ...resolution.ids,
     healthSystem: resolution.healthSystem,
     healthSystemId: resolution.healthSystemId,
-    label: labelOf(item, entry.itemType),
+    label: resolution.label === undefined ? labelOf(item, entry.itemType) : resolution.label,
     kind: entry.kind,
     status: statusShown ? entry.status : null,
     previousStatus: statusShown ? entry.previousStatus : null,
@@ -431,6 +528,7 @@ function resolveType(
   denied: readonly HealthSystemInfo[],
 ): Promise<Resolved> {
   if (itemType === PORTAL_MESSAGE_TYPE) return resolveMessages(input, entries);
+  if (PORTAL_PAGES.has(itemType)) return resolvePortalPage(input, itemType, entries);
   return itemType === PORTAL_VISIT_TYPE
     ? resolveVisits(input, entries, denied)
     : resolveFhir(input, itemType, entries);

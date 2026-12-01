@@ -20,7 +20,7 @@ the exhaustive lists.
   recently. Its last pass failed, or it has no successful pass, or its last
   successful pass is older than the source's own stale threshold (the one
   coverage turns `stale` at: `STALE_AFTER_SECONDS` for FHIR, six hours for
-  portal messages and visits) measured from now. The window start is not part
+  portal messages, visits and the list pages) measured from now. The window start is not part
   of the rule: a change is logged when the sync DETECTS it, so what matters is
   whether the log is as current as a healthy sync keeps it, and a window
   shorter than the sync cadence (30 minutes against a four-hourly refresh)
@@ -40,12 +40,19 @@ this call covers for that health system, not every type there is.
 Pure: no bindings.
 */
 
-import { PORTAL_MESSAGE_TYPE, PORTAL_VISIT_TYPE } from "../db/item-vocabulary.ts";
+import {
+  PORTAL_DOCUMENT_TYPE,
+  PORTAL_MESSAGE_TYPE,
+  PORTAL_ORDER_TYPE,
+  PORTAL_REFERRAL_TYPE,
+  PORTAL_VISIT_TYPE,
+} from "../db/item-vocabulary.ts";
 import { UNSUPPORTED_ERROR_CODE } from "../sync/sync-state-codes.ts";
 
 import { resourceTypeOfItem } from "./changes.ts";
 import { STALE_AFTER_SECONDS } from "./coverage.ts";
 import { MESSAGES_STALE_AFTER_SECONDS } from "./message-items.ts";
+import { PAGES_STALE_AFTER_SECONDS } from "./portal-page-items.ts";
 import { PORTAL_STALE_AFTER_SECONDS } from "./tools/appointments.ts";
 
 import type { PolicyRules } from "../policy/rules.ts";
@@ -54,6 +61,8 @@ import type {
   ChangeTrackingEntry,
   HealthSystemInfo,
   PortalMessageSyncEntry,
+  PortalPageName,
+  PortalPageSyncEntry,
   SyncStatusEntry,
 } from "./deps.ts";
 
@@ -136,8 +145,22 @@ export interface WindowInput {
   now: number;
   syncStatus: readonly SyncStatusEntry[];
   messageSync: readonly PortalMessageSyncEntry[];
+  pageSync: readonly PortalPageSyncEntry[];
   tracking: readonly ChangeTrackingEntry[];
 }
+
+/** The portal list page each of their item types is read from. */
+const PAGE_OF_TYPE: ReadonlyMap<string, PortalPageName> = new Map([
+  [PORTAL_REFERRAL_TYPE, "referrals"],
+  [PORTAL_ORDER_TYPE, "orders"],
+  [PORTAL_DOCUMENT_TYPE, "documents"],
+]);
+
+/** What a page's sync row says when the portal has no such page: never read, not failed. */
+const PAGE_ABSENT_CODES: ReadonlySet<string> = new Set([
+  "portal_page_unsupported",
+  "portal_page_unavailable",
+]);
 
 /** The state of one pair's source: what a pass found, and how old is too old. */
 type Source = Pick<Pair, "read" | "failed" | "lastOkAt" | "staleAfter">;
@@ -148,10 +171,23 @@ function sourceOf(
   lookups: {
     states: ReadonlyMap<string, SyncStatusEntry>;
     messages: ReadonlyMap<string, PortalMessageSyncEntry>;
+    pages: ReadonlyMap<string, PortalPageSyncEntry>;
   },
   healthSystem: HealthSystemInfo,
   type: string,
 ): Source {
+  const page = PAGE_OF_TYPE.get(type);
+  if (page !== undefined) {
+    const sync = lookups.pages.get(`${healthSystem.id}\u{0}${page}`);
+    return sync === undefined || PAGE_ABSENT_CODES.has(sync.lastErrorCode ?? "")
+      ? UNREAD
+      : {
+          read: true,
+          failed: sync.lastErrorCode !== null,
+          lastOkAt: sync.lastOkAt,
+          staleAfter: PAGES_STALE_AFTER_SECONDS,
+        };
+  }
   if (type === PORTAL_MESSAGE_TYPE) {
     const sync = lookups.messages.get(healthSystem.id);
     return sync === undefined
@@ -197,6 +233,9 @@ function pairsOf(input: WindowInput): Pair[] {
       input.syncStatus.map((state) => [`${state.healthSystemId}\u{0}${state.resourceType}`, state]),
     ),
     messages: new Map(input.messageSync.map((entry) => [entry.healthSystemId, entry])),
+    pages: new Map(
+      input.pageSync.map((entry) => [`${entry.healthSystemId}\u{0}${entry.page}`, entry]),
+    ),
   };
   const out: Pair[] = [];
   for (const healthSystem of input.healthSystems) {

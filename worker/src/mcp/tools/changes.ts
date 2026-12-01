@@ -49,7 +49,10 @@ import { z } from "zod";
 import {
   CHANGE_KINDS,
   ITEM_TYPES,
+  PORTAL_DOCUMENT_TYPE,
   PORTAL_MESSAGE_TYPE,
+  PORTAL_ORDER_TYPE,
+  PORTAL_REFERRAL_TYPE,
   PORTAL_VISIT_TYPE,
   TRACKED_FHIR_TYPES,
 } from "../../db/item-vocabulary.ts";
@@ -72,6 +75,7 @@ import {
 import { deniedHealthSystems, effectiveLimit, selectHealthSystems } from "../collect.ts";
 import { buildCoverage, mergeCoverage } from "../coverage.ts";
 import { messageCoverage } from "../message-items.ts";
+import { pageCoverage } from "../portal-page-items.ts";
 import { respond, toolError } from "../respond.ts";
 import { isIsoDateOrInstant, windowBound } from "../window.ts";
 
@@ -81,7 +85,8 @@ import { readTool } from "./register.ts";
 import type { PolicyRules } from "../../policy/rules.ts";
 import type { WindowInput } from "../changes-window.ts";
 import type { ChangeCursor, ChangeRow } from "../changes.ts";
-import type { ToolDeps } from "../deps.ts";
+import type { CoverageEntry } from "../coverage.ts";
+import type { HealthSystemInfo, PortalPageName, ToolDeps } from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** Told to a caller who asked for `raw`: a change is not a resource. */
@@ -117,7 +122,8 @@ const CHANGE_ARGS = toolArgs({
     .optional()
     .describe(
       "Only these item types: a FHIR resource type (Condition, Observation, ...), " +
-        "`portal_message` or `portal_visit`.",
+        "`portal_message`, `portal_visit`, `portal_referral`, `portal_order` or " +
+        "`portal_document`.",
     ),
   kinds: z.array(z.enum(CHANGE_KINDS)).min(1).optional().describe("Only these kinds of change."),
   limit: z
@@ -163,6 +169,31 @@ function isDenialWarning(warning: string): boolean {
   );
 }
 
+/** The portal list page each of their item types is read from. */
+const PAGE_OF_TYPE: ReadonlyMap<string, PortalPageName> = new Map([
+  [PORTAL_REFERRAL_TYPE, "referrals"],
+  [PORTAL_ORDER_TYPE, "orders"],
+  [PORTAL_DOCUMENT_TYPE, "documents"],
+]);
+
+/** Each covered list page's coverage, as its own tool reports it (the policy applied there). */
+async function pagesCoverage(
+  deps: ToolDeps,
+  types: readonly string[],
+  selected: readonly HealthSystemInfo[],
+  rules: PolicyRules,
+  now: number,
+): Promise<CoverageEntry[][]> {
+  const out: CoverageEntry[][] = [];
+  for (const type of types) {
+    const page = PAGE_OF_TYPE.get(type);
+    if (page === undefined) continue;
+    const { coverage } = await pageCoverage(deps, page, selected, rules, now);
+    out.push(coverage);
+  }
+  return out;
+}
+
 /** The changes `get_changes`' own policy keeps whole: what the cut and the cursor count. */
 function visibleRows(rules: PolicyRules, rows: readonly ChangeRow[]): ChangeRow[] {
   return rows.filter((row) => {
@@ -180,7 +211,8 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
       description:
         "What is new or changed in the record since a time: one item per change the " +
         "sync detected, oldest first, across every source (FHIR resources, " +
-        "patient-portal messages and visits). Pass `since` (an instant) or the " +
+        "patient-portal messages, visits, referrals, upcoming orders and documents). " +
+        "Pass `since` (an instant) or the " +
         "`cursor` a previous answer returned. Filtering is on `at`, when the sync " +
         "DETECTED the change -- never the item's clinical date -- so a result dated " +
         "weeks ago that first appeared this morning is a change of this morning, and " +
@@ -258,9 +290,10 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
           : { seq: Math.max(log.maxSeq, cursor?.seq ?? 0), from: run.now },
       );
 
-      const [syncStatus, messageSync, tracking] = await Promise.all([
+      const [syncStatus, messageSync, pageSync, tracking] = await Promise.all([
         deps.syncStatus(),
         deps.portalMessageSync(),
+        deps.portalPageSync(),
         deps.changeTracking(),
       ]);
       const detail = args.detail ?? "problems";
@@ -272,6 +305,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         now: run.now,
         syncStatus,
         messageSync,
+        pageSync,
         tracking,
       };
       const fhirTypes = types.filter((type) =>
@@ -291,6 +325,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         typeSet.has(PORTAL_VISIT_TYPE) && !run.rules.resources.has("Encounter")
           ? portalCoverage(selected, tracking, run.now)
           : [],
+        ...(await pagesCoverage(deps, types, selected, run.rules, run.now)),
       );
 
       return respond({

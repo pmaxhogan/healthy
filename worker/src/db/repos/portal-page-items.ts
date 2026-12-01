@@ -8,9 +8,10 @@ matter:
 
  - It PLANS rather than writes. `planItems` returns one statement group per
    item and a report; the caller runs them with whatever else belongs to the
-   same read -- the page's sync row last, and later the change registry's rows,
-   each joining its item's group (see `PageItemReport.observations`) -- in as
-   few batches as fit, never splitting a group. Each statement
+   same read -- the page's sync row, then the change registry's tracking row
+   last -- in as few batches as fit, never splitting a group. The registry's
+   log and registry rows for an item lead that item's own group, guarded on
+   the state this pass read (`item-changes.ts` `statementsFor`). Each statement
    is idempotent, and the sync row goes last, so a read cut short is simply
    written again by the next pass, and its sync row never claims a read that
    did not land.
@@ -36,15 +37,21 @@ second in a row flags it, and any read that returns it clears the count.
 import { blinderFor } from "../blind.ts";
 import { all } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
+import { canonicalJson } from "../portal-page-changes.ts";
+
+import { changeCounts, decideChanges, makeItemChangesRepo, statusCode } from "./item-changes.ts";
 
 import type { Ctx } from "../client.ts";
+import type { ItemRegistryRow } from "../rows.ts";
+import type { ListingGuard, Observation, RegistryState } from "./item-changes.ts";
 
 type PageItemTable = "portal_referrals" | "portal_orders" | "portal_documents";
 
-const KEY_COLUMN: Readonly<Record<PageItemTable, string>> = {
-  portal_referrals: "referral_key",
-  portal_orders: "order_key",
-  portal_documents: "document_key",
+/** Each table's key column, as the change registry's listing guard names it. */
+const LISTING: Readonly<Record<PageItemTable, ListingGuard>> = {
+  portal_referrals: { table: "portal_referrals", keyColumn: "referral_key" },
+  portal_orders: { table: "portal_orders", keyColumn: "order_key" },
+  portal_documents: { table: "portal_documents", keyColumn: "document_key" },
 };
 
 type Plain = string | number | null;
@@ -59,8 +66,13 @@ export interface PageItemInput<P> {
   firstParty: boolean;
   /** The table's own plaintext code columns, in `PageItemSpec.columns` order. */
   values: readonly Plain[];
-  /** The fixed-vocabulary status the change registry would record, or null. */
+  /** The fixed-vocabulary status the change registry records (through `statusCode`), or null. */
   status: string | null;
+  /**
+  What the item's change digest is taken over (`worker/src/db/portal-page-changes.ts`):
+  never a per-session token, never the status. Never logged.
+  */
+  digestInput: string;
   /**
   The portal's fetch handles for this item, as this read named them: stored
   sealed beside the item, outside its content hash, and refreshed whenever a
@@ -71,6 +83,8 @@ export interface PageItemInput<P> {
 
 export interface PageItemSpec {
   table: PageItemTable;
+  /** The change registry's item type for this table's rows (`worker/src/db/item-vocabulary.ts`). */
+  itemType: string;
   /** The table's own plaintext columns besides the shared ones. */
   columns: readonly string[];
   /** The table keeps fetch handles (`handle_digest`, `handle_enc`). */
@@ -100,10 +114,7 @@ export interface KnownItem {
   payloadEnc: string;
 }
 
-/**
-One item as this read saw it: what the change registry's `Observation` takes
-(`worker/src/db/repos/item-changes.ts` on the change-registry branch). Never logged.
-*/
+/** One item as this read saw it, for the change registry and the tests. Never logged. */
 interface PageItemObservation {
   key: string;
   status: string | null;
@@ -111,10 +122,7 @@ interface PageItemObservation {
   reappeared: boolean;
   /** True when the row was written (new or changed), false when it was already current. */
   changed: boolean;
-  /**
-  The item's change-relevant content, canonical JSON without portal handles:
-  what the change registry's `digest()` is computed over. Never logged.
-  */
+  /** What its change digest was taken over (`PageItemInput.digestInput`). Never logged. */
   content: string;
 }
 
@@ -130,6 +138,8 @@ interface PageItemReport {
   observations: PageItemObservation[];
   /** The keys this read marked missing. */
   removals: string[];
+  /** Change events this read logs (`item_changes`). */
+  changes: number;
 }
 
 /**
@@ -143,10 +153,25 @@ interface ItemGroup {
 }
 
 export interface PlannedItems {
-  /** One group per item this read returned (empty when it is current) or flagged. */
+  /**
+  One group per item this read returned or flagged: the change registry's
+  guarded statements first, then the item's own (empty when it is current
+  and the registry agrees).
+  */
   groups: ItemGroup[];
+  /**
+  The registry's tracking row, when this read ends its type's baseline: what
+  the caller commits LAST, after the page's sync row. Empty otherwise.
+  */
+  tracking: D1PreparedStatement[];
   report: PageItemReport;
 }
+
+/** A stored row with its registry stamps, as `list` reads them. */
+export type StampedItem = KnownItem & {
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
+};
 
 /**
 Which stored rows a read may mark missing when it did not return them. Called
@@ -155,26 +180,11 @@ to fold in.
 */
 export type MayMarkMissing = (row: KnownItem) => boolean;
 
-/**
-JSON with every object's keys in sorted order, so two equal items hash equal
-however their fields were assembled (a referral's details merged back in from
-storage arrive in a different order than a fresh read's).
-*/
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(sortKeys(value));
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((entry: unknown) => sortKeys(entry));
-  if (typeof value !== "object" || value === null) return value;
-  const entries = Object.entries(value).filter(([, entry]) => entry !== undefined);
-  entries.sort(([a], [b]) => (a < b ? -1 : Number(a > b)));
-  return Object.fromEntries(entries.map(([key, entry]) => [key, sortKeys(entry)]));
-}
-
 export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   const blinder = blinderFor(ctx.env);
-  const keyColumn = KEY_COLUMN[spec.table];
+  const changes = makeItemChangesRepo(ctx);
+  const listing = LISTING[spec.table];
+  const keyColumn = listing.keyColumn;
   const aad = (healthSystemId: string, key: string): string =>
     aadFor(spec.table, "payload_enc", `${healthSystemId}:${key}`);
 
@@ -191,18 +201,28 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   The stored rows of one health system, as a statement: what a caller puts in
   one batch with whatever else it reads first (the change registry's state).
   */
-  const knownStatement = (healthSystemId: string): D1PreparedStatement => {
-    const columns = spec.columns.map((column) => `, ${column}`).join("");
-    const absent = spec.confirmAbsence === undefined ? "" : ", absent_reads";
-    const handle = spec.handles === true ? ", handle_digest" : "";
-    return ctx.db
-      .prepare(
-        `SELECT ${keyColumn} AS item_key, content_hash, state, first_party,
-                fetched_at${columns}${absent}${handle}, payload_enc
-           FROM ${spec.table} WHERE health_system_id = ?`,
-      )
-      .bind(healthSystemId);
+  /** The columns a planner or a reader needs, from the table aliased `t`. */
+  const selected = (): string => {
+    const own = [
+      ...spec.columns,
+      ...(spec.confirmAbsence === undefined ? [] : ["absent_reads"]),
+      ...(spec.handles === true ? ["handle_digest"] : []),
+    ];
+    return [
+      `t.${keyColumn} AS item_key`,
+      "t.content_hash",
+      "t.state",
+      "t.first_party",
+      "t.fetched_at",
+      ...own.map((column) => `t.${column}`),
+      "t.payload_enc",
+    ].join(", ");
   };
+
+  const knownStatement = (healthSystemId: string): D1PreparedStatement =>
+    ctx.db
+      .prepare(`SELECT ${selected()} FROM ${spec.table} t WHERE t.health_system_id = ?`)
+      .bind(healthSystemId);
 
   /** `knownStatement`'s rows, by key. */
   const parseKnown = (rows: readonly Record<string, unknown>[]): Map<string, KnownItem> => {
@@ -363,6 +383,18 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       )
       .bind(healthSystemId, key);
 
+  /** The read's observations as the change registry takes them. */
+  const observationsOf = (report: PageItemReport): Promise<Observation[]> =>
+    Promise.all(
+      report.observations.map(async (observed): Promise<Observation> => ({
+        type: spec.itemType,
+        key: observed.key,
+        status: statusCode(observed.status),
+        digest: await changes.digest(observed.content),
+        reappeared: observed.reappeared,
+      })),
+    );
+
   /** One returned item's statements, counted into `report`. */
   const planOne = async (
     healthSystemId: string,
@@ -389,7 +421,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       status: item.status,
       reappeared: prior?.state === "missing",
       changed: !current,
-      content: canonicalJson(item.hashed),
+      content: item.digestInput,
     });
     return { key, statements };
   };
@@ -426,14 +458,46 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     },
 
     /**
+    The reads one pass needs, for one batch with whatever else the caller
+    reads (one round trip): the stored rows, then the change registry's state
+    for this table's type (`item-changes.ts` `stateStatements`).
+    */
+    readStatements(healthSystemId: string): D1PreparedStatement[] {
+      return [
+        knownStatement(healthSystemId),
+        ...changes.stateStatements(healthSystemId, [spec.itemType]),
+      ];
+    },
+
+    /** `readStatements`' three results, in order. */
+    parseRead(results: readonly (readonly unknown[])[]): {
+      stored: Map<string, KnownItem>;
+      state: RegistryState;
+    } {
+      const [rows = [], registry = [], tracking = []] = results;
+      return {
+        stored: parseKnown(rows as Record<string, unknown>[]),
+        state: changes.parseState(registry, tracking),
+      };
+    },
+
+    /**
     The statements one read needs, and what it did. `mayMarkMissing` is null
     for a read that cannot prove it saw everything: then nothing is marked.
+
+    The change registry rides along: one observation per returned item, one
+    removal per row actually flagged (a row only counted toward
+    `confirmAbsence` is not one), each decision's guarded log and registry
+    statements put FIRST in its item's group, and -- when `endsBaseline` and
+    the type is still in baseline -- the tracking row, for the caller to commit
+    last (`PlannedItems.tracking`).
     */
     async planItems(
       healthSystemId: string,
       items: readonly PageItemInput<unknown>[],
       stored: ReadonlyMap<string, KnownItem>,
       mayMarkMissing: MayMarkMissing | null,
+      registry: { state: RegistryState; endsBaseline: boolean },
     ): Promise<PlannedItems> {
       const now = ctx.now();
       const groups: ItemGroup[] = [];
@@ -445,6 +509,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         handles: 0,
         observations: [],
         removals: [],
+        changes: 0,
       };
       const seen = new Set<string>();
       for (const item of items) {
@@ -462,14 +527,59 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         );
         groups.push(...unseen.map((row) => planAbsent(healthSystemId, row, report, now)));
       }
-      return { groups, report };
+      const decided = decideChanges(
+        registry.state,
+        await observationsOf(report),
+        report.removals.map((key) => ({ type: spec.itemType, key })),
+      );
+      report.changes = changeCounts(decided).changes;
+      const decisions = new Map(decided.map((decision) => [decision.key, decision]));
+      for (const group of groups) {
+        const decision = decisions.get(group.key);
+        if (decision === undefined) continue;
+        // The guarded change statements first: they judge the state this pass read.
+        group.statements = [
+          ...changes.statementsFor(healthSystemId, decision, now, listing),
+          ...group.statements,
+        ];
+      }
+      const tracking =
+        registry.endsBaseline && !registry.state.tracked.has(spec.itemType)
+          ? [changes.trackingStatement(healthSystemId, spec.itemType, now)]
+          : [];
+      return { groups, tracking, report };
     },
 
-    /** Every stored row of one health system, payloads still sealed. */
-    async list(healthSystemId: string): Promise<KnownItem[]> {
-      const rows = await known(healthSystemId);
-      // eslint-disable-next-line unicorn/prefer-iterator-to-array -- Iterator#toArray() needs a lib newer than the ES2022 one this Worker compiles against (see `mergeCoverage` in `worker/src/mcp/coverage.ts`).
-      return [...rows.values()];
+    /**
+    Every stored row of one health system, payloads still sealed, with the
+    change registry's stamps (LEFT JOIN: a row the registry has not seen yet
+    reads as null, null).
+    */
+    async list(healthSystemId: string): Promise<StampedItem[]> {
+      const rows = await all<Record<string, unknown>>(
+        ctx.db
+          .prepare(
+            `SELECT ${selected()}, r.first_seen_at, r.last_changed_at
+               FROM ${spec.table} t
+               LEFT JOIN item_registry r
+                 ON r.health_system_id = t.health_system_id
+                AND r.item_type = ?
+                AND r.item_key = t.${keyColumn}
+              WHERE t.health_system_id = ?`,
+          )
+          .bind(spec.itemType, healthSystemId),
+      );
+      const stamps = new Map(
+        rows.map((row) => [
+          String(row.item_key),
+          row as Pick<ItemRegistryRow, "first_seen_at" | "last_changed_at">,
+        ]),
+      );
+      return Array.from(parseKnown(rows).values(), (item) => ({
+        ...item,
+        firstSeenAt: stamps.get(item.key)?.first_seen_at ?? null,
+        lastChangedAt: stamps.get(item.key)?.last_changed_at ?? null,
+      }));
     },
 
     /** The statement that forgets every row of one health system. */

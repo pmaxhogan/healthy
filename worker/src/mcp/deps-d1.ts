@@ -253,6 +253,7 @@ function pageRecords<P>(rows: readonly StoredPageItem<P>[]): PortalPageRecord<P>
     missing: row.missing,
     firstParty: row.firstParty,
     changedAt: row.fetchedAt,
+    stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },
   }));
 }
 

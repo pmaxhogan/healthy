@@ -1,0 +1,127 @@
+// What the portal's list pages hand the change registry: digests that a new
+// session's tokens never move, a document's read flag kept out of its digest,
+// and the one rule for when a page's read may end its type's baseline. Every
+// value is synthetic.
+
+import { describe, expect, it } from "vitest";
+
+import {
+  documentDigestInput,
+  orderDigestInput,
+  pageReadMayEndBaseline,
+  referralDigestInput,
+} from "../../../src/db/portal-page-changes.ts";
+
+import type {
+  PageGap,
+  PortalDocument,
+  PortalOrder,
+  PortalReferral,
+} from "../../../src/ehr/mychart/index.ts";
+
+const REFERRAL: PortalReferral = {
+  identity: "rfl:100000001",
+  listDigest: "list-a",
+  referralNumber: "100000001",
+  statusCode: "2",
+  authorizationVisible: false,
+  detailed: true,
+  services: [{ code: "10001", description: "INVENTED SERVICE EXAMPLE" }],
+};
+
+const ORDER: PortalOrder = {
+  identity: "ord:abc#1",
+  name: "EXAMPLE LAB PANEL",
+  orderedOn: "2026-01-12",
+  anytime: false,
+  approximate: false,
+  standing: false,
+  external: false,
+};
+
+const DOCUMENT: PortalDocument = {
+  identity: "doc:abc#1",
+  kind: "document",
+  title: "Invented Paperwork Example",
+  docType: "Invented Form Type",
+  date: "2026-01-15",
+  unread: true,
+  fileExtension: "PDF",
+  external: false,
+  handle: { dcsId: "WP-24dcs-a-24x", docId: "WP-24doc-a-24x", organizationId: "" },
+};
+
+describe("the list pages' change digests", () => {
+  it("are not moved by a new session's tokens", () => {
+    expect(
+      documentDigestInput({
+        ...DOCUMENT,
+        handle: { dcsId: "WP-24dcs-b-24x", docId: "WP-24doc-b-24x", organizationId: "" },
+      }),
+    ).toBe(documentDigestInput(DOCUMENT));
+    expect(referralDigestInput({ ...REFERRAL, listDigest: "list-b" })).toBe(
+      referralDigestInput(REFERRAL),
+    );
+    expect(referralDigestInput({ ...REFERRAL, detailsError: "portal_parse_failed" })).toBe(
+      referralDigestInput(REFERRAL),
+    );
+    for (const input of [
+      documentDigestInput(DOCUMENT),
+      referralDigestInput(REFERRAL),
+      orderDigestInput(ORDER),
+    ]) {
+      expect(input).not.toContain("WP-24");
+    }
+  });
+
+  it("do not depend on the order an item's fields were assembled in", () => {
+    const reordered = Object.fromEntries(Object.entries(ORDER).toReversed()) as PortalOrder;
+    expect(orderDigestInput(reordered)).toBe(orderDigestInput(ORDER));
+  });
+
+  it("leave a document's read flag to its status", () => {
+    expect(documentDigestInput({ ...DOCUMENT, unread: false })).toBe(documentDigestInput(DOCUMENT));
+    expect(documentDigestInput({ ...DOCUMENT, title: "Another invented title" })).not.toBe(
+      documentDigestInput(DOCUMENT),
+    );
+  });
+
+  it("move when what the item says moves", () => {
+    expect(orderDigestInput({ ...ORDER, latestDate: "2026-04-01" })).not.toBe(
+      orderDigestInput(ORDER),
+    );
+    expect(referralDigestInput({ ...REFERRAL, validThrough: "2026-09-01" })).not.toBe(
+      referralDigestInput(REFERRAL),
+    );
+  });
+});
+
+function gap(reason: PageGap["reason"]): PageGap {
+  return { part: "x", reason, count: 1 };
+}
+
+describe("pageReadMayEndBaseline", () => {
+  it("ends a baseline on a whole read with no gap, or only standing ones", () => {
+    expect(pageReadMayEndBaseline({ complete: true, gaps: [] })).toBe(true);
+    expect(
+      pageReadMayEndBaseline({
+        complete: true,
+        gaps: [gap("unread_not_opened"), gap("absence_unconfirmed")],
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    "backfill_pending",
+    "details_failed",
+    "session_ended",
+    "portal_refused",
+    "unparsed",
+  ] as const)("waits while a read has %s", (reason) => {
+    expect(pageReadMayEndBaseline({ complete: true, gaps: [gap(reason)] })).toBe(false);
+  });
+
+  it("waits on a read that could not prove its list whole", () => {
+    expect(pageReadMayEndBaseline({ complete: false, gaps: [] })).toBe(false);
+  });
+});

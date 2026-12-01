@@ -83,6 +83,18 @@ function healthyRecord(): FakeState {
     complete: true,
     gaps: [],
   }));
+  state.pageSync = HEALTH_SYSTEMS.flatMap((healthSystemId) =>
+    (["referrals", "orders", "documents"] as const).map((page) => ({
+      healthSystemId,
+      page,
+      lastAttemptAt: NOW - 600,
+      lastOkAt: NOW - 600,
+      lastErrorCode: null,
+      complete: true,
+      count: 1,
+      gaps: [],
+    })),
+  );
   state.tracking = HEALTH_SYSTEMS.flatMap((healthSystemId) =>
     TYPES.map((itemType) => ({ healthSystemId, itemType, trackingSince: TRACKED_AT })),
   );
@@ -149,8 +161,8 @@ describe("get_changes: the compact default", () => {
     expect(body.coverage).toStrictEqual([]);
     expect(body.trackingSince).toStrictEqual({ default: SHARED, exceptions: [] });
     // Five health systems x every tracked type, two of them unsupported.
-    expect(body.coverageSummary).toStrictEqual({ ok: 98, unsupported: 2 });
-    expect(TYPES).toHaveLength(20);
+    expect(body.coverageSummary).toStrictEqual({ ok: 113, unsupported: 2 });
+    expect(TYPES).toHaveLength(23);
   });
 
   it("lists only the pairs that need attention in coverage, and counts every pair", async () => {
@@ -164,7 +176,7 @@ describe("get_changes: the compact default", () => {
         .map((entry) => `${entry.healthSystemId}:${entry.resourceType}`)
         .toSorted((a, b) => a.localeCompare(b)),
     ).toStrictEqual(["hs_3:Condition", "hs_4:Procedure"]);
-    expect(body.coverageSummary).toStrictEqual({ ok: 96, stale: 1, failed: 1, unsupported: 2 });
+    expect(body.coverageSummary).toStrictEqual({ ok: 111, stale: 1, failed: 1, unsupported: 2 });
     // Coverage's own warnings are untouched by the cut.
     expect(body.warnings).toContain("sync_failed:Condition:hs_3:5001");
     expect(body.warnings).toContain("stale:Procedure:hs_4:20h");
@@ -173,15 +185,15 @@ describe("get_changes: the compact default", () => {
   it('returns the full coverage and one tracking row per tracked pair with detail "all"', async () => {
     const { body } = await ask({ since: SINCE_TWO_DAYS, detail: "all" });
 
-    expect(body.coverage).toHaveLength(100);
+    expect(body.coverage).toHaveLength(115);
     const tracking = body.trackingSince as Record<string, unknown>[];
-    expect(tracking).toHaveLength(98);
+    expect(tracking).toHaveLength(113);
     expect(tracking[0]).toStrictEqual({
       healthSystemId: "hs_1",
       type: expect.any(String) as string,
       trackingSince: SHARED,
     });
-    expect(body.coverageSummary).toStrictEqual({ ok: 98, unsupported: 2 });
+    expect(body.coverageSummary).toStrictEqual({ ok: 113, unsupported: 2 });
     expect(body.warnings).toStrictEqual([]);
   });
 
@@ -276,7 +288,7 @@ describe("get_changes: changes_window_before_tracking", () => {
     const { body } = await ask({ since: SINCE_HOUR });
 
     const warnings = body.warnings as string[];
-    expect(warnings).toHaveLength(19);
+    expect(warnings).toHaveLength(22);
     expect(warnings).toContain("changes_window_before_tracking:hs_4:Condition");
     expect(warnings).not.toContain("changes_window_before_tracking:hs_4:*");
   });
@@ -356,6 +368,11 @@ describe("get_changes: changes_window_gap", () => {
     world.state.healthSystems = world.state.healthSystems.map((entry) =>
       entry.id === "hs_5" && entry.portal !== null
         ? { ...entry, portal: { ...entry.portal, state: "needs_reauth" as const } }
+        : entry,
+    );
+    world.state.pageSync = world.state.pageSync.map((entry) =>
+      entry.healthSystemId === "hs_5"
+        ? { ...entry, lastErrorCode: "portal_session_expired" }
         : entry,
     );
     const { body } = await ask({ since: SINCE_HOUR });

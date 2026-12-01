@@ -1684,6 +1684,7 @@ const PORTAL_ITEM = {
   via: ["string", "The health system whose portal showed it second-hand"],
   noLongerListed: ["boolean", "True when the portal stopped listing it"],
   ...TAGS,
+  ...STAMPS,
 } as const;
 
 /** One referral (`get_referrals`). */

@@ -212,6 +212,8 @@ export interface PortalPageRecord<P> {
   firstParty: boolean;
   /** Unix seconds the stored copy last changed. */
   changedAt: number;
+  /** From the change registry, by `id` (the stored key). Absent from readers that predate it. */
+  stamps?: ItemStamps | undefined;
 }
 
 /** Which list page a `PortalPageSyncEntry` describes. */

@@ -35,7 +35,17 @@ import {
 } from "./helpers.ts";
 
 import type { Ctx } from "../../../src/db/client.ts";
-import type { PortalThread, PortalVisit } from "../../../src/ehr/mychart/index.ts";
+import type { PlannedItems } from "../../../src/db/repos/portal-page-items.ts";
+import type {
+  PageGap,
+  PageLoad,
+  PortalDocument,
+  PortalDocumentsLoad,
+  PortalOrder,
+  PortalReferral,
+  PortalThread,
+  PortalVisit,
+} from "../../../src/ehr/mychart/index.ts";
 import type { FhirServer, Upstreams } from "./helpers.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type * as fhir4 from "fhir/r4";
@@ -859,5 +869,284 @@ describe("a visit's digest", () => {
     );
     const updated = await changeRows();
     expect(updated.map((row) => row.kind)).toStrictEqual(["updated"]);
+  });
+});
+
+// --- the portal's list pages ----------------------------------------------------------
+
+/** The change log, each row as `pick` projects it. */
+async function loggedAs(pick: (row: ChangeRow) => unknown): Promise<unknown[]> {
+  const rows = await changeRows();
+  return rows.map((row) => pick(row));
+}
+
+function referralRead(statusCode: string, number = "300000001"): PortalReferral {
+  return {
+    identity: `rfl:${number}`,
+    listDigest: `list-${number}-${statusCode}`,
+    referralNumber: number,
+    statusCode,
+    validFrom: "2026-05-01",
+    validThrough: "2026-11-01",
+    specialty: "Invented Care Line",
+    referredBy: { name: "Dr. Ada Example" },
+    authorizationVisible: false,
+    detailed: true,
+    services: [{ code: "10001", description: "INVENTED SERVICE EXAMPLE" }],
+  };
+}
+
+function orderRead(name: string): PortalOrder {
+  return {
+    identity: `ord:${name}#1`,
+    name,
+    orderedOn: "2026-05-02",
+    anytime: false,
+    approximate: false,
+    standing: false,
+    external: false,
+  };
+}
+
+function documentRead(n: number, unread: boolean, session = "a"): PortalDocument {
+  return {
+    identity: `doc:invented-${String(n)}#1`,
+    kind: "document",
+    title: `Invented paperwork ${String(n)}`,
+    docType: "Invented Form Type",
+    date: "2026-05-03",
+    unread,
+    fileExtension: "PDF",
+    external: false,
+    handle: { dcsId: `WP-24${session}-${String(n)}-24x`, organizationId: "" },
+  };
+}
+
+function pageRead<T>(items: T[], gaps: PageGap[] = [], complete = true): PageLoad<T> {
+  return { items, complete, gaps, requests: 1 };
+}
+
+function documentsRead(items: PortalDocument[], gaps: PageGap[] = []): PortalDocumentsLoad {
+  return {
+    items,
+    complete: true,
+    gaps,
+    requests: 1,
+    partComplete: { letter: true, document: true, result_scan: true },
+    results: [],
+  };
+}
+
+/** One page's read stored the way `portal-pages-sync.ts` stores it: items, sync row, tracking last. */
+async function storePage(
+  h: Harness,
+  page: "referrals" | "orders" | "documents",
+  planned: PlannedItems,
+  read: { complete: boolean; gaps: PageGap[]; items: unknown[] },
+): Promise<PlannedItems["report"]> {
+  const pages = syncRepos(h.ctx).portalPages;
+  await pages.commit([
+    ...planned.groups.map((group) => group.statements),
+    [
+      pages.syncStatement(h.healthSystemId, page, {
+        ok: true,
+        complete: read.complete,
+        count: read.items.length,
+        gaps: read.gaps,
+      }),
+    ],
+    planned.tracking,
+  ]);
+  return planned.report;
+}
+
+async function storeReferrals(h: Harness, read: PageLoad<PortalReferral>) {
+  const planned = await syncRepos(h.ctx).portalPages.planReferrals(h.healthSystemId, read);
+  return storePage(h, "referrals", planned, read);
+}
+
+async function storeOrders(h: Harness, read: PageLoad<PortalOrder>) {
+  const planned = await syncRepos(h.ctx).portalPages.planOrders(h.healthSystemId, read);
+  return storePage(h, "orders", planned, read);
+}
+
+async function storeDocuments(h: Harness, read: PortalDocumentsLoad) {
+  const planned = await syncRepos(h.ctx).portalPages.planDocuments(h.healthSystemId, read);
+  return storePage(h, "documents", planned, read);
+}
+
+describe("the portal's list pages and the change registry", () => {
+  it("registers a first read as the baseline and reports nothing", async () => {
+    const h = await setup();
+    await storeReferrals(h, pageRead([referralRead("2")]));
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
+    await storeDocuments(h, documentsRead([documentRead(1, true)]));
+
+    expect(await changeRows()).toStrictEqual([]);
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual([
+      "portal_document",
+      "portal_order",
+      "portal_referral",
+    ]);
+    const client = await connect(h);
+    const referrals = await call(client, "get_referrals");
+    expect(referrals.items[0]).toMatchObject({ firstSeenAt: null, lastChangedAt: null });
+    const coverage = referrals.coverage as Record<string, unknown>[];
+    expect(coverage[0]?.trackingSince).toBe(iso(T0));
+  });
+
+  it("reports a new referral, order and document once each, through each one's own tool", async () => {
+    const h = await setup();
+    await storeReferrals(h, pageRead([referralRead("2")]));
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
+    await storeDocuments(h, documentsRead([documentRead(1, false)]));
+
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([referralRead("2"), referralRead("2", "300000002")]));
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL"), orderRead("SECOND PANEL")]));
+    await storeDocuments(h, documentsRead([documentRead(1, false), documentRead(2, true)]));
+    // The same reads again, on a new session's tokens: nothing more.
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([referralRead("2"), referralRead("2", "300000002")]));
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL"), orderRead("SECOND PANEL")]));
+    await storeDocuments(
+      h,
+      documentsRead([documentRead(1, false, "b"), documentRead(2, true, "b")]),
+    );
+
+    expect(await loggedAs((row) => [row.item_type, row.kind, row.status])).toStrictEqual([
+      ["portal_referral", "new", "open"],
+      ["portal_order", "new", "upcoming"],
+      ["portal_document", "new", "unread"],
+    ]);
+    const client = await connect(h);
+    const answer = await call(client, "get_changes", { since: iso(T0) });
+    expect(answer.items.map((item) => [item.type, item.tool, item.label])).toStrictEqual([
+      ["portal_referral", "get_referrals", "Invented Care Line"],
+      ["portal_order", "get_portal_orders", "SECOND PANEL"],
+      ["portal_document", "get_portal_documents", "Invented paperwork 2"],
+    ]);
+    // Each change's id is the id its own tool hands out, with the same stamps.
+    const orders = await call(client, "get_portal_orders");
+    const second = orders.items.find((item) => item.name === "SECOND PANEL");
+    expect(answer.items[1]?.id).toBe(second?.id);
+    expect(second).toMatchObject({ firstSeenAt: iso(T0 + 3600), lastChangedAt: iso(T0 + 3600) });
+    expect(orders.items.find((item) => item.name === "EXAMPLE PANEL")).toMatchObject({
+      firstSeenAt: null,
+    });
+  });
+
+  it("reports a referral's status change", async () => {
+    const h = await setup();
+    await storeReferrals(h, pageRead([referralRead("2")]));
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([referralRead("6")]));
+
+    expect(await loggedAs((row) => [row.kind, row.status, row.previous_status])).toStrictEqual([
+      ["status_changed", "closed", "open"],
+    ]);
+  });
+
+  it("reports a document turning unread again, and its reading silently", async () => {
+    const h = await setup();
+    await storeDocuments(h, documentsRead([documentRead(1, true)]));
+    h.time.advance(3600);
+    await storeDocuments(h, documentsRead([documentRead(1, false)]));
+    expect(await changeRows()).toStrictEqual([]);
+    h.time.advance(3600);
+    await storeDocuments(h, documentsRead([documentRead(1, true)]));
+
+    expect(await loggedAs((row) => [row.kind, row.status])).toStrictEqual([
+      ["now_unread", "unread"],
+    ]);
+  });
+
+  it("logs no removal from an incomplete read, and one from a complete read", async () => {
+    const h = await setup();
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL"), orderRead("SECOND PANEL")]));
+    h.time.advance(3600);
+    await storeOrders(
+      h,
+      pageRead(
+        [orderRead("EXAMPLE PANEL")],
+        [{ part: "list", reason: "unparsed", count: 1 }],
+        false,
+      ),
+    );
+    expect(await changeRows()).toStrictEqual([]);
+
+    h.time.advance(3600);
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
+    h.time.advance(3600);
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL"), orderRead("SECOND PANEL")]));
+    expect(await loggedAs((row) => row.kind)).toStrictEqual(["no_longer_listed", "reappeared"]);
+  });
+
+  it("logs a change once when two passes read the same state and both commit", async () => {
+    const h = await setup();
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
+    h.time.advance(3600);
+    const read = pageRead([orderRead("EXAMPLE PANEL"), orderRead("SECOND PANEL")]);
+    const pages = syncRepos(h.ctx).portalPages;
+    // Both plan from the same state before either commits.
+    const [first, second] = await Promise.all([
+      pages.planOrders(h.healthSystemId, read),
+      pages.planOrders(h.healthSystemId, read),
+    ]);
+    await storePage(h, "orders", first, read);
+    await storePage(h, "orders", second, read);
+
+    expect(await loggedAs((row) => row.kind)).toStrictEqual(["new"]);
+  });
+
+  it("keeps documents in baseline while result details are still being read", async () => {
+    const h = await setup();
+    const backlog: PageGap = { part: "result_details", reason: "backfill_pending", count: 3 };
+    const unreadResult: PageGap = { part: "result_details", reason: "unread_not_opened", count: 1 };
+    await storeDocuments(h, documentsRead([documentRead(1, false)], [backlog, unreadResult]));
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual([]);
+
+    // The backlog drained: a scan found on the way is registered, not reported.
+    h.time.advance(3600);
+    await storeDocuments(
+      h,
+      documentsRead([documentRead(1, false), documentRead(2, false)], [unreadResult]),
+    );
+    expect(await changeRows()).toStrictEqual([]);
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual(["portal_document"]);
+  });
+
+  it("keeps referrals in baseline while their details are still being read", async () => {
+    const h = await setup();
+    await storeReferrals(
+      h,
+      pageRead(
+        [{ ...referralRead("2"), detailed: false }],
+        [{ part: "details", reason: "backfill_pending", count: 1 }],
+      ),
+    );
+    h.time.advance(3600);
+    // The details arrive: registered silently, not an `updated`.
+    await storeReferrals(h, pageRead([referralRead("2")]));
+
+    expect(await changeRows()).toStrictEqual([]);
+    expect(await trackedTypes(h.healthSystemId)).toStrictEqual(["portal_referral"]);
+  });
+
+  it("hides a change from a caller whose policy denies its item", async () => {
+    const h = await setup();
+    await storeReferrals(h, pageRead([referralRead("2")]));
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([referralRead("2"), referralRead("2", "300000002")]));
+    await storeDocuments(h, documentsRead([documentRead(1, false)]));
+    h.time.advance(3600);
+    await storeDocuments(h, documentsRead([documentRead(1, false), documentRead(2, true)]));
+
+    await syncRepos(h.ctx).mcpPolicy.add("resource", "ServiceRequest");
+    const client = await connect(h);
+    const answer = await call(client, "get_changes", { since: iso(T0) });
+
+    expect(answer.items.map((item) => item.type)).toStrictEqual(["portal_document"]);
+    expect(JSON.stringify(answer)).not.toContain("300000002");
   });
 });

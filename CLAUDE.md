@@ -110,11 +110,12 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
 `firstSeenAt` / `lastChangedAt` read. They hold:
 
 - **Written in the same batch as the source upsert.** `fhirCache.upsertMany`,
-  `portalMessages.record` and `portalVisits.record` read the registry in their
-  existing read batch (no extra round trip) and put an item's registry and log
-  rows in the same group of statements as its own upsert (`packGroups` never
-  splits a group). A new source does the same; nothing writes the registry on
-  its own.
+  `portalMessages.record`, `portalVisits.record` and the portal list pages'
+  `portalPages.plan*` (through `portal-page-items.ts` `planItems`) read the
+  registry in their existing read batch (no extra round trip) and put an
+  item's registry and log rows in the same group of statements as its own
+  upsert (`packGroups` never splits a group). A new source does the same;
+  nothing writes the registry on its own.
 - **Never purged with the cache.** Neither `purgeExpired` nor a disconnect
   touches them; only deleting the health system does (cascade). That is what
   keeps a resource that returns after an outage or a reconnect from being

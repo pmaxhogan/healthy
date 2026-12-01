@@ -343,26 +343,27 @@ record's own dates.
 **Arguments.** Exactly one of `since` (an ISO instant; a bare date starts at
 that UTC day's first instant) or `cursor` (the `cursor` a previous answer
 returned). Optional `types` (a FHIR resource type such as `Condition` or
-`Observation`, or `portal_message`, `portal_visit`), `kinds`,
-`healthSystems`, `detail` (`problems`, the default, or `all`), `jq` and `limit`. `since` is inclusive; `cursor` is
+`Observation`, or `portal_message`, `portal_visit`, `portal_referral`,
+`portal_order`, `portal_document`), `kinds`, `healthSystems`, `detail`
+(`problems`, the default, or `all`), `jq` and `limit`. `since` is inclusive; `cursor` is
 exclusive.
 
 **One item per change**, oldest first:
 
-| Field                            | Meaning                                                                                                                                                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `changeId`                       | Stable id of the change (`chg_<n>`). Use it to drop changes already seen.                                                                                                                                     |
-| `type`                           | The item type: a FHIR resource type, `portal_message` or `portal_visit`.                                                                                                                                      |
-| `resourceType`                   | What the item is served (and judged by the policy) as: the FHIR type, `Communication` for a message, `Encounter` for a visit.                                                                                 |
-| `id`                             | The item's id exactly as `tool` takes it: the FHIR id, a message's `messageId` (with `threadId`), an appointment's `encounterId` or `csn`.                                                                    |
-| `healthSystem`, `healthSystemId` | Whose record it is.                                                                                                                                                                                           |
-| `label`                          | A short label read from the item: its code text, a message's subject, a visit's type. Null when the item's own rules hide those fields.                                                                       |
-| `kind`                           | See below.                                                                                                                                                                                                    |
-| `status`, `previousStatus`       | For a status change, the code after and before (a FHIR status, `clinicalStatus` for a condition or allergy, a visit's status, `read`/`unread` for a message). Null when the item's own rules hide its status. |
-| `at`                             | When the sync DETECTED the change. Never a clinical date.                                                                                                                                                     |
-| `firstSeenAt`, `lastChangedAt`   | The item's stamps (below).                                                                                                                                                                                    |
-| `tool`                           | The tool that returns the item in full.                                                                                                                                                                       |
-| `found`                          | False when the item has since left the cache: the change is still reported, with nothing read from the item.                                                                                                  |
+| Field                            | Meaning                                                                                                                                                                                                                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changeId`                       | Stable id of the change (`chg_<n>`). Use it to drop changes already seen.                                                                                                                                                                                                 |
+| `type`                           | The item type: a FHIR resource type, `portal_message`, `portal_visit`, `portal_referral`, `portal_order` or `portal_document`.                                                                                                                                            |
+| `resourceType`                   | What the item is served (and judged by the policy) as: the FHIR type, `Communication` for a message, `Encounter` for a visit, `ServiceRequest` for a referral or order, `DocumentReference` for a document.                                                               |
+| `id`                             | The item's id exactly as `tool` takes it: the FHIR id, a message's `messageId` (with `threadId`), an appointment's `encounterId` or `csn`, a portal page item's `id`.                                                                                                     |
+| `healthSystem`, `healthSystemId` | Whose record it is.                                                                                                                                                                                                                                                       |
+| `label`                          | A short label read from the item: its code text, a message's subject, a visit's type, a referral's specialty, an order's name, a document's title. Null when the item's own rules hide those fields.                                                                      |
+| `kind`                           | See below.                                                                                                                                                                                                                                                                |
+| `status`, `previousStatus`       | For a status change, the code after and before (a FHIR status, `clinicalStatus` for a condition or allergy, a visit's or referral's status, `read`/`unread` for a message or a portal document, `upcoming` for an order). Null when the item's own rules hide its status. |
+| `at`                             | When the sync DETECTED the change. Never a clinical date.                                                                                                                                                                                                                 |
+| `firstSeenAt`, `lastChangedAt`   | The item's stamps (below).                                                                                                                                                                                                                                                |
+| `tool`                           | The tool that returns the item in full.                                                                                                                                                                                                                                   |
+| `found`                          | False when the item has since left the cache: the change is still reported, with nothing read from the item.                                                                                                                                                              |
 
 **Kinds.**
 
@@ -376,11 +377,16 @@ exclusive.
   so an organisation rewriting `meta.lastUpdated`, or a practitioner being
   cached, is not a change. A message never has `updated`: its identity is its
   content, so a changed message is a new one.
-- `now_unread`: a message that was read is unread again. A message read in the
-  portal (unread to read) is not reported.
-- `no_longer_listed` / `reappeared`: a portal message or a future visit the
-  portal stopped listing, or listed again. FHIR removals are not detected (a
-  resource that disappears upstream simply expires from the cache).
+- `now_unread`: a message or a portal document that was read is unread again.
+  One read in the portal (unread to read) is not reported.
+- `no_longer_listed` / `reappeared`: a portal message, a future visit, a
+  referral, an upcoming order or a portal document the portal stopped listing,
+  or listed again (a My Documents item only once two complete reads agree; see
+  the portal pages section). FHIR removals are not detected (a resource that
+  disappears upstream simply expires from the cache).
+- A portal page item's `updated` is a keyed digest of the parsed item without
+  the portal's per-session tokens (a document's fetch handles), a referral's
+  list bookkeeping, or a document's read flag (that is its status).
 
 **The answer** carries the usual `coverage`, `warnings`, `total`, `truncated`
 and `generatedAt`, plus:
@@ -419,7 +425,8 @@ and `generatedAt`, plus:
     checked recently: its last pass failed (or the portal needs signing in
     again), or it has no successful pass, or its last successful pass is older
     than now minus the source's stale threshold (13 hours for FHIR, 6 hours
-    for portal messages and visits: the thresholds coverage turns `stale` at).
+    for portal messages, visits and list pages: the thresholds coverage turns
+    `stale` at). A list page the portal does not offer is never read, not a gap.
     The window start is not part of the rule, because a change is logged when
     the sync detects it: a window shorter than the sync cadence (30 minutes
     against the four-hourly refresh) raises nothing on a healthy record, and
@@ -514,6 +521,15 @@ newly connected health system, and for any source added later. "Whole" means:
   inbox does not end the baseline, so what it missed is not reported as new
   later. If a linked organisation's back catalogue later appears (its summary
   starts arriving), those messages are reported as new, once.
+- a referrals, upcoming-orders or documents read that saw its whole list and
+  has no gap but a standing one: `unread_not_opened` (a test result the
+  portal marks unread is never opened, for as long as it stays unread) or
+  `absence_unconfirmed`. A referral's details or a result's scans still to be
+  read (`backfill_pending`, `details_failed`, `session_ended`,
+  `portal_refused`) keep the type in baseline, so the backlog the first passes
+  drain is registered silently instead of being reported as `updated`
+  referrals and `new` result scans. A scan found later, when the owner reads a
+  result that was unread, is reported as new.
 
 Until a pair's baseline ends, nothing of it is reported (its `trackingSince`
 is null in `exceptions` and `changes_window_before_tracking` says so).
@@ -1060,6 +1076,11 @@ Three rules shape what is there:
 - **Another organisation's items are kept, never flagged missing.** An order
   or a result scan another organisation linked to the chart placed is marked
   `firstParty: false` with `via`, as messages are.
+
+Every item carries `firstSeenAt` and `lastChangedAt` from the change registry
+(`portal_referral`, `portal_order`, `portal_document` in `get_changes`), and
+each coverage entry its `trackingSince`; see
+[What changed](#what-changed-get_changes) for when a page's baseline ends.
 
 Every gap the last read recorded is a warning,
 `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever

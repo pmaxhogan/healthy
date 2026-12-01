@@ -110,9 +110,10 @@ async function readPage(
       return { page, ok: false, errorCode: PAGE_UNSUPPORTED_CODE };
     }
     const { load, planned, documentsCount } = await read();
-    // The change registry's rows join this commit once it lands: each
-    // decision's statements go into its item's group (`planned.groups`, by
-    // key), from `planned.report.observations` and `.removals`.
+    // Each item's group carries its change-registry statements ahead of its
+    // own write; the sync row follows the items, and the registry's tracking
+    // row -- which ends the type's baseline -- comes LAST, so it never
+    // describes a read whose items did not land.
     await pages.commit([
       ...planned.groups.map((group) => group.statements),
       [
@@ -124,6 +125,7 @@ async function readPage(
           ...(documentsCount !== undefined && { documentsCount }),
         }),
       ],
+      planned.tracking,
     ]);
     const { report } = planned;
     ctx.log.info("portal.page_stored", {
@@ -135,6 +137,7 @@ async function readPage(
       missing: report.missing,
       pending: report.pending,
       handles: report.handles,
+      changes: report.changes,
       complete: load.complete,
       gaps: load.gaps.length,
       requests: load.requests,
@@ -224,7 +227,7 @@ export async function syncPortalPages(
             const load = await loadReferrals(plan);
             return {
               load,
-              planned: await pages.planReferrals(healthSystemId, load.items, load.complete),
+              planned: await pages.planReferrals(healthSystemId, load),
             };
           },
     ],
@@ -236,7 +239,7 @@ export async function syncPortalPages(
             const load = await loadUpcomingOrders();
             return {
               load,
-              planned: await pages.planOrders(healthSystemId, load.items, load.complete),
+              planned: await pages.planOrders(healthSystemId, load),
             };
           },
     ],

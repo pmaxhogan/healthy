@@ -24,6 +24,7 @@ import { clock, resetDb, seedHealthSystem, testRepos } from "./helpers.ts";
 
 import type { Repos } from "../../../src/db/index.ts";
 import type {
+  PageLoad,
   PortalDocument,
   PortalDocumentsLoad,
   PortalOrder,
@@ -122,9 +123,17 @@ function load(
   };
 }
 
+/** A whole read of `items`: what a page loader hands back when nothing went wrong. */
+function pageLoad<T>(items: T[], complete = true): PageLoad<T> {
+  return { items, complete, gaps: [], requests: 1 };
+}
+
 async function storeReferrals(repos: Repos, healthSystemId: string, items: PortalReferral[]) {
-  const planned = await repos.portalPages.planReferrals(healthSystemId, items, true);
-  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
+  const planned = await repos.portalPages.planReferrals(healthSystemId, pageLoad(items));
+  await repos.portalPages.commit([
+    ...planned.groups.map((group) => group.statements),
+    planned.tracking,
+  ]);
   return planned.report;
 }
 
@@ -134,14 +143,20 @@ async function storeOrders(
   items: PortalOrder[],
   complete = true,
 ) {
-  const planned = await repos.portalPages.planOrders(healthSystemId, items, complete);
-  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
+  const planned = await repos.portalPages.planOrders(healthSystemId, pageLoad(items, complete));
+  await repos.portalPages.commit([
+    ...planned.groups.map((group) => group.statements),
+    planned.tracking,
+  ]);
   return planned.report;
 }
 
 async function storeDocuments(repos: Repos, healthSystemId: string, read: PortalDocumentsLoad) {
   const planned = await repos.portalPages.planDocuments(healthSystemId, read);
-  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
+  await repos.portalPages.commit([
+    ...planned.groups.map((group) => group.statements),
+    planned.tracking,
+  ]);
   return planned.report;
 }
 
@@ -492,6 +507,7 @@ async function storeRead(repos: Repos, healthSystemId: string, read: PortalDocum
         documentsCount: planned.documentsCount,
       }),
     ],
+    planned.tracking,
   ]);
   return { read, report: planned.report };
 }

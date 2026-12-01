@@ -73,6 +73,10 @@ export const TRACKED_FHIR_TYPES = [
 
 export const PORTAL_MESSAGE_TYPE = "portal_message";
 export const PORTAL_VISIT_TYPE = "portal_visit";
+/** The portal's list pages (`worker/src/db/repos/portal-pages.ts`), one type each. */
+export const PORTAL_REFERRAL_TYPE = "portal_referral";
+export const PORTAL_ORDER_TYPE = "portal_order";
+export const PORTAL_DOCUMENT_TYPE = "portal_document";
 
 const PLAIN: ItemTypeSpec = { arrival: "item", status: "status" };
 
@@ -81,6 +85,10 @@ export const ITEM_TYPES: ReadonlyMap<string, ItemTypeSpec> = new Map<string, Ite
   ...TRACKED_FHIR_TYPES.map((type): [string, ItemTypeSpec] => [type, PLAIN]),
   [PORTAL_MESSAGE_TYPE, { arrival: "group", status: "unread" }],
   [PORTAL_VISIT_TYPE, PLAIN],
+  [PORTAL_REFERRAL_TYPE, PLAIN],
+  [PORTAL_ORDER_TYPE, PLAIN],
+  // A document's status is the portal's own read flag, as a message's is.
+  [PORTAL_DOCUMENT_TYPE, { arrival: "item", status: "unread" }],
 ]);
 
 export function isTrackedType(type: string): boolean {
