@@ -1514,6 +1514,70 @@ describe("portal secure messages", () => {
     expect(sync).toMatchObject({ lastErrorCode: "portal_session_expired", lastOkAt: null });
   });
 
+  it("re-establishes a session that expired between the visits and the messages, and reads once more", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        threads: [THREAD],
+        loginStatus: "signed_in",
+      },
+    });
+    // The session's lifetime ends after the visits read: the first messages read
+    // bounces, and from then on the session is dead until a sign-in.
+    const expired = new AppError("portal_session_expired", "the session died mid-read", {
+      endpoint: "MessageCenter",
+    });
+    Object.defineProperty(fix.portal, "messagesError", {
+      get: () => {
+        if (fix.portal.calls.loadMessages > 1) return null;
+        fix.portal.alive = false;
+        return expired;
+      },
+    });
+
+    const summary = await portalRun(fix);
+
+    expect(fix.portal.calls.logins).toBe(1);
+    expect(fix.portal.calls.loadMessages).toBe(2);
+    expect(summary.portalMessages).toBe(2);
+    expect(summary.portalErrors).toStrictEqual([]);
+    const [sync] = await syncRepos(fix.ctx).portalMessages.listSync();
+    expect(sync).toMatchObject({ lastErrorCode: null, messages: 2 });
+  });
+
+  it("retries once only, and records a read that still fails where the streak sees it", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        loginStatus: "signed_in",
+        messagesError: new AppError("portal_session_expired", "the session died mid-read"),
+      },
+    });
+    let checks = 0;
+    Object.defineProperty(fix.portal, "alive", {
+      // Alive for the visits read, dead when the messages retry asks, alive once
+      // signed in again: and the read still bounces.
+      get: () => {
+        checks += 1;
+        return checks !== 2;
+      },
+      // Ignored: the sign-in's own `alive = true` is what the getter decides here.
+      set: (_value: boolean) => _value,
+    });
+
+    const summary = await portalRun(fix);
+
+    expect(fix.portal.calls.logins).toBe(1);
+    expect(fix.portal.calls.loadMessages).toBe(2);
+    expect(summary.portalErrors).toStrictEqual(["portal_session_expired"]);
+    const repos = syncRepos(fix.ctx);
+    const [sync] = await repos.portalMessages.listSync();
+    expect(sync).toMatchObject({ lastErrorCode: "portal_session_expired" });
+    await expect(
+      repos.syncFailures.listForSubject(`portal:${fix.healthSystem.healthSystemId}`),
+    ).resolves.toMatchObject([{ check_name: "messages", failures: 1 }]);
+  });
+
   describe("attachments", () => {
     const FILE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
 

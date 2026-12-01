@@ -74,6 +74,18 @@ watching it and every code it asks for is an email to the owner:
   `portal_signin_needs_owner`, and a reconnect card is opened. One press of
   "Sign in now" (which has its reserved attempts) puts it back.
 
+A portal session also has an absolute lifetime (about twelve hours from
+sign-in, inferred from when the failures land), so it can expire between the
+visits read and the Message Center read of the same hourly pass. When the
+messages read comes back `portal_session_expired`, the pass re-establishes the
+session once, under every limit above (the same gate, attempts and code
+spacing), and reads the messages once more. An expiry the second read does not
+cure is on the run's `portalErrors`, and any failed messages read counts towards
+the portal's `messages` streak; the log
+line `portal.messages_failed` names the portal request as a fixed label
+(`endpoint`, never a URL), and `portal.messages_session_retried` says how the
+second read went.
+
 ## Backoff on 429
 
 A rate limit from _any_ health system, or from Google, backs off _every_

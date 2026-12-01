@@ -376,11 +376,68 @@ async function loadPortalVisits(
 
   if ((await repos.healthSystems.get(healthSystemId)) === null) return null;
   await recordVisits(input, healthSystemId, visits);
-  const read = await syncMessages(input, healthSystemId, session, { countFailure: true });
+  const read = await readMessagesOnce(input, healthSystemId, session);
   if (read.ok) input.state.summary.portalMessages += read.messages;
   // Referrals, orders and documents are read later, after every calendar
   // write (`readPortalPages`), on this same session.
   return { healthSystemId, visits, session, messagesCode: read.ok ? null : read.errorCode };
+}
+
+/**
+The Message Center read of a pass, with one second chance.
+
+A portal session has an absolute lifetime (about twelve hours from sign-in,
+inferred from when the failures land), so it can expire between the visits read
+and the messages read of the same pass. That read used to fail with
+`portal_session_expired` and be recorded only on the message sync row. Now an
+expiry there re-establishes the session through `ensureSession` -- the same
+gate, attempt accounting and code limits as any scheduled sign-in, never a
+second one alongside it -- and reads once more. At most once a pass; whatever
+the second read does is what is recorded, and a failure is counted (the
+`messages` streak) and, for an expiry the retry did not cure, put on the run's
+`portalErrors` too: before, an expired session's messages read left no trace
+on the run at all.
+*/
+async function readMessagesOnce(
+  input: PortalPassInput,
+  healthSystemId: string,
+  session: PortalSession,
+): Promise<MessageReadResult> {
+  const first = await syncMessages(input, healthSystemId, session, { countFailure: false });
+  if (first.ok) return first;
+  if (first.errorCode !== "portal_session_expired") {
+    // As before: counted on its own streak, and not a portal error of the run,
+    // whose `portalErrors` say why the portal's visits were not read.
+    await noteSyncFailure(
+      input.ctx,
+      { healthSystemId, portal: true },
+      "messages",
+      first.errorCode,
+      input.deps,
+    );
+    return first;
+  }
+  input.ctx.log.info("portal.messages_session_retry", { healthSystemId });
+  const fresh = await ensureSession(input, healthSystemId);
+  if (fresh === null) {
+    // `ensureSession` has put why on `portalErrors` already; count the read.
+    await noteSyncFailure(
+      input.ctx,
+      { healthSystemId, portal: true },
+      "messages",
+      first.errorCode,
+      input.deps,
+    );
+    return first;
+  }
+  const second = await syncMessages(input, healthSystemId, fresh, { countFailure: true });
+  if (!second.ok) input.state.summary.portalErrors.push(second.errorCode);
+  input.ctx.log.info("portal.messages_session_retried", {
+    healthSystemId,
+    ok: second.ok,
+    ...(!second.ok && { errorCode: second.errorCode }),
+  });
+  return second;
 }
 
 /** The fields of a visit that only its details page carries. */
@@ -640,7 +697,11 @@ export async function syncMessages(
     };
   } catch (error) {
     const code = isAppError(error) ? error.code : "internal";
-    ctx.log.warn("portal.messages_failed", { healthSystemId, ...errorFields(error) });
+    ctx.log.warn("portal.messages_failed", {
+      healthSystemId,
+      ...errorFields(error),
+      endpoint: endpointCodeOf(error),
+    });
     // Its own streak, apart from the visits': the message centre is a whole
     // source for the MCP, and it can stop reading while the visit list is fine.
     if (options.countFailure) {
@@ -662,6 +723,17 @@ export async function syncMessages(
       });
     }
   }
+}
+
+/**
+Which portal request an error came from, as the client's own fixed label
+(`MessageCenter`, `Home`, ...): a short word from this app's vocabulary, never
+a URL or a path. Anything else -- no label, or one that is not a plain word --
+is `other`.
+*/
+function endpointCodeOf(error: unknown): string {
+  const endpoint = isAppError(error) ? error.details?.endpoint : undefined;
+  return typeof endpoint === "string" && /^[A-Za-z]{1,40}$/.test(endpoint) ? endpoint : "other";
 }
 
 /** One health system's second phase: diff and write its calendar events. */
