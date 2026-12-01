@@ -6,6 +6,8 @@
 *.png binary
 *.jpg binary
 *.jpeg binary
+*.tif binary
+*.pdf binary
 *.jar binary
 *.keystore binary
 *.jks binary

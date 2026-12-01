@@ -1,6 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["scripts/*.{ts,mjs}", "test/**/*.test.ts", "test/**/setup.ts"],
+  "entry": [
+    "scripts/*.{ts,mjs}",
+    "test/**/*.test.ts",
+    "test/**/setup.ts",
+    "src/lib/render/index.ts"
+  ],
   "project": [
     "src/**/*.ts",
     "ui/**/*.{ts,vue}",
@@ -10,6 +15,7 @@
   ],
   "ignore": ["src/mcp/jq/vendor/jq.d.wasm.ts"],
   "ignoreDependencies": ["cloudflare", "jq-wasm"],
+  "ignoreBinaries": ["tiffcp", "qpdf", "uv"],
   "vite": { "config": ["vite.config.ts", "vite.sandbox.config.ts"] },
   "vitest": { "config": ["vitest.config.ts"] },
   "wrangler": { "config": ["wrangler.jsonc"] }
