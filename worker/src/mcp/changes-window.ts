@@ -156,11 +156,12 @@ const PAGE_OF_TYPE: ReadonlyMap<string, PortalPageName> = new Map([
   [PORTAL_DOCUMENT_TYPE, "documents"],
 ]);
 
-/** What a page's sync row says when the portal has no such page: never read, not failed. */
-const PAGE_ABSENT_CODES: ReadonlySet<string> = new Set([
-  "portal_page_unsupported",
-  "portal_page_unavailable",
-]);
+/**
+What a page's sync row says when the vendor's portal has no such page: never
+read, not failed. (`portal_page_unavailable`, a page the portal keeps
+answering with a web page, is a failure like any other: a gap.)
+*/
+const PAGE_ABSENT_CODES: ReadonlySet<string> = new Set(["portal_page_unsupported"]);
 
 /** The state of one pair's source: what a pass found, and how old is too old. */
 type Source = Pick<Pair, "read" | "failed" | "lastOkAt" | "staleAfter">;

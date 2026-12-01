@@ -46,6 +46,7 @@ import {
   DetailPace,
   OPEN_EVERYTHING,
   addGap,
+  detailOrder,
   bool,
   calendarDate,
   identitiesOf,
@@ -57,11 +58,10 @@ import {
   own,
   records,
   str,
-  tiebreakOf,
 } from "./pages.ts";
 import { PAGE_NONCE_KEY, PATHS } from "./wire.ts";
 
-import type { DetailPlan, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
+import type { DetailPlan, DetailState, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
 
 export type PortalDocumentKind = "letter" | "document" | "result_scan";
 
@@ -132,6 +132,8 @@ interface ResultSighting {
   scans: number;
   /** This load's details call failed, with this code: storage holds the next try back a day. */
   failure?: string;
+  /** This load's details call is the one that stopped them: a strike (see `portal-pages.ts`). */
+  stopper?: string;
 }
 
 export interface PortalDocumentsLoad extends PageLoad<PortalDocument> {
@@ -162,13 +164,21 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
     author: str(users.get(str(letter, "empId")), "name"),
     department: str(departments.get(str(letter, "depId")), "name"),
   }));
-  // Keyed on the letter's own fields only. Its author and department are
-  // looked up in maps the same answer carries, and a lookup that comes back
-  // blank once must not re-key the letter: they only number twins.
+  // Keyed on the letter's own row only: its date, reason and the raw
+  // department and author ids it carries. Their NAMES come from maps the same
+  // answer carries, and a lookup that comes back blank once must not re-key
+  // it. Twins are numbered unread first, then in the portal's order (stable
+  // pass to pass), so whichever of two identical letters is unread, the same
+  // number is: a swap in the portal's order moves no unread flag.
   const identities = await identitiesOf(
     "let",
-    rows.map(({ letter }) => [str(letter, "dateISO"), str(letter, "reason")]),
-    await Promise.all(rows.map(({ author, department }) => tiebreakOf([department, author]))),
+    rows.map(({ letter }) => [
+      str(letter, "dateISO"),
+      str(letter, "reason"),
+      str(letter, "depId"),
+      str(letter, "empId"),
+    ]),
+    rows.map(({ letter }) => (own(letter, "viewed") === false ? "0" : "1")),
   );
   return rows.map(({ letter, author, department }, index) => {
     const viewed = own(letter, "viewed");
@@ -284,14 +294,13 @@ async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalD
   // read has returned a row's extension blank (and its download-only flag
   // flipped) for one call, so `docExt` and the offer flags are in neither the
   // key nor the twins' numbering (`worker/src/db/portal-page-changes.ts`
-  // `steadyDocument` keeps the last known values instead).
+  // `steadyDocument` keeps the last known values instead). Twins are numbered
+  // unread first, then in the portal's order (stable pass to pass), so a swap
+  // in that order moves no unread flag from one to the other.
   const identities = await identitiesOf(
     "doc",
     entries.map((entry) => [str(entry, "docType"), str(entry, "docDesc"), str(entry, "dateRaw")]),
-    // Never its `new` flag either: see `identitiesOf`.
-    await Promise.all(
-      entries.map((entry) => tiebreakOf([str(entry, "date"), str(entry, "blobCat")])),
-    ),
+    entries.map((entry) => (own(entry, "new") === true ? "0" : "1")),
   );
   return entries.map((entry, index) => myDocument(entry, identities.at(index) ?? ""));
 }
@@ -309,8 +318,6 @@ interface ListedResult {
   /** The organisation's token, for the details call of a non-local result. */
   organizationId: string;
   listDigest: string;
-  /** What tells two same-named results apart, never a read flag: see `identitiesOf`. */
-  tiebreak: string;
 }
 
 /** The answer to `GetList`'s first call, before any "load more". */
@@ -363,7 +370,6 @@ async function listedResult(
       String(bool(result, "isAbnormal")),
       String(unreadComment(result)),
     ]),
-    tiebreak: await tiebreakOf([String(bool(result, "isAbnormal"))]),
   };
 }
 
@@ -491,15 +497,60 @@ interface ScanPass {
   stopped: string | null;
 }
 
-/** Why one listed result is not opened this pass, or null when it should be. */
-async function skipReason(
+/** What opening one result needs. */
+interface ResultOpener {
+  post: PagePost;
+  nonce: () => string;
+  plan: DetailPlan;
+  pace: DetailPace;
+  pass: ScanPass;
+}
+
+/** Open one listed result's details when its state says to, recording the outcome on its sighting. */
+async function openResult(
+  { post, nonce, plan, pace, pass }: ResultOpener,
+  result: ListedResult,
+  sighting: ResultSighting,
+  state: DetailState | "unread",
+): Promise<void> {
+  if (state === "known" || state === "unread") return;
+  const stuck = await plan.stuck(sighting.identity, result.listDigest);
+  if (state === "failed_recently") {
+    pace.failedRecently(stuck);
+    return;
+  }
+  const outcome = await pace.read(
+    async () =>
+      scanDocuments(
+        result,
+        sighting.identity,
+        await post(PATHS.resultDetails, "ResultDetails", {
+          // "" for the portal's own organisation, as its page sends; another
+          // organisation's result is asked for by that organisation's token.
+          organizationID: result.external ? result.organizationId : "",
+          orderKey: result.token,
+          [PAGE_NONCE_KEY]: nonce(),
+        }),
+      ),
+    stuck,
+  );
+  if (!outcome.read) {
+    if (outcome.failure !== null) sighting.failure = outcome.failure;
+    if (outcome.stopper !== undefined) sighting.stopper = outcome.stopper;
+    return;
+  }
+  pass.items.push(...outcome.value);
+  sighting.detailed = true;
+  sighting.scans = outcome.value.length;
+}
+
+/** What to do about one listed result this pass, before the pace is asked. */
+async function stateOf(
   result: ListedResult,
   identity: string,
   plan: DetailPlan,
-): Promise<"unread_not_opened" | "known" | "failed_recently" | null> {
-  if (!result.read) return "unread_not_opened";
-  const state = await plan.state(identity, result.listDigest);
-  return state === "open" ? null : state;
+): Promise<DetailState | "unread"> {
+  return result.read ? plan.state(identity, result.listDigest) : "unread";
 }
 
 async function loadResultScans(
@@ -509,52 +560,38 @@ async function loadResultScans(
   gaps: PageGap[],
 ): Promise<ScanPass> {
   const listed = await listResults(post, gaps);
+  // Keyed on the result's name and type, never its prioritized instant (which
+  // can move when a result is finalised, and would re-key every scan of it):
+  // same-named results are numbered oldest first, so a new one takes the next
+  // number and the others keep theirs.
   const identities = await identitiesOf(
     "res",
-    listed.map((result) => [result.name, result.date ?? "", result.type ?? ""]),
-    listed.map((result) => result.tiebreak),
+    listed.map((result) => [result.name, result.type ?? ""]),
+    listed.map((result) => result.date ?? ""),
   );
   const pass: ScanPass = { items: [], sightings: [], stopped: null };
-  const pace = new DetailPace(plan.pace, gaps, "result_details");
+  const pace = new DetailPace(plan.pace, gaps, "result_details", plan.expired);
+  const states = await Promise.all(
+    listed.map((result, index) => stateOf(result, identities.at(index) ?? "", plan)),
+  );
   for (const [index, result] of listed.entries()) {
-    const identity = identities.at(index) ?? "";
-    const sighting: ResultSighting = {
-      identity,
+    pass.sightings.push({
+      identity: identities.at(index) ?? "",
       listDigest: result.listDigest,
       detailed: false,
       scans: 0,
-    };
-    pass.sightings.push(sighting);
-    const skip = await skipReason(result, identity, plan);
-    if (skip === "known") continue;
-    if (skip === "failed_recently") {
-      pace.failedRecently();
-      continue;
-    }
-    if (skip !== null) {
-      addGap(gaps, "result_details", skip);
-      continue;
-    }
-    const outcome = await pace.read(async () =>
-      scanDocuments(
-        result,
-        identity,
-        await post(PATHS.resultDetails, "ResultDetails", {
-          // "" for the portal's own organisation, as its page sends; another
-          // organisation's result is asked for by that organisation's token.
-          organizationID: result.external ? result.organizationId : "",
-          orderKey: result.token,
-          [PAGE_NONCE_KEY]: nonce(),
-        }),
-      ),
-    );
-    if (!outcome.read) {
-      if (outcome.failure !== null) sighting.failure = outcome.failure;
-      continue;
-    }
-    pass.items.push(...outcome.value);
-    sighting.detailed = true;
-    sighting.scans = outcome.value.length;
+    });
+    if (states.at(index) === "unread") addGap(gaps, "result_details", "unread_not_opened");
+  }
+  // Every result whose last try failed is tried after all the rest.
+  const opener: ResultOpener = { post, nonce, plan, pace, pass };
+  const order = detailOrder(states.map((state) => (state === "unread" ? "known" : state)));
+  for (const index of order) {
+    const result = listed.at(index);
+    const sighting = pass.sightings.at(index);
+    const state = states.at(index);
+    if (result === undefined || sighting === undefined || state === undefined) continue;
+    await openResult(opener, result, sighting, state);
   }
   pass.stopped = pace.stopped;
   return pass;

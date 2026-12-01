@@ -42,6 +42,7 @@ import {
 
 import {
   T0,
+  clock,
   encounter,
   fhirServer,
   organization,
@@ -94,8 +95,10 @@ interface Fixture {
 }
 
 /** A connected health system, a Google account, settings, and an active portal account. */
-async function fixture(options: { portal?: Partial<FakePortal> } = {}): Promise<Fixture> {
-  const ctx = syncCtx();
+async function fixture(
+  options: { portal?: Partial<FakePortal>; now?: () => number } = {},
+): Promise<Fixture> {
+  const ctx = syncCtx(options.now === undefined ? {} : { now: options.now });
   const healthSystem = await seedConnectedHealthSystem(ctx, { host: HOST });
   await seedGoogle(ctx);
   await seedSettings(ctx);
@@ -2057,7 +2060,7 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
     ]);
   });
 
-  it("stops after a page whose details calls were refused", async () => {
+  it("still reads the next pages' lists after one item's details met a 5xx or a timeout", async () => {
     const fix = await fixture({
       portal: {
         visits: [portalVisit({ csn: "csn-1" })],
@@ -2075,14 +2078,43 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
 
     await portalRun(fix);
 
+    expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual([
+      "referrals",
+      "orders",
+      "documents",
+    ]);
+    const repos = syncRepos(fix.ctx);
+    expect(await repos.portalPages.listReferrals(fix.healthSystem.healthSystemId)).toHaveLength(1);
+  });
+
+  it("stops after a page whose details calls the portal refused outright", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages({
+          referrals: {
+            items: [REFERRAL],
+            complete: true,
+            gaps: [{ part: "details", reason: "portal_refused", count: 1 }],
+            requests: 2,
+            stopped: "portal_bot_blocked",
+          },
+        }),
+      },
+    });
+
+    await portalRun(fix);
+
     expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual(["referrals"]);
     const repos = syncRepos(fix.ctx);
     // What the page did read is stored.
     expect(await repos.portalPages.listReferrals(fix.healthSystem.healthSystemId)).toHaveLength(1);
   });
 
-  it("reports a page answered with a web page three passes running as unsupported, then rests it a day", async () => {
+  it("calls a page answered with a web page for three passes and a day failed, then rests it a day", async () => {
+    const time = clock();
     const fix = await fixture({
+      now: time.now,
       portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages({ orders: UNAVAILABLE }) },
     });
     const repos = syncRepos(fix.ctx);
@@ -2091,23 +2123,60 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
       return sync.find((row) => row.page === "orders");
     };
 
+    // Three passes inside an hour: a blip, still only `portal_parse_failed`.
+    await portalRun(fix);
+    await portalRun(fix);
     await portalRun(fix);
     expect(await orders()).toMatchObject({
       lastErrorCode: "portal_parse_failed",
-      unavailableStreak: 1,
+      unavailableStreak: 3,
     });
-    await portalRun(fix);
+    // The run spans a day: unavailable, which coverage calls failed.
+    time.advance(24 * 3600);
     await portalRun(fix);
     expect(await orders()).toMatchObject({
       lastErrorCode: "portal_page_unavailable",
-      unavailableStreak: 3,
+      unavailableStreak: 4,
     });
     const asked = fix.portal.calls.pages.filter((call) => call.page === "orders").length;
 
     // Within the day: not asked again, and the others still are.
+    time.advance(3600);
     await portalRun(fix);
     expect(fix.portal.calls.pages.filter((call) => call.page === "orders")).toHaveLength(asked);
     expect(fix.portal.calls.pages.at(-1)?.page).toBe("documents");
+  });
+
+  it("makes rows that never parse a standing gap after three days, which ends the baseline", async () => {
+    const time = clock();
+    const unparsed = {
+      items: [ORDER],
+      complete: false,
+      gaps: [{ part: "list", reason: "unparsed" as const, count: 1 }],
+      requests: 1,
+    };
+    const fix = await fixture({
+      now: time.now,
+      portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages({ orders: unparsed }) },
+    });
+    const repos = syncRepos(fix.ctx);
+    const tracked = async () => {
+      const { results } = await fix.ctx.db
+        .prepare("SELECT item_type FROM item_tracking WHERE item_type = 'portal_order'")
+        .all();
+      return results.length;
+    };
+
+    await portalRun(fix);
+    expect(await tracked()).toBe(0);
+    time.advance(72 * 3600);
+    await portalRun(fix);
+
+    const sync = await repos.portalPages.listSync();
+    expect(sync.find((row) => row.page === "orders")?.gaps).toStrictEqual([
+      { part: "list", reason: "unparsed_standing", count: 1 },
+    ]);
+    expect(await tracked()).toBe(1);
   });
 
   it("keeps the jar the pages left when they worked, and not when the session died in them", async () => {

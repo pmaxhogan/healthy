@@ -506,7 +506,11 @@ export interface PortalPageSyncRow {
   count: number;
   gaps_json: string;
   documents_count: number | null;
+  short_count: number | null;
+  short_digest: string | null;
+  unparsed_since: number | null;
   unavailable_streak: number;
+  unavailable_since: number | null;
 }
 
 /** `google_health_sync`: one metric's bookkeeping (migration 0022). */

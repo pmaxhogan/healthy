@@ -25,6 +25,7 @@ import {
   addGap,
   bool,
   calendarDate,
+  detailOrder,
   identitiesOf,
   isRecord,
   listComplete,
@@ -38,7 +39,7 @@ import {
 } from "./pages.ts";
 import { PATHS } from "./wire.ts";
 
-import type { DetailPlan, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
+import type { DetailPlan, DetailState, Json, PageGap, PageLoad, PagePost } from "./pages.ts";
 
 /** The referral statuses whose meaning a capture confirmed. Anything else keeps its digits. */
 const REFERRAL_STATUS_WORDS: ReadonlyMap<string, string> = new Map([
@@ -103,6 +104,11 @@ export interface PortalReferral {
   the next attempt back for a day; never stored in the payload.
   */
   detailsError?: string;
+  /**
+  This load's details call is the one the portal refused or failed, which
+  stopped the details: a strike for storage to count. Never stored either.
+  */
+  detailsStopper?: string;
 }
 
 /** A service string: `"12345 - What it is"` -> code and description. */
@@ -155,6 +161,19 @@ const TIEBREAK_FIELDS = LIST_FIELDS.filter(
   (field) => field !== "status" && field !== "statusString",
 );
 
+/**
+The list fields whose change asks for the details again. Not the names on the
+list: a live read has returned a field blank for one call, and a blank name
+must cost neither a details call nor a change (`portal-page-changes.ts`
+`steadyReferral` keeps the last known one).
+*/
+const LIST_DIGEST_FIELDS = LIST_FIELDS.filter(
+  (field) =>
+    field !== "referredByProviderName" &&
+    field !== "referredToProviderName" &&
+    field !== "referredToFacility",
+);
+
 const DIGITS = /^\d{1,12}$/u;
 
 interface ListedReferral {
@@ -183,7 +202,7 @@ async function listed(entries: readonly Json[], visible: boolean): Promise<Liste
     const statusCode = str(entry, "status");
     const referral: PortalReferral = {
       identity: DIGITS.test(number) ? `rfl:${number}` : (fallback.at(index) ?? ""),
-      listDigest: await listDigestOf(LIST_FIELDS.map((field) => str(entry, field))),
+      listDigest: await listDigestOf(LIST_DIGEST_FIELDS.map((field) => str(entry, field))),
       ...(DIGITS.test(number) && { referralNumber: number }),
       statusCode: DIGITS.test(statusCode) ? statusCode : "",
       ...optional("statusText", str(entry, "statusString")),
@@ -259,9 +278,22 @@ export async function loadReferrals(
     requests += 1;
     return post(path, label, body);
   };
-  const pace = new DetailPace(plan.pace, gaps, "details");
-  const items: PortalReferral[] = [];
-  for (const row of rows) items.push(await withPlannedDetails(row, counted, plan, pace));
+  const pace = new DetailPace(plan.pace, gaps, "details", plan.expired);
+  const states = await Promise.all(
+    rows.map(({ referral, token }) =>
+      token === ""
+        ? Promise.resolve<DetailState>("known")
+        : plan.state(referral.identity, referral.listDigest),
+    ),
+  );
+  // In list order, but every one whose last try failed after all the rest.
+  const items: PortalReferral[] = rows.map(({ referral }) => referral);
+  for (const index of detailOrder(states)) {
+    const row = rows.at(index);
+    const state = states.at(index);
+    if (row === undefined || state === undefined) continue;
+    items[index] = await withPlannedDetails(row, state, counted, plan, pace);
+  }
   return {
     items,
     complete: listComplete(gaps),
@@ -274,19 +306,26 @@ export async function loadReferrals(
 /** One listed referral, with its details when the plan and the pace say to read them. */
 async function withPlannedDetails(
   { referral, token }: ListedReferral,
+  state: DetailState,
   post: PagePost,
   plan: DetailPlan,
   pace: DetailPace,
 ): Promise<PortalReferral> {
-  const state = token === "" ? "known" : await plan.state(referral.identity, referral.listDigest);
-  if (state === "failed_recently") pace.failedRecently();
-  if (state !== "open") return referral;
-  const outcome = await pace.read(async () =>
-    withDetails(
-      referral,
-      await post(PATHS.referralDetails, "ReferralDetails", { RflId: token, GetFullRFL: true }),
-    ),
+  if (state === "known") return referral;
+  const stuck = await plan.stuck(referral.identity, referral.listDigest);
+  if (state === "failed_recently") {
+    pace.failedRecently(stuck);
+    return referral;
+  }
+  const outcome = await pace.read(
+    async () =>
+      withDetails(
+        referral,
+        await post(PATHS.referralDetails, "ReferralDetails", { RflId: token, GetFullRFL: true }),
+      ),
+    stuck,
   );
   if (outcome.read) return outcome.value;
+  if (outcome.stopper !== undefined) return { ...referral, detailsStopper: outcome.stopper };
   return outcome.failure === null ? referral : { ...referral, detailsError: outcome.failure };
 }

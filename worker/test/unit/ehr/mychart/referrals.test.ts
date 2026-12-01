@@ -156,6 +156,7 @@ describe("loadReferrals: the details", () => {
     const seen: string[] = [];
     const load = await loadReferrals(fakePost(state), {
       pace: Infinity,
+      stuck: () => Promise.resolve(false),
       state: (identity) => {
         seen.push(identity);
         return Promise.resolve(identity === `rfl:${referralNumber(1)}` ? "known" : "open");
@@ -203,6 +204,7 @@ describe("loadReferrals: the details", () => {
     const failing = new Set([`rfl:${referralNumber(1)}`, `rfl:${referralNumber(2)}`]);
     const load = await loadReferrals(fakePost(state), {
       pace: 1,
+      stuck: () => Promise.resolve(false),
       state: (identity) => Promise.resolve(failing.has(identity) ? "failed_recently" : "open"),
     });
     expect(callsTo(state, PATHS.referralDetails).map((call) => call.body.RflId)).toEqual([
@@ -250,6 +252,59 @@ describe("loadReferrals: the details", () => {
     failPath(state, PATHS.referralDetails, sessionExpired(), 1);
     const load = await loadReferrals(fakePost(state));
     expect(load.stopped).toBe("portal_session_expired");
+    expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
+  });
+
+  it("opens a referral whose last try failed only after every one that never failed", async () => {
+    const state = referralsState([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    await loadReferrals(fakePost(state), {
+      pace: Infinity,
+      stuck: () => Promise.resolve(false),
+      state: (identity) =>
+        Promise.resolve(identity === `rfl:${referralNumber(1)}` ? "retry" : "open"),
+    });
+    expect(callsTo(state, PATHS.referralDetails).map((call) => call.body.RflId)).toEqual([
+      referralToken(2),
+      referralToken(3),
+      referralToken(1),
+    ]);
+  });
+
+  it("marks the referral whose details call stopped the details, for a strike", async () => {
+    const state = referralsState([{ n: 1 }, { n: 2 }]);
+    failPath(state, PATHS.referralDetails, new AppError("portal_unreachable", "synthetic"), 1);
+    const load = await loadReferrals(fakePost(state));
+    expect(load.items.map((item) => item.detailsStopper)).toEqual([
+      "portal_unreachable",
+      undefined,
+    ]);
+    expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
+  });
+
+  it("calls a failing referral's gap stuck once the plan says it has failed for days", async () => {
+    const state = referralsState([{ n: 1 }]);
+    failPath(state, PATHS.referralDetails, parseFailure(), 1);
+    const load = await loadReferrals(fakePost(state), {
+      ...OPEN_EVERYTHING,
+      stuck: () => Promise.resolve(true),
+    });
+    expect(load.gaps).toEqual([{ part: "details", reason: "details_stuck", count: 1 }]);
+  });
+
+  it("stops the details when the pass's time is spent, holding nothing back", async () => {
+    const state = referralsState([{ n: 1 }, { n: 2 }]);
+    let spent = false;
+    const post = fakePost(state);
+    const load = await loadReferrals(
+      (path, label, body) => {
+        spent = true;
+        return post(path, label, body);
+      },
+      { ...OPEN_EVERYTHING, expired: () => spent },
+    );
+    // The list call spent it: no details call at all.
+    expect(callsTo(state, PATHS.referralDetails)).toHaveLength(0);
+    expect(load.gaps).toEqual([{ part: "details", reason: "pass_deadline", count: 2 }]);
     expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
   });
 

@@ -381,12 +381,15 @@ exclusive.
   One read in the portal (unread to read) is not reported.
 - `no_longer_listed` / `reappeared`: a portal message, a future visit, a
   referral, an upcoming order or a portal document the portal stopped listing,
-  or listed again (a My Documents item only once two complete reads agree; see
+  or listed again (a portal page item only once two complete reads agree; see
   the portal pages section). FHIR removals are not detected (a resource that
   disappears upstream simply expires from the cache).
 - A portal page item's `updated` is a keyed digest of the parsed item without
-  the portal's per-session tokens (a document's fetch handles), a referral's
-  list bookkeeping, or a document's read flag (that is its status).
+  what is not a change to it: the portal's per-session tokens (a document's
+  fetch handles), a referral's list bookkeeping, `detailed` flag and the
+  portal-wide `authorizationVisible`, a document's read flag (that is its
+  status), its offer (extension, download-only, preview-only) and `external`.
+  A field one read leaves blank keeps its stored value.
 
 **The answer** carries the usual `coverage`, `warnings`, `total`, `truncated`
 and `generatedAt`, plus:
@@ -521,15 +524,18 @@ newly connected health system, and for any source added later. "Whole" means:
   inbox does not end the baseline, so what it missed is not reported as new
   later. If a linked organisation's back catalogue later appears (its summary
   starts arriving), those messages are reported as new, once.
-- a referrals, upcoming-orders or documents read that saw its whole list and
-  has no gap but a standing one: `unread_not_opened` (a test result the
-  portal marks unread is never opened, for as long as it stays unread) or
-  `absence_unconfirmed`. A referral's details or a result's scans still to be
-  read (`backfill_pending`, `details_failed`, `session_ended`,
-  `portal_refused`) keep the type in baseline, so the backlog the first passes
-  drain is registered silently instead of being reported as `updated`
-  referrals and `new` result scans. A scan found later, when the owner reads a
-  result that was unread, is reported as new.
+- a referrals, upcoming-orders or documents read whose every gap is a
+  standing one: `unread_not_opened` (a test result the portal marks unread is
+  never opened, for as long as it stays unread), `absence_unconfirmed`, and
+  the two a problem becomes after three days on the same items,
+  `details_stuck` and `unparsed_standing` (still shown as problems, but one
+  referral that never parses must not keep its whole type untracked). A
+  referral's details or a result's scans still to be read
+  (`backfill_pending`, a fresh `details_failed`, `session_ended`,
+  `portal_refused`, `pass_deadline`) keep the type in baseline, so the
+  backlog the first passes drain is registered silently instead of being
+  reported as `updated` referrals and `new` result scans. A scan found later,
+  when the owner reads a result that was unread, is reported as new.
 
 Until a pair's baseline ends, nothing of it is reported (its `trackingSince`
 is null in `exceptions` and `changes_window_before_tracking` says so).
@@ -999,20 +1005,28 @@ How the pass stops asking:
 
 - Every page request has a 20-second deadline (the bound every retried
   upstream call here gets per attempt), headers and body alike; a portal that
-  does not answer in time is `portal_unreachable`.
-- A refusal or failure of the portal itself (`portal_bot_blocked` - a 403, a
-  429, a challenge page - `portal_unreachable`, or the session gone) stops the
-  pass for that health system: no later page and no later details call is made,
-  and nothing it did not get to is held back (`portal_refused` /
-  `session_ended`). A pass whose messages read ended on one of those codes asks
-  for no page at all.
+  does not answer in time is `portal_unreachable`. The three pages together get
+  90 seconds per health system; details not reached in time are
+  `pass_deadline`, a page not started is simply read next pass.
+- A refusal (`portal_bot_blocked`: a 403, a 429, a challenge page) or a dead
+  session stops the pass for that health system at once: no later page and no
+  later details call. A page that fails outright on a 5xx or a timeout does
+  too (the portal is down). One item's details call meeting a 5xx or a
+  timeout stops only that page's remaining details calls (`portal_refused`);
+  the next pages' lists are still read. Nothing it did not get to is held back.
+- The item whose call stopped the details gets a strike. Next pass it is tried
+  after every item never tried; a second strike in a row holds it back a day,
+  like an item whose own details fail to parse. So one item that always fails
+  can never stop the rest of the queue, or the other pages.
+- A pass whose messages read ended on a refusal, a 5xx, a timeout or a dead
+  session asks for no page at all.
 - A page the portal answers with a web page (or a non-200 status) where its JSON
-  belongs is `failed` (`portal_parse_failed`) the first two passes in a row; the
-  third makes it `unsupported` (`portal_page_unavailable` on the sync row), and
-  it is then asked again only once a day. Three, because a maintenance page can
-  span two hourly passes, and a page a portal does not offer answers that way
-  for days. One part of the documents page answering so is that part's
-  `part_unavailable` gap, not the page's.
+  belongs is `failed` (`portal_parse_failed`). Once that has gone on for at
+  least three passes AND at least a day, it is `failed` with
+  `portal_page_unavailable` and asked again only once a day - never
+  `unsupported`, which is kept for a vendor whose portal has no such page, so
+  `get_changes` keeps warning about the gap. One part of the documents page
+  answering so is that part's `part_unavailable` gap, not the page's.
 - The session's cookie jar is saved afterwards only when some page answered and
   nothing said the session was gone.
 
@@ -1050,35 +1064,45 @@ Three rules shape what is there:
   `unread_not_opened`, until the owner reads it in the portal. Results are
   opened fifteen a pass; the rest wait as `backfill_pending`.
 - **My Documents is read to the end, and trusted only so far.** The portal
-  hands it out 25 at a time, keeping the position in the session; the pass asks
-  for more until a page is short. Because the position is the session's, a
-  second read on the same session (the next pass, or an MCP-started sync
-  running alongside) can move it under this one - and whether asking for the
-  first page again resets it has not been observed. So: a page that repeats a
-  row an earlier page of the same read gave, or a row twice in one page, makes
-  the part `part_failed`; a read a page (25) or more shorter than the last
-  complete read, or empty where that read was not, is `shorter_than_last` (not
-  expected) and flags nothing; and a document an ordinary complete read did not
-  return is marked no longer listed only when the next complete read agrees
-  (`absence_unconfirmed`, expected, meanwhile). A genuine removal of 25 or more
-  documents at once therefore stays a visible `shorter_than_last` gap rather
-  than being trusted.
+  hands it out 25 at a time, keeping the position in the session (a live check
+  confirmed asking for the first page resets it, and that one position is
+  shared by everything reading that session); the pass asks for more until a
+  page is short. A page that repeats a row an earlier page of the same read
+  gave, or a row twice in one page, makes the part `part_failed`. A read a page
+  (25) or more shorter than the last complete read, or empty where that read
+  was not, is `shorter_than_last` and flags nothing - unless the read before it
+  was short in exactly the same way (the same count, the same documents): two
+  reads that agree are taken as the list's truth.
+- **No row is flagged missing on one read.** On all three pages, an item a
+  complete read did not return is marked no longer listed only when the next
+  complete read agrees (`absence_unconfirmed`, expected, meanwhile); one that
+  comes back in between is never flagged.
 - **A details call that fails is held back a day** for that list entry, so a
   few that always fail cannot use up every pass; they count as
-  `details_failed` meanwhile. Only the item's own failure is: a refusal of the
-  portal stops the pass instead (above).
+  `details_failed` meanwhile, and `details_stuck` once they have failed (unread
+  since) for three days. Only the item's own failure is: a refusal or a
+  failure of the portal is a strike instead (above).
 - **The portal's fetch handles are kept apart.** A document's per-session
   tokens (what a later download needs) are sealed beside the item, outside its
-  content hash, and replaced on every read that names different ones. Two items
-  identical in what identifies them are numbered by the rest of their content
-  (never by a read flag), so identities do not swap between sessions; only
-  twins identical in that too fall back to the portal's own order.
+  content hash, and replaced on every read that names different ones.
+- **Identity is the item's own row.** A document is its type, description and
+  date; a letter its date, reason and the raw department and author ids; an
+  order its name and date; a test result (whose scans are numbered under it)
+  its name and type, same-named results numbered oldest first; a referral its
+  number. Never a name looked up in a map the same answer carries, never how
+  the portal offers a file, never anything that changes over an item's life.
+  Identical twins are numbered unread first, then in the portal's order
+  (stable pass to pass), so a swap in that order never moves an unread flag.
 - **One blank read is not a change.** A live read has returned a My Documents
   row with its extension blank and its download-only flag flipped for one
-  call. So an item's identity never includes a field like that (a document's
-  extension or offer flags, a letter's author or department, an order's
-  clinician or organisation: all looked up or presentational), and a read that
-  leaves one blank keeps the stored value: no rewrite, no `updated`.
+  call. A field a read leaves blank where the stored copy has a value keeps the
+  stored value: a document's extension and offer flags, a letter's author and
+  department, an order's clinician, category and organisation (a blank
+  organisation lookup reads as local, so the order stays another
+  organisation's), a referral's names, a scan's `external`. No rewrite, no
+  `updated`. Change digests also leave out what is not a change to the item: a
+  referral's `detailed` and the portal-wide `authorizationVisible`, a
+  document's read flag (its status), offer and `external`.
 - **Another organisation's items are kept, never flagged missing.** An order
   or a result scan another organisation linked to the chart placed is marked
   `firstParty: false` with `via`, as messages are.
@@ -1090,12 +1114,33 @@ each coverage entry its `trackingSince`; see
 
 Every gap the last read recorded is a warning,
 `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever
-the status, and the same gaps are the coverage entry's `parts` (each with a
-plain `meaning` and `expected: true` for a standing limitation such as
-`unread_not_opened` or `backfill_pending`). `coverage` is `portal_referrals` /
-`portal_orders` / `portal_documents` per health system, in the usual
-vocabulary: `not_applicable` (`reason: no_portal`) for a health system with
-no portal, `unsupported` for a portal without the page.
+the status, and the same gaps are the coverage entry's `parts`, each with a
+plain `meaning`, `expected` (a known limitation of the portal, not a fault) and,
+for a problem that has lasted three days on the same items, `standing: true`
+(still a problem, but no longer holding change tracking's baseline):
+
+| Reason                | Meaning                                                                            | expected | standing |
+| --------------------- | ---------------------------------------------------------------------------------- | -------- | -------- |
+| `unparsed`            | Rows the portal sent that could not be read; the list is not complete.             | no       |          |
+| `unparsed_standing`   | The same, in every read for three days or more.                                    | no       | yes      |
+| `part_failed`         | A part could not be read at all, or its paging repeated rows.                      | no       |          |
+| `part_unavailable`    | A part answered with a web page where its data belongs.                            | no       |          |
+| `paging_unverified`   | The list may go on past what was read.                                             | no       |          |
+| `shorter_than_last`   | My Documents a page or more shorter than the last complete read (first time).      | no       |          |
+| `absence_unconfirmed` | Rows missing from a complete read, flagged only if the next complete read agrees.  | yes      |          |
+| `details_failed`      | Items whose details failed; each keeps what was stored, tried again a day later.   | no       |          |
+| `details_stuck`       | The same, for items failing (unread since) for three days or more.                 | no       | yes      |
+| `session_ended`       | The session ended while details were being read; the rest wait a pass.             | no       |          |
+| `portal_refused`      | The portal refused or failed a details call; this page's details stopped.          | no       |          |
+| `pass_deadline`       | The pass ran out of time for this health system before these details.              | no       |          |
+| `backfill_pending`    | Details waiting their turn at the pace (10 referrals, 15 results a pass).          | yes      |          |
+| `unread_not_opened`   | Test results the portal marks unread are never opened, so their scans are unknown. | yes      |          |
+
+`coverage` is `portal_referrals` / `portal_orders` / `portal_documents` per
+health system, in the usual vocabulary: `not_applicable` (`reason:
+no_portal`) for a health system with no portal, `unsupported` for a vendor
+whose portal has no such page, `failed` with `portal_page_unavailable` for a
+page this portal kept answering with a web page for a day.
 
 **Prior authorization.** The portal shows no insurance authorization status
 on a referral: on every portal read so far the referral's details carry an

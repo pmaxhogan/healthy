@@ -50,11 +50,19 @@ Why part of a page is not in a load. A fixed vocabulary, stored and served as is
    session whose paging position did not reset looks exactly like. Nothing in
    it is flagged missing; the list is not complete.
  - `details_failed`: an item's details call failed; it keeps what was stored.
+ - `details_stuck`: the same, for an item whose details have failed (and not
+   been read since) for three days or more: a standing problem, still shown,
+   that no longer holds its type in change-tracking baseline.
  - `session_ended`: the session ended while details were being read; the rest
    are read on a later pass.
  - `portal_refused`: the portal refused or failed a details call (a 403, a
-   429, a 5xx, a timeout), so this pass stopped calling it; the rest are read
-   on a later pass, with no hold-back.
+   429, a 5xx, a timeout), so this pass stopped this page's details calls; the
+   rest are read on a later pass, with no hold-back.
+ - `pass_deadline`: the pass's time for this health system's pages ran out
+   before these details were read; the rest are read on a later pass.
+ - `unparsed_standing`: rows the reader could not parse, in every read for
+   three days or more: a standing problem, still shown, that no longer holds
+   its type in change-tracking baseline. The list is still not complete.
  - `backfill_pending`: details not read yet because each pass reads only so
    many (a pace, not a cap: every one is eventually read).
  - `unread_not_opened`: a test result the portal still marks unread is never
@@ -71,8 +79,11 @@ export type PageGapReason =
   | "paging_unverified"
   | "shorter_than_last"
   | "details_failed"
+  | "details_stuck"
   | "session_ended"
   | "portal_refused"
+  | "pass_deadline"
+  | "unparsed_standing"
   | "backfill_pending"
   | "unread_not_opened"
   | "absence_unconfirmed";
@@ -85,8 +96,11 @@ export const PAGE_GAP_REASONS: readonly PageGapReason[] = [
   "paging_unverified",
   "shorter_than_last",
   "details_failed",
+  "details_stuck",
   "session_ended",
   "portal_refused",
+  "pass_deadline",
+  "unparsed_standing",
   "backfill_pending",
   "unread_not_opened",
   "absence_unconfirmed",
@@ -95,6 +109,7 @@ export const PAGE_GAP_REASONS: readonly PageGapReason[] = [
 /** The reasons that leave the list itself unproven, so nothing may be marked missing. */
 const LIST_GAP_REASONS: ReadonlySet<PageGapReason> = new Set([
   "unparsed",
+  "unparsed_standing",
   "part_failed",
   "part_unavailable",
   "paging_unverified",
@@ -116,9 +131,9 @@ export interface PageLoad<T> {
   /** Portal requests this load made, for the log line. */
   requests: number;
   /**
-  The error code that stopped this load's details calls, when the session
-  ended or the portal refused (`stopsThePass`): the caller makes no further
-  call to this portal in this pass.
+  The error code that stopped this load's details calls (`stopsDetails`).
+  When it also stops the pass (`stopsThePass`: a refusal, or the session
+  gone) the caller makes no further call to this portal in this pass.
   */
   stopped?: string;
 }
@@ -132,8 +147,11 @@ What storage says about one item's details:
    ahead of the rest, would spend every pass's pace and the rest would never be
    opened -- but still reported as `details_failed`.
  - `open`: never read for this list entry (new, or the entry changed).
+ - `retry`: to be opened, but its last try failed (or the portal stopped the
+   pass on it). Tried after every `open` one, so one that always fails cannot
+   use up a pass's pace, or stop its details, ahead of the rest.
 */
-type DetailState = "known" | "failed_recently" | "open";
+export type DetailState = "known" | "failed_recently" | "open" | "retry";
 
 /**
 Which items' details are already stored, so a pass opens only what is new or
@@ -142,18 +160,43 @@ details are read again.
 */
 export interface DetailPlan {
   state(identity: string, listDigest: string): Promise<DetailState>;
+  /**
+  True when this entry's details have failed, and not been read since, for
+  long enough that its gap is a standing one (`details_stuck`).
+  */
+  stuck(identity: string, listDigest: string): Promise<boolean>;
   /** Details calls one load may make. A pace: the rest are read next pass. */
   pace: number;
+  /** True once the pass's time is spent: no further details call is made. */
+  expired?: (() => boolean) | undefined;
 }
 
 /** A plan that knows nothing and opens everything: what a test or a one-off read uses. */
 export const OPEN_EVERYTHING: DetailPlan = {
   state: () => Promise.resolve("open"),
+  stuck: () => Promise.resolve(false),
   pace: Infinity,
 };
 
-/** How one paced details call went: its value, or the stable code of its failure. */
-export type DetailOutcome<T> = { read: true; value: T } | { read: false; failure: string | null };
+/**
+How one paced details call went: its value, or why not. `failure` is the
+item's own error code (held back a day); `stopper` the code of a call that
+stopped the details (a strike, see `worker/src/db/repos/portal-pages.ts`).
+*/
+export type DetailOutcome<T> =
+  { read: true; value: T } | { read: false; failure: string | null; stopper?: string };
+
+/**
+The order to open details in: every row whose state is not `retry` first, in
+list order, then the `retry` ones, in list order.
+*/
+export function detailOrder(states: readonly DetailState[]): number[] {
+  const indices = states.map((_, index) => index);
+  return [
+    ...indices.filter((index) => states[index] !== "retry"),
+    ...indices.filter((index) => states[index] === "retry"),
+  ];
+}
 
 /** POST one JSON endpoint and hand back its parsed body. */
 export type PagePost = (path: string, label: string, body: unknown) => Promise<unknown>;
@@ -310,23 +353,32 @@ function sessionGone(code: string): boolean {
 }
 
 /**
-A failure after which this pass makes no further call to the portal: the
-session is gone, or the portal refused (`portal_bot_blocked`: a 403, a 429 or
-a challenge page) or failed (`portal_unreachable`: a 5xx, a transport failure
-or a timeout). Calling on would only spend the portal's patience, and holding
-the rest back a day for the portal's own bad minute would park items that
-never failed.
+A failure after which this pass makes no further call to the portal at all:
+the session is gone, or the portal refused us (`portal_bot_blocked`: a 403, a
+429 or a challenge page). Calling on would only spend the portal's patience.
 */
 export function stopsThePass(code: string): boolean {
-  return sessionGone(code) || code === "portal_bot_blocked" || code === "portal_unreachable";
+  return sessionGone(code) || code === "portal_bot_blocked";
+}
+
+/**
+A failure after which this page makes no further details call this pass: any
+of `stopsThePass`, or the portal failing (`portal_unreachable`: a 5xx, a
+transport failure or a timeout). Holding the rest back a day for the portal's
+own bad minute would park items that never failed; the one that met it gets a
+strike instead (`worker/src/db/repos/portal-pages.ts`).
+*/
+export function stopsDetails(code: string): boolean {
+  return stopsThePass(code) || code === "portal_unreachable";
 }
 
 /**
 The details calls of one load, at the plan's pace. Each `read` either makes the
 call or records why not, as a gap on `part`: the pace is spent
-(`backfill_pending`), the session ended (`session_ended`) or the portal refused
-(`portal_refused`) -- on this call or an earlier one -- or the call itself failed
-(`details_failed`).
+(`backfill_pending`), the pass's time is spent (`pass_deadline`), the session
+ended (`session_ended`) or the portal refused or failed (`portal_refused`) --
+on this call or an earlier one -- or the call itself failed (`details_failed`,
+or `details_stuck` for an item that has been failing for days).
 */
 export class DetailPace {
   private budget: number;
@@ -337,6 +389,7 @@ export class DetailPace {
     pace: number,
     private readonly gaps: PageGap[],
     private readonly part: string,
+    private readonly expired: () => boolean = () => false,
   ) {
     this.budget = pace;
   }
@@ -348,10 +401,10 @@ export class DetailPace {
   /**
   Make one details call, or say why not. `failure` is the call's own error
   code, for storage to hold the item back a day; null when the call was not
-  made (the pace was spent, or the pass had stopped) or when it is what
-  stopped the pass -- the item did nothing wrong.
+  made (the pace or the time was spent, or the details had stopped) or when it
+  is what stopped them -- that call's code is `stopper` instead.
   */
-  async read<T>(call: () => Promise<T>): Promise<DetailOutcome<T>> {
+  async read<T>(call: () => Promise<T>, stuck = false): Promise<DetailOutcome<T>> {
     if (this.stopped !== null) {
       addGap(this.gaps, this.part, this.stoppedReason());
       return { read: false, failure: null };
@@ -360,23 +413,27 @@ export class DetailPace {
       addGap(this.gaps, this.part, "backfill_pending");
       return { read: false, failure: null };
     }
+    if (this.expired()) {
+      addGap(this.gaps, this.part, "pass_deadline");
+      return { read: false, failure: null };
+    }
     this.budget -= 1;
     try {
       return { read: true, value: await call() };
     } catch (error) {
       const code = isAppError(error) ? error.code : "internal";
-      if (stopsThePass(code)) {
+      if (stopsDetails(code)) {
         this.stopped = code;
         addGap(this.gaps, this.part, this.stoppedReason());
-        return { read: false, failure: null };
+        return { read: false, failure: null, stopper: code };
       }
-      addGap(this.gaps, this.part, "details_failed");
+      addGap(this.gaps, this.part, stuck ? "details_stuck" : "details_failed");
       return { read: false, failure: code };
     }
   }
 
   /** An item skipped because its details failed within the last day: still a gap. */
-  failedRecently(): void {
-    addGap(this.gaps, this.part, "details_failed");
+  failedRecently(stuck = false): void {
+    addGap(this.gaps, this.part, stuck ? "details_stuck" : "details_failed");
   }
 }

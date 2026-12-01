@@ -111,6 +111,16 @@ describe("loadUpcomingOrders", () => {
     expect(new Set(first.items.map((item) => item.identity)).size).toBe(2);
   });
 
+  it("keys an order on its own row, so a blank category or organisation lookup does not re-key it", async () => {
+    const before = await load([{ key: "o1", name: "Example panel", group: "Lab" }]).result;
+    const blank = load([{ key: "o1", name: "Example panel", group: "Lab" }]);
+    const answer = blank.state.answers.get(PATHS.healthUpkeep) as Record<string, unknown>;
+    answer.upcomingOrderGroups = {};
+    const after = await blank.result;
+    expect(after.items[0]?.identity).toBe(before.items[0]?.identity);
+    expect(after.items[0]).not.toHaveProperty("category");
+  });
+
   it("an empty upcomingOrders object is a complete load of nothing", async () => {
     const { result } = load([]);
     expect(await result).toMatchObject({ items: [], complete: true, gaps: [], requests: 1 });

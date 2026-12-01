@@ -318,7 +318,7 @@ describe("get_portal_documents", () => {
 });
 
 describe("coverage of the portal pages", () => {
-  it("calls a page the portal keeps answering with a web page unsupported, not failed", async () => {
+  it("calls a page the portal keeps answering with a web page failed, never unsupported", async () => {
     world.state.pageSync = [
       pageSync(HEALTH_SYSTEM_A, "orders", NOW - 600, {
         lastErrorCode: "portal_page_unavailable",
@@ -330,9 +330,9 @@ describe("coverage of the portal pages", () => {
 
     expect(answer.coverage?.[0]).toMatchObject({
       healthSystemId: HEALTH_SYSTEM_A,
-      status: "unsupported",
+      status: "failed",
+      errorCode: "portal_page_unavailable",
     });
-    expect(answer.coverage?.[0]).not.toHaveProperty("errorCode");
   });
 
   it("explains every gap reason a read can record", async () => {

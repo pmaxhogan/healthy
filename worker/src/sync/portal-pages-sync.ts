@@ -10,14 +10,20 @@ that marks anything read (see `worker/src/ehr/mychart/documents.ts`).
 
 ### When it stops asking
 
-Every page request is bounded (`ATTEMPT_TIMEOUT_MS`, as `portal_unreachable`).
-A refusal or a failure of the portal itself (`stopsThePass`: a 403, a 429, a
-5xx, a timeout, or the session gone) stops the pass for this health system
-there: no later page, and no later details call, is made. A pass whose
-messages read ended on one of those codes makes no page request at all. And a
-page the portal has answered with a web page where its JSON belongs
-`PAGE_UNAVAILABLE_AFTER` passes in a row is reported unsupported and asked
-again only once a day.
+Every page request is bounded (`ATTEMPT_TIMEOUT_MS`, as `portal_unreachable`),
+and the three pages together are bounded per health system
+(`PAGE_PASS_SECONDS`). A refusal (`portal_bot_blocked`: a 403, a 429, a
+challenge page) or a dead session stops the pass for this health system at
+once: no later page, no later details call. A page that fails outright on a
+5xx or a timeout does too (the portal is down). But one item's details call
+meeting a 5xx or a timeout stops only that page's remaining details calls:
+the next pages' lists are still read, and that item gets a strike (two in a
+row: held back a day; `worker/src/db/repos/portal-pages.ts`), and is tried
+after every never-tried item next pass. A pass whose messages read ended on a
+refusal, a 5xx, a timeout or a dead session makes no page request at all. A
+page the portal answers with a web page where its JSON belongs for a run of
+three passes spanning a day is `failed` with `portal_page_unavailable` and
+asked again only once a day.
 
 ### The jar
 
@@ -50,8 +56,9 @@ import {
   PAGE_UNAVAILABLE_CODE,
   PAGE_UNAVAILABLE_PROBE_SECONDS,
   PAGE_UNSUPPORTED_CODE,
+  STANDING_AFTER_SECONDS,
 } from "../db/repos/portal-pages.ts";
-import { isPageUnavailable, stopsThePass } from "../ehr/mychart/index.ts";
+import { isPageUnavailable, stopsDetails, stopsThePass } from "../ehr/mychart/index.ts";
 import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 
@@ -67,12 +74,26 @@ export const REFERRAL_DETAILS_PER_PASS = 10;
 /** Test-result details one pass may open, likewise. */
 export const RESULT_DETAILS_PER_PASS = 15;
 
+/**
+The time one health system's three pages may take in one pass. A steady pass
+is about a dozen requests of a second or two each; 90 seconds is that several
+times over, and caps a slow portal that keeps answering (every request is
+bounded on its own, at 20 seconds) at a minute and a half plus the one request
+in flight. What is not reached is read next pass: details as `pass_deadline`,
+a page not started not at all (its sync row says when it was last read).
+*/
+const PAGE_PASS_SECONDS = 90;
+
 /** One page's read, and the statements that store it. */
 interface PageRead {
   load: PageLoad<unknown>;
   planned: PlannedItems;
   /** The documents page's My Documents count, for the sync row (see `planDocuments`). */
   documentsCount?: number | null;
+  /** The documents page's short read waiting for a second to agree (see `planDocuments`). */
+  short?: { count: number; digest: string } | null;
+  /** When this run of reads with unparseable rows began (see `standUnparsed`). */
+  unparsedSince: number | null;
 }
 
 /** What one page's pass did. Counts and a stable code only. */
@@ -109,7 +130,7 @@ async function readPage(
       ]);
       return { page, ok: false, errorCode: PAGE_UNSUPPORTED_CODE };
     }
-    const { load, planned, documentsCount } = await read();
+    const { load, planned, documentsCount, short, unparsedSince } = await read();
     // Each item's group carries its change-registry statements ahead of its
     // own write; the sync row follows the items, and the registry's tracking
     // row -- which ends the type's baseline -- comes LAST, so it never
@@ -123,6 +144,8 @@ async function readPage(
           count: load.items.length,
           gaps: load.gaps,
           ...(documentsCount !== undefined && { documentsCount }),
+          ...(short !== undefined && { short }),
+          unparsedSince,
         }),
       ],
       planned.tracking,
@@ -179,16 +202,102 @@ function restingUnavailable(sync: PortalPageSync | undefined, now: number): bool
   );
 }
 
-/** The code that ends this pass's page reads after one page's result, or null to go on. */
+/**
+The code that ends this pass's page reads after one page's result, or null to
+go on. A page that failed outright ends them on a refusal, a dead session or
+the portal failing (it is down). A page whose DETAILS stopped ends them only
+on a refusal or a dead session: one item's details meeting a 5xx or a timeout
+stop that page's details, and the next pages' lists are still read.
+*/
 function stopCodeOf(result: PageReadResult): string | null {
-  if (!result.ok) return stopsThePass(result.errorCode) ? result.errorCode : null;
-  return result.stopped ?? null;
+  if (!result.ok) return stopsDetails(result.errorCode) ? result.errorCode : null;
+  return result.stopped !== undefined && stopsThePass(result.stopped) ? result.stopped : null;
+}
+
+/**
+Rows the reader could not parse in every read for `STANDING_AFTER_SECONDS`
+become a standing gap (`unparsed_standing`): still not complete, still shown,
+but no longer holding the type's baseline. Renames the load's gaps in place,
+before it is planned; returns when this run began (null when there is none).
+*/
+function standUnparsed(
+  load: PageLoad<unknown>,
+  sync: PortalPageSync | undefined,
+  now: number,
+): number | null {
+  if (load.gaps.every((gap) => gap.reason !== "unparsed")) return null;
+  const since = sync?.unparsedSince ?? now;
+  if (now - since >= STANDING_AFTER_SECONDS) {
+    for (const gap of load.gaps) if (gap.reason === "unparsed") gap.reason = "unparsed_standing";
+  }
+  return since;
 }
 
 const SESSION_GONE: ReadonlySet<string> = new Set([
   "portal_session_expired",
   "portal_2fa_required",
 ]);
+
+/** Each page and how to read it this pass; null for a page this vendor's portal does not have. */
+function pageReaders(
+  input: MessageSyncInput,
+  healthSystemId: string,
+  session: PortalSession,
+  synced: ReadonlyMap<PortalPage, PortalPageSync>,
+  expired: () => boolean,
+): [PortalPage, (() => Promise<PageRead>) | null][] {
+  const { ctx, repos } = input;
+  const pages = repos.portalPages;
+  const { loadReferrals, loadUpcomingOrders, loadPortalDocuments } = session.client;
+  return [
+    [
+      "referrals",
+      loadReferrals === undefined
+        ? null
+        : async () => {
+            const plan = await pages.referralDetailPlan(healthSystemId, REFERRAL_DETAILS_PER_PASS);
+            const load = await loadReferrals({ ...plan, expired });
+            const unparsedSince = standUnparsed(load, synced.get("referrals"), ctx.now());
+            return {
+              load,
+              planned: await pages.planReferrals(healthSystemId, load),
+              unparsedSince,
+            };
+          },
+    ],
+    [
+      "orders",
+      loadUpcomingOrders === undefined
+        ? null
+        : async () => {
+            const load = await loadUpcomingOrders();
+            const unparsedSince = standUnparsed(load, synced.get("orders"), ctx.now());
+            return { load, planned: await pages.planOrders(healthSystemId, load), unparsedSince };
+          },
+    ],
+    [
+      "documents",
+      loadPortalDocuments === undefined
+        ? null
+        : async () => {
+            const plan = await pages.resultDetailPlan(healthSystemId, RESULT_DETAILS_PER_PASS);
+            const load = await loadPortalDocuments({ ...plan, expired });
+            const unparsedSince = standUnparsed(load, synced.get("documents"), ctx.now());
+            const { documentsCount, short, ...planned } = await pages.planDocuments(
+              healthSystemId,
+              load,
+            );
+            return {
+              load,
+              planned,
+              documentsCount,
+              ...(short !== undefined && { short }),
+              unparsedSince,
+            };
+          },
+    ],
+  ];
+}
 
 /** What the pass knows before it asks for any page. */
 interface PagePassOptions {
@@ -211,57 +320,24 @@ export async function syncPortalPages(
   options: PagePassOptions,
 ): Promise<PageReadResult[]> {
   const { ctx, repos } = input;
-  if (options.messagesCode !== null && stopsThePass(options.messagesCode)) {
+  if (options.messagesCode !== null && stopsDetails(options.messagesCode)) {
     ctx.log.info("portal.pages_skipped", { healthSystemId, errorCode: options.messagesCode });
     return [];
   }
-  const pages = repos.portalPages;
-  const { loadReferrals, loadUpcomingOrders, loadPortalDocuments } = session.client;
-  const readers: [PortalPage, (() => Promise<PageRead>) | null][] = [
-    [
-      "referrals",
-      loadReferrals === undefined
-        ? null
-        : async () => {
-            const plan = await pages.referralDetailPlan(healthSystemId, REFERRAL_DETAILS_PER_PASS);
-            const load = await loadReferrals(plan);
-            return {
-              load,
-              planned: await pages.planReferrals(healthSystemId, load),
-            };
-          },
-    ],
-    [
-      "orders",
-      loadUpcomingOrders === undefined
-        ? null
-        : async () => {
-            const load = await loadUpcomingOrders();
-            return {
-              load,
-              planned: await pages.planOrders(healthSystemId, load),
-            };
-          },
-    ],
-    [
-      "documents",
-      loadPortalDocuments === undefined
-        ? null
-        : async () => {
-            const plan = await pages.resultDetailPlan(healthSystemId, RESULT_DETAILS_PER_PASS);
-            const load = await loadPortalDocuments(plan);
-            const { documentsCount, ...planned } = await pages.planDocuments(healthSystemId, load);
-            return { load, planned, documentsCount };
-          },
-    ],
-  ];
-  const synced = await pages.pageSync(healthSystemId);
+  const synced = await repos.portalPages.pageSync(healthSystemId);
+  const deadline = ctx.now() + PAGE_PASS_SECONDS;
+  const expired = (): boolean => ctx.now() >= deadline;
+  const readers = pageReaders(input, healthSystemId, session, synced, expired);
   const results: PageReadResult[] = [];
   let stop: string | null = null;
   for (const [page, read] of readers) {
     if (read !== null && restingUnavailable(synced.get(page), ctx.now())) {
       ctx.log.info("portal.page_resting", { healthSystemId, page });
       continue;
+    }
+    if (read !== null && expired()) {
+      ctx.log.info("portal.pages_deadline", { healthSystemId, page });
+      break;
     }
     const result = await readPage(input, healthSystemId, page, read);
     results.push(result);

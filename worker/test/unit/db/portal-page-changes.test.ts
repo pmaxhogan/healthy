@@ -7,12 +7,15 @@ import { describe, expect, it } from "vitest";
 
 import {
   documentDigestInput,
-  hasBlanks,
+  documentHasBlanks,
+  orderHasBlanks,
   orderDigestInput,
   pageReadMayEndBaseline,
   referralDigestInput,
+  referralHasBlanks,
   steadyDocument,
   steadyOrder,
+  steadyReferral,
 } from "../../../src/db/portal-page-changes.ts";
 
 import type {
@@ -174,6 +177,7 @@ describe("blank never overwrites known", () => {
     });
     const order: PortalOrder = {
       ...ORDER,
+      category: "Lab",
       orderedBy: "Dr. Ada Example",
       external: true,
       organization: "Sample Partner Health",
@@ -181,8 +185,55 @@ describe("blank never overwrites known", () => {
     const blankOrder: PortalOrder = { ...order };
     delete blankOrder.orderedBy;
     delete blankOrder.organization;
+    delete blankOrder.category;
     expect(steadyOrder(blankOrder, order)).toStrictEqual(order);
-    expect(hasBlanks(blankOrder)).toBe(true);
-    expect(hasBlanks(order)).toBe(false);
+    expect(orderHasBlanks(blankOrder)).toBe(true);
+    expect(orderHasBlanks(order)).toBe(false);
+  });
+});
+
+describe("the audited digests and blanks", () => {
+  it("leave a referral's details arriving, and the portal-wide authorization flag, out of its digest", () => {
+    const listed: PortalReferral = { ...REFERRAL, detailed: false };
+    expect(referralDigestInput({ ...listed, detailed: true })).toBe(referralDigestInput(listed));
+    expect(referralDigestInput({ ...listed, authorizationVisible: true })).toBe(
+      referralDigestInput(listed),
+    );
+    expect(referralDigestInput({ ...listed, authorizationCount: 1 })).not.toBe(
+      referralDigestInput(listed),
+    );
+  });
+
+  it("keeps a referral's names when its list leaves them blank", () => {
+    const known: PortalReferral = {
+      ...REFERRAL,
+      referredBy: { name: "Dr. Ada Example" },
+      referredTo: { name: "Dr. Bo Sample", facility: "Example Annex" },
+    };
+    const blank: PortalReferral = { ...known, referredBy: {}, referredTo: { department: "X" } };
+    expect(referralHasBlanks(blank)).toBe(true);
+    expect(steadyReferral(blank, known)).toMatchObject({
+      referredBy: { name: "Dr. Ada Example" },
+      referredTo: { name: "Dr. Bo Sample", facility: "Example Annex", department: "X" },
+    });
+  });
+
+  it("keeps a scan another organisation's when one read's lookup reads it as local", () => {
+    const scan: PortalDocument = { ...DOCUMENT, kind: "result_scan", external: true };
+    const flicker: PortalDocument = { ...scan, external: false };
+    expect(documentHasBlanks(flicker)).toBe(true);
+    expect(steadyDocument(flicker, scan).external).toBe(true);
+    expect(documentDigestInput(flicker)).toBe(documentDigestInput(scan));
+  });
+
+  it("ends a baseline past a problem that has stood for days, never past a fresh one", () => {
+    expect(
+      pageReadMayEndBaseline({
+        complete: false,
+        gaps: [gap("unparsed_standing"), gap("details_stuck")],
+      }),
+    ).toBe(true);
+    expect(pageReadMayEndBaseline({ complete: true, gaps: [gap("details_failed")] })).toBe(false);
+    expect(pageReadMayEndBaseline({ complete: true, gaps: [gap("pass_deadline")] })).toBe(false);
   });
 });

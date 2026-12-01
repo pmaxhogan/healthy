@@ -43,6 +43,41 @@ function load(state: PagesState) {
   return loadPortalDocuments(fakePost(state), () => NONCE);
 }
 
+async function letterOf(state: PagesState) {
+  const done = await load(state);
+  return done.items.find((item) => item.kind === "letter");
+}
+
+/** One result, its prioritized instant set to `instant`. */
+function resultAt(instant: string): PagesState {
+  const state = documentsState({ results: [{ n: 1 }] });
+  const page = state.resultPages.at(0) as { newResults: Record<string, Record<string, unknown>> };
+  for (const result of Object.values(page.newResults)) {
+    (result.orderMetadata as Record<string, unknown>).prioritizedInstantISO = instant;
+  }
+  return state;
+}
+
+/** The same document twice: only the portal's tokens and the new flag differ. */
+function twins(newFirst: boolean): PagesState {
+  const state = documentsState();
+  const answer = documentsAnswer([{ n: 1 }, { n: 2 }]);
+  const rows = answer.documents as Record<string, unknown>[];
+  for (const row of rows)
+    Object.assign(row, { docDesc: "Twin", date: "2/1/2026", dateRaw: "50001" });
+  const [first, second] = rows;
+  if (first === undefined || second === undefined) throw new Error("no rows");
+  first.new = newFirst;
+  second.new = !newFirst;
+  state.answers.set(PATHS.otherDocuments, answer);
+  return state;
+}
+
+async function unreadIdentity(state: PagesState): Promise<string | undefined> {
+  const done = await load(state);
+  return done.items.find((item) => item.unread === true)?.identity;
+}
+
 describe("loadPortalDocuments: letters", () => {
   it("reads unread from viewed, and author and department from their maps", async () => {
     const state = documentsState({
@@ -92,6 +127,26 @@ describe("loadPortalDocuments: letters", () => {
       code: "portal_parse_failed",
       details: { answeredWithPage: true },
     });
+  });
+
+  it("keys a letter on its own row, so a blank author lookup does not re-key it", async () => {
+    const named = documentsState({ letters: [{ n: 1 }] });
+    const blank = documentsState({ letters: [{ n: 1 }] });
+    // The author's id is still on the row; the map that names it came back empty.
+    (blank.answers.get(PATHS.lettersList) as { users: Record<string, unknown> }).users = {};
+    const before = await letterOf(named);
+    const after = await letterOf(blank);
+    expect(after?.identity).toBe(before?.identity);
+    expect(before).toHaveProperty("author");
+    expect(after).not.toHaveProperty("author");
+  });
+
+  it("keys a result on its name and type, so a moved instant does not re-key its scans", async () => {
+    const first = await load(resultAt("2026-01-05T15:00:00Z"));
+    const later = await load(resultAt("2026-01-06T09:00:00Z"));
+    expect(later.results.map((result) => result.identity)).toStrictEqual(
+      first.results.map((result) => result.identity),
+    );
   });
 
   it("a session ending on the first call is rethrown", async () => {
@@ -228,6 +283,12 @@ describe("loadPortalDocuments: My Documents", () => {
     expect(after.items.at(1)).not.toHaveProperty("fileExtension");
   });
 
+  it("numbers identical twins unread first, so a swap in the portal's order moves no flag", async () => {
+    const before = await unreadIdentity(twins(true));
+    expect(before).toMatch(/#1$/u);
+    expect(await unreadIdentity(twins(false))).toBe(before);
+  });
+
   it("fewer than 25 documents is complete", async () => {
     const state = documentsState({
       documents: Array.from({ length: 24 }, (_, index) => ({ n: index + 1 })),
@@ -351,6 +412,7 @@ describe("loadPortalDocuments: opening results", () => {
     state.resultDetails.set(resultKey(2), resultDetailsAnswer({ n: 2 }, []));
     const plan: DetailPlan = {
       pace: 1,
+      stuck: () => Promise.resolve(false),
       state: (_identity, listDigest) =>
         Promise.resolve(listDigest === firstDigest ? "failed_recently" : "open"),
     };

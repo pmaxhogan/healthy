@@ -38,14 +38,22 @@ CREATE TABLE portal_referrals (
   -- A keyed digest of the identity and the list entry the stored details were
   -- read for: when the list entry moves, the details are read again. The
   -- failed pair is the same digest for a details call that failed, and when:
-  -- that entry's details are not asked for again for a day.
+  -- that entry's details are not asked for again for a day. A call the
+  -- portal refused or failed (5xx, timeout) stops the pass's details and is
+  -- a strike (`details_strikes`, the digest set, no time): the second strike
+  -- in a row is a failure held back a day. `details_failing_since` is when
+  -- this entry's details first failed and have not been read since: after
+  -- three days the gap is reported as standing (`details_stuck`).
   details_digest   TEXT,
   details_failed_digest TEXT,
   details_failed_at INTEGER,
+  details_strikes  INTEGER NOT NULL DEFAULT 0,
+  details_failing_since INTEGER,
   first_party      INTEGER NOT NULL DEFAULT 1,
   content_hash     TEXT NOT NULL,
   state            TEXT NOT NULL DEFAULT 'active',
   missing_since    INTEGER,
+  absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, referral_key),
@@ -61,6 +69,7 @@ CREATE TABLE portal_orders (
   content_hash     TEXT NOT NULL,
   state            TEXT NOT NULL DEFAULT 'active',
   missing_since    INTEGER,
+  absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, order_key),
@@ -72,10 +81,11 @@ CREATE TABLE portal_orders (
 -- `group_key` is set for a result scan: a keyed blind of the test result it
 -- belongs to, so a result that was not re-read this pass keeps its scans.
 --
--- `absent_reads` counts the complete reads in a row that did not return a My
--- Documents row: its list is paged by a position the portal keeps in the
--- session, so one read can come back short without any error, and a row is
--- flagged missing only when a second complete read agrees.
+-- `absent_reads` (in all three item tables) counts the complete reads in a row
+-- that did not return a row: a row is flagged missing only when a second
+-- complete read agrees, because one read can come back short without any
+-- error (My Documents is paged by a position the portal keeps in the session,
+-- and a live read has blanked a field for one call).
 --
 -- The portal's fetch handles (its per-session tokens for the file) live in
 -- `handle_enc`, sealed, outside `content_hash`, with `handle_digest` (keyed) to
@@ -120,6 +130,10 @@ CREATE TABLE portal_result_checks (
   failed_digest    TEXT,
   failed_at        INTEGER,
   error_code       TEXT,
+  -- As a referral's: strikes for calls the portal refused or failed, and when
+  -- this result's details first failed without being read since.
+  strikes          INTEGER NOT NULL DEFAULT 0,
+  failing_since    INTEGER,
   PRIMARY KEY (health_system_id, result_key)
 );
 
@@ -132,8 +146,8 @@ CREATE TABLE portal_result_checks (
 -- last complete read of that list returned: a read a page or more shorter is
 -- not trusted to flag anything (`shorter_than_last`). `unavailable_streak`
 -- counts the passes in a row whose answer was a web page or a non-200 status
--- where the page's JSON belongs: past a few, the page is reported unsupported
--- and probed once a day.
+-- where the page's JSON belongs: once that run is three passes and a day long,
+-- the page is reported failed (`portal_page_unavailable`) and probed once a day.
 CREATE TABLE portal_page_sync (
   health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
   page             TEXT NOT NULL,
@@ -144,7 +158,16 @@ CREATE TABLE portal_page_sync (
   count            INTEGER NOT NULL DEFAULT 0,
   gaps_json        TEXT NOT NULL DEFAULT '[]',
   documents_count  INTEGER,
+  -- A short My Documents read's count and a keyed digest of the keys it
+  -- returned: the next short read that agrees on both is accepted as the truth.
+  short_count      INTEGER,
+  short_digest     TEXT,
+  -- When rows the reader could not parse first appeared, in an unbroken run of
+  -- reads that had them: past three days the gap is reported as standing.
+  unparsed_since   INTEGER,
   unavailable_streak INTEGER NOT NULL DEFAULT 0,
+  -- When the current run of "answered with a page" passes began.
+  unavailable_since INTEGER,
   PRIMARY KEY (health_system_id, page),
   CHECK (page IN ('referrals', 'orders', 'documents')),
   CHECK (complete IN (0, 1)),

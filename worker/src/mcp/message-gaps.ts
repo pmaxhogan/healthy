@@ -28,6 +28,13 @@ export interface CoveragePart {
   meaning: string;
   /** True for a known standing limitation of the portal, false for anything else. */
   expected: boolean;
+  /**
+  True for a problem that has lasted on the same items for days (the portal
+  list pages' `details_stuck`, `unparsed_standing`): still a problem
+  (`expected: false`), but no longer holding change tracking's baseline.
+  Absent elsewhere.
+  */
+  standing?: boolean;
 }
 
 interface ReasonInfo {

@@ -11,23 +11,24 @@ then its sync row, then the registry's tracking row when the read ends the
 type's baseline, through one `commit`, so neither row describes a read whose
 items did not land. Each reads its stored rows and the registry's state in one
 round trip (`readStatements`); the baseline rule is
-`worker/src/db/portal-page-changes.ts`'s. The shared write rules -- keys from content, never deleted,
-only first-party rows ever flagged missing, and only after a complete read --
-are `portal-page-items.ts`'s.
+`worker/src/db/portal-page-changes.ts`'s, as are the "blank never overwrites
+known" rules applied to each read before it is planned. The shared write rules
+-- keys from content, never deleted, only first-party rows ever flagged
+missing, and only after two complete reads agree -- are `portal-page-items.ts`'s.
 
 ### My Documents
 
-Its list is paged by a position the portal keeps in the session, so a read
-that ends without an error can still be short: a second read on the same
-session moved the position, or asking for the first page again did not reset
-it (never observed either way). Three guards, so that neither can flag a stored
-document missing: the loader fails a read whose pages overlap
+Its list is paged by a position the portal keeps in the session (a live check
+showed asking for the first page resets it, and that one position is shared by
+everything reading the session), so a read that ends without an error can
+still be short. Three guards: the loader fails a read whose pages overlap
 (`documents.ts`); `planDocuments` refuses a read a page or more shorter than
-the last complete one (or empty where it was not); and a document an ordinary
-complete read missed is flagged only by the next complete read agreeing
-(`absent_reads`).
+the last complete one (or empty where it was not) unless the read before it
+was short in exactly the same way, when the two agree and it is the truth
+(`judgeShortfall`); and, as on every page here, a row a complete read missed
+is flagged only by the next complete read agreeing (`absent_reads`).
 
-### Details carried forward
+### Details carried forward, and details that keep failing
 
 A referral's details and a test result's scans cost one portal call each, so a
 pass opens only what is new or whose list entry changed
@@ -35,6 +36,12 @@ pass opens only what is new or whose list entry changed
 keeps the details stored with it; a result that was not reopened keeps its
 scans, because a scan is only marked missing when its result left a complete
 list or was reopened without it.
+
+A details call that fails on its own is held back a day. One that the portal
+refused or failed (5xx, timeout) stopped the page's details: that is a strike,
+the item is tried after every never-tried item next pass, and a second strike
+in a row is a day's hold too -- so one item cannot block the queue for ever.
+An item failing, unread since, for `STANDING_AFTER_SECONDS` is `details_stuck`.
 */
 
 import {
@@ -52,12 +59,15 @@ import {
 } from "../item-vocabulary.ts";
 import {
   documentDigestInput,
-  hasBlanks,
+  documentHasBlanks,
   orderDigestInput,
+  orderHasBlanks,
   pageReadMayEndBaseline,
   referralDigestInput,
+  referralHasBlanks,
   steadyDocument,
   steadyOrder,
+  steadyReferral,
 } from "../portal-page-changes.ts";
 
 import { makePageItemStore } from "./portal-page-items.ts";
@@ -98,14 +108,33 @@ function packGroups(groups: readonly (readonly D1PreparedStatement[])[]): D1Prep
 /** How long a failed details call holds that item's next attempt back. */
 const DETAILS_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 
+/**
+How long an item's details may go on failing (unread since) before its gap is
+a standing one (`details_stuck`), and how long rows may go on failing to parse
+(`unparsed_standing`): three days, so a portal's bad day or a long weekend's
+outage is never mistaken for a permanent problem.
+*/
+export const STANDING_AFTER_SECONDS = 72 * 60 * 60;
+
+/** Each type's "blank never overwrites known" rule (`worker/src/db/portal-page-changes.ts`). */
+const DOCUMENT_RULE = { blanks: documentHasBlanks, steady: steadyDocument };
+const ORDER_RULE = { blanks: orderHasBlanks, steady: steadyOrder };
+const REFERRAL_RULE = { blanks: referralHasBlanks, steady: steadyReferral };
+
+/** Strikes in a row (calls that stopped a pass's details) that put an item on the day's hold. */
+const STRIKES_TO_HOLD = 2;
+
 /** Stored on a page's sync row when the health system's portal has no such page. */
 export const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
 
 /**
 Stored on a page's sync row once the portal has answered it with a web page
-(or a non-200 status) where its JSON belongs `PAGE_UNAVAILABLE_AFTER` passes
-in a row: as far as anyone can tell this portal does not offer the page. It is
-then asked again only once a day (`PAGE_UNAVAILABLE_PROBE_SECONDS`).
+(or a non-200 status) where its JSON belongs for a run of at least
+`PAGE_UNAVAILABLE_AFTER` passes spanning at least a day
+(`PAGE_UNAVAILABLE_SPAN_SECONDS`). Reported as `failed` with this code, never
+`unsupported`: a portal of a vendor that has the page is failing to give it,
+which is a gap. It is then asked again only once a day
+(`PAGE_UNAVAILABLE_PROBE_SECONDS`).
 */
 export const PAGE_UNAVAILABLE_CODE = "portal_page_unavailable";
 
@@ -118,11 +147,47 @@ longer than anyone would call it a fault.
 */
 const PAGE_UNAVAILABLE_AFTER = 3;
 
+/**
+How long the run of such answers must span. A day, so a maintenance window,
+a token problem or three manual syncs in a row never do it.
+*/
+const PAGE_UNAVAILABLE_SPAN_SECONDS = 24 * 60 * 60;
+
 /** How often a page reported unavailable is asked again. */
 export const PAGE_UNAVAILABLE_PROBE_SECONDS = 24 * 60 * 60;
 
 /** How many My Documents one page holds: a read shorter by this many or more is not trusted. */
 const MY_DOCUMENTS_PAGE = 25;
+
+/** The sync row's columns a documents read is judged against. */
+type ShortfallRow = Pick<PortalPageSyncRow, "documents_count" | "short_count" | "short_digest">;
+
+/**
+What the documents sync row keeps after a read: the count to judge the next
+read by (null keeps the stored one), and a short read waiting for a second to
+agree (`short`: null clears it, absent leaves it).
+*/
+interface Shortfall {
+  documentsCount: number | null;
+  short?: { count: number; digest: string } | null;
+}
+
+/** A referral row's failure columns: failed digest, held at, strikes, failing since. */
+type FailureColumns = [string | null, number | null, number, number | null];
+
+/** The failure columns a stored referral row holds now. */
+function priorFailure(prior: KnownItem | undefined): FailureColumns {
+  const digest = prior?.values.get("details_failed_digest");
+  const at = prior?.values.get("details_failed_at");
+  const strikes = prior?.values.get("details_strikes");
+  const since = prior?.values.get("details_failing_since");
+  return [
+    typeof digest === "string" ? digest : null,
+    typeof at === "number" ? at : null,
+    typeof strikes === "number" ? strikes : 0,
+    typeof since === "number" ? since : null,
+  ];
+}
 
 /** A stored item, opened. */
 export interface StoredPageItem<P> {
@@ -154,6 +219,8 @@ export interface PortalPageSync {
   gaps: PageGap[];
   /** Documents page only: My Documents in the last complete read of that list, or null. */
   documentsCount: number | null;
+  /** When the current run of reads with unparseable rows began, or null. */
+  unparsedSince: number | null;
   /** Passes in a row answered with a page where JSON belongs. */
   unavailableStreak: number;
 }
@@ -167,6 +234,10 @@ export type PageSyncOutcome =
       gaps: readonly PageGap[];
       /** A complete My Documents read's count, to compare the next read against; null keeps the stored one. */
       documentsCount?: number | null;
+      /** A short My Documents read waiting for a second to agree; null clears it, absent keeps it. */
+      short?: { count: number; digest: string } | null;
+      /** When the current run of reads with unparseable rows began; null: none now. Absent keeps it. */
+      unparsedSince?: number | null;
     }
   | {
       ok: false;
@@ -225,6 +296,7 @@ function syncOfRow(row: PortalPageSyncRow): PortalPageSync {
     count: row.count,
     gaps: parseGaps(row.gaps_json),
     documentsCount: row.documents_count,
+    unparsedSince: row.unparsed_since,
     unavailableStreak: row.unavailable_streak,
   };
 }
@@ -263,23 +335,33 @@ function resultIdentityOf(scanIdentity: string): string {
 
 export function makePortalPagesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
+  // Every row of all three tables waits for a second complete read to agree
+  // before it is flagged missing (`PageItemSpec.confirmAbsence`).
   const referrals = makePageItemStore(ctx, {
     table: "portal_referrals",
     itemType: PORTAL_REFERRAL_TYPE,
-    columns: ["status", "details_digest", "details_failed_digest", "details_failed_at"],
+    columns: [
+      "status",
+      "details_digest",
+      "details_failed_digest",
+      "details_failed_at",
+      "details_strikes",
+      "details_failing_since",
+    ],
+    confirmAbsence: () => true,
   });
   const orders = makePageItemStore(ctx, {
     table: "portal_orders",
     itemType: PORTAL_ORDER_TYPE,
     columns: [],
+    confirmAbsence: () => true,
   });
   const documents = makePageItemStore(ctx, {
     table: "portal_documents",
     itemType: PORTAL_DOCUMENT_TYPE,
     columns: ["kind", "unread", "group_key"],
     handles: true,
-    // My Documents only: its paging lives in the session (see the module comment).
-    confirmAbsence: (row) => row.values.get("kind") === "document",
+    confirmAbsence: () => true,
   });
 
   const referralDetailsDigest = (
@@ -329,16 +411,16 @@ export function makePortalPagesRepo(ctx: Ctx) {
   same row (`worker/src/db/portal-page-changes.ts`): opened only when the read
   has such a blank and a row is stored.
   */
-  const steadied = async <T extends PortalDocument | PortalOrder>(
+  const steadied = async <T extends PortalDocument | PortalOrder | PortalReferral>(
     store: typeof documents,
     healthSystemId: string,
     read: T,
     stored: ReadonlyMap<string, KnownItem>,
-    steady: (read: T, prior: T | undefined) => T,
+    rule: { blanks: (read: T) => boolean; steady: (read: T, prior: T | undefined) => T },
   ): Promise<T> => {
-    if (!hasBlanks(read)) return read;
+    if (!rule.blanks(read)) return read;
     const row = stored.get(await store.keyOf(healthSystemId, read.identity));
-    return steady(
+    return rule.steady(
       read,
       row === undefined ? undefined : await store.openPayload<T>(healthSystemId, row),
     );
@@ -369,24 +451,33 @@ export function makePortalPagesRepo(ctx: Ctx) {
     return { referral: merged, digest: typeof digest === "string" ? digest : null };
   };
 
-  /** The failed-details pair a referral's row carries after this read. */
-  const failedPair = async (
+  /**
+  The failure columns a referral's row carries after this read
+  (`details_failed_digest`, `details_failed_at`, `details_strikes`,
+  `details_failing_since`): cleared by a read, set and held a day by a failure,
+  a strike for the call that stopped the details (the second in a row is a
+  hold), and kept as they were when the details were not tried.
+  */
+  const failureColumns = async (
     healthSystemId: string,
     referral: PortalReferral,
     prior: KnownItem | undefined,
-  ): Promise<[string | null, number | null]> => {
-    if (referral.detailed) return [null, null];
-    if (referral.detailsError !== undefined) {
-      const digest = await referralDetailsDigest(
-        healthSystemId,
-        referral.identity,
-        referral.listDigest,
-      );
-      return [digest, ctx.now()];
-    }
-    const digest = prior?.values.get("details_failed_digest");
-    const at = prior?.values.get("details_failed_at");
-    return [typeof digest === "string" ? digest : null, typeof at === "number" ? at : null];
+  ): Promise<FailureColumns> => {
+    if (referral.detailed) return [null, null, 0, null];
+    const before = priorFailure(prior);
+    if (referral.detailsError === undefined && referral.detailsStopper === undefined) return before;
+    const [priorDigest, , priorStrikes, priorSince] = before;
+    const since = priorSince ?? ctx.now();
+    const digest = await referralDetailsDigest(
+      healthSystemId,
+      referral.identity,
+      referral.listDigest,
+    );
+    if (referral.detailsError !== undefined) return [digest, ctx.now(), 0, since];
+    const strikes = (priorDigest === digest ? priorStrikes : 0) + 1;
+    return strikes >= STRIKES_TO_HOLD
+      ? [digest, ctx.now(), 0, since]
+      : [digest, null, strikes, since];
   };
 
   const referralInput = async (
@@ -394,9 +485,11 @@ export function makePortalPagesRepo(ctx: Ctx) {
     read: PortalReferral,
     prior: KnownItem | undefined,
   ): Promise<PageItemInput<PortalReferral>> => {
-    // The failure code is this read's alone: it steers the row, never the payload.
+    // The failure and stop codes are this read's alone: they steer the row,
+    // never the payload.
     const referral: PortalReferral = { ...read };
     delete referral.detailsError;
+    delete referral.detailsStopper;
     const { referral: payload, digest } = referral.detailed
       ? {
           referral,
@@ -413,7 +506,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       payload,
       hashed: payload,
       firstParty: true,
-      values: [status, digest, ...(await failedPair(healthSystemId, read, prior))],
+      values: [status, digest, ...(await failureColumns(healthSystemId, read, prior))],
       status,
       digestInput: referralDigestInput(payload),
     };
@@ -450,24 +543,57 @@ export function makePortalPagesRepo(ctx: Ctx) {
     const now = ctx.now();
     const out: D1PreparedStatement[] = [];
     for (const sighting of load.results) {
+      const key = await resultKey(healthSystemId, sighting.identity);
+      const digest = await resultDigest(healthSystemId, sighting.identity, sighting.listDigest);
       if (sighting.failure !== undefined) {
         out.push(
           ctx.db
             .prepare(
               `INSERT INTO portal_result_checks
-                 (health_system_id, result_key, failed_digest, failed_at, error_code)
-               VALUES (?, ?, ?, ?, ?)
+                 (health_system_id, result_key, failed_digest, failed_at, error_code, strikes,
+                  failing_since)
+               VALUES (?, ?, ?, ?, ?, 0, ?)
                ON CONFLICT (health_system_id, result_key) DO UPDATE SET
                  failed_digest = excluded.failed_digest,
                  failed_at = excluded.failed_at,
-                 error_code = excluded.error_code`,
+                 error_code = excluded.error_code,
+                 strikes = 0,
+                 failing_since = COALESCE(failing_since, excluded.failing_since)`,
+            )
+            .bind(healthSystemId, key, digest, now, sighting.failure, now),
+        );
+        continue;
+      }
+      if (sighting.stopper !== undefined) {
+        // A strike; the second in a row for the same list entry is a day's hold.
+        // Every SET reads the row as it was.
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO portal_result_checks
+                 (health_system_id, result_key, failed_digest, failed_at, error_code, strikes,
+                  failing_since)
+               VALUES (?, ?, ?, NULL, ?, 1, ?)
+               ON CONFLICT (health_system_id, result_key) DO UPDATE SET
+                 strikes = CASE WHEN failed_digest IS excluded.failed_digest
+                                 AND strikes + 1 >= ? THEN 0 ELSE
+                            CASE WHEN failed_digest IS excluded.failed_digest
+                                 THEN strikes + 1 ELSE 1 END END,
+                 failed_at = CASE WHEN failed_digest IS excluded.failed_digest
+                                   AND strikes + 1 >= ? THEN ? ELSE NULL END,
+                 failed_digest = excluded.failed_digest,
+                 error_code = excluded.error_code,
+                 failing_since = COALESCE(failing_since, excluded.failing_since)`,
             )
             .bind(
               healthSystemId,
-              await resultKey(healthSystemId, sighting.identity),
-              await resultDigest(healthSystemId, sighting.identity, sighting.listDigest),
+              key,
+              digest,
+              sighting.stopper,
               now,
-              sighting.failure,
+              STRIKES_TO_HOLD,
+              STRIKES_TO_HOLD,
+              now,
             ),
         );
         continue;
@@ -485,18 +611,54 @@ export function makePortalPagesRepo(ctx: Ctx) {
                checked_at = excluded.checked_at,
                failed_digest = NULL,
                failed_at = NULL,
-               error_code = NULL`,
+               error_code = NULL,
+               strikes = 0,
+               failing_since = NULL`,
           )
-          .bind(
-            healthSystemId,
-            await resultKey(healthSystemId, sighting.identity),
-            await resultDigest(healthSystemId, sighting.identity, sighting.listDigest),
-            sighting.scans,
-            now,
-          ),
+          .bind(healthSystemId, key, digest, sighting.scans, now),
       );
     }
     return out;
+  };
+
+  /**
+  Judge a documents read's My Documents list against the last complete one:
+  see the module comment. A read a page or more shorter (or empty where the
+  last was not) is refused (`shorter_than_last`, and the load stops counting as
+  complete) -- unless the read before it was short in exactly the same way
+  (the same count, the same keys), when two reads agree and the shorter list
+  is accepted as the truth. `load` is updated in place, so the sync row
+  records what was decided here.
+  */
+  const judgeShortfall = async (
+    healthSystemId: string,
+    load: PortalDocumentsLoad,
+    row: ShortfallRow | undefined,
+  ): Promise<Shortfall> => {
+    if (!load.partComplete.document) return { documentsCount: null };
+    const read = load.items.filter((document) => document.kind === "document");
+    const last = row?.documents_count ?? null;
+    if (
+      last === null ||
+      last === 0 ||
+      (read.length > 0 && last - read.length < MY_DOCUMENTS_PAGE)
+    ) {
+      return { documentsCount: read.length, short: null };
+    }
+    // Sorted in place: `read.map` is this call's own array.
+    // eslint-disable-next-line unicorn/no-array-sort -- Array#toSorted needs a lib newer than the ES2022 one this Worker compiles against.
+    const keys = read.map((document) => document.identity).sort((a, b) => a.localeCompare(b));
+    const digest = await blinder.digest(
+      "portal_page_sync.short_digest",
+      `${healthSystemId}\u{0}${keys.join("\u{0}")}`,
+    );
+    if (row?.short_count === read.length && row.short_digest === digest) {
+      return { documentsCount: read.length, short: null };
+    }
+    addGap(load.gaps, "my_documents", "shorter_than_last");
+    load.partComplete.document = false;
+    load.complete = false;
+    return { documentsCount: null, short: { count: read.length, digest } };
   };
 
   /** Which scans a documents read may mark missing: see the module comment. */
@@ -531,28 +693,33 @@ export function makePortalPagesRepo(ctx: Ctx) {
   ): D1PreparedStatement => {
     const now = ctx.now();
     if (!outcome.ok && outcome.unavailable === true) {
-      // One more pass answered with a page: `portal_parse_failed` until it
-      // has happened `PAGE_UNAVAILABLE_AFTER` times in a row.
+      // One more pass answered with a page: `portal_parse_failed` until the
+      // run is `PAGE_UNAVAILABLE_AFTER` passes and a day long. Every SET reads
+      // the row as it was.
       return ctx.db
         .prepare(
           `INSERT INTO portal_page_sync
              (health_system_id, page, last_attempt_at, last_ok_at, last_error_code,
-              unavailable_streak)
-           VALUES (?, ?, ?, NULL, ?, 1)
+              unavailable_streak, unavailable_since)
+           VALUES (?, ?, ?, NULL, ?, 1, ?)
            ON CONFLICT (health_system_id, page) DO UPDATE SET
              last_attempt_at = excluded.last_attempt_at,
              unavailable_streak = unavailable_streak + 1,
-             last_error_code = CASE WHEN unavailable_streak + 1 >= ? THEN ? ELSE ? END`,
+             unavailable_since = COALESCE(unavailable_since, excluded.unavailable_since),
+             last_error_code = CASE
+               WHEN unavailable_streak + 1 >= ?
+                AND excluded.last_attempt_at - COALESCE(unavailable_since, excluded.last_attempt_at) >= ?
+               THEN ? ELSE excluded.last_error_code END`,
         )
         .bind(
           healthSystemId,
           page,
           now,
-          // The first such answer: `PAGE_UNAVAILABLE_AFTER` is more than one.
           outcome.errorCode,
+          now,
           PAGE_UNAVAILABLE_AFTER,
+          PAGE_UNAVAILABLE_SPAN_SECONDS,
           PAGE_UNAVAILABLE_CODE,
-          outcome.errorCode,
         );
     }
     if (!outcome.ok) {
@@ -564,16 +731,20 @@ export function makePortalPagesRepo(ctx: Ctx) {
            ON CONFLICT (health_system_id, page) DO UPDATE SET
              last_attempt_at = excluded.last_attempt_at,
              last_error_code = excluded.last_error_code,
-             unavailable_streak = 0`,
+             unavailable_streak = 0,
+             unavailable_since = NULL`,
         )
         .bind(healthSystemId, page, now, outcome.errorCode);
     }
+    // `short` and `unparsedSince`: absent leaves the stored value, anything else replaces it.
+    const short = outcome.short;
     return ctx.db
       .prepare(
         `INSERT INTO portal_page_sync
            (health_system_id, page, last_attempt_at, last_ok_at, last_error_code,
-            complete, count, gaps_json, documents_count, unavailable_streak)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 0)
+            complete, count, gaps_json, documents_count, short_count, short_digest,
+            unparsed_since, unavailable_streak, unavailable_since)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
          ON CONFLICT (health_system_id, page) DO UPDATE SET
            last_attempt_at = excluded.last_attempt_at,
            last_ok_at = excluded.last_ok_at,
@@ -582,7 +753,11 @@ export function makePortalPagesRepo(ctx: Ctx) {
            count = excluded.count,
            gaps_json = excluded.gaps_json,
            documents_count = COALESCE(excluded.documents_count, documents_count),
-           unavailable_streak = 0`,
+           short_count = CASE WHEN ? = 1 THEN excluded.short_count ELSE short_count END,
+           short_digest = CASE WHEN ? = 1 THEN excluded.short_digest ELSE short_digest END,
+           unparsed_since = CASE WHEN ? = 1 THEN excluded.unparsed_since ELSE unparsed_since END,
+           unavailable_streak = 0,
+           unavailable_since = NULL`,
       )
       .bind(
         healthSystemId,
@@ -593,6 +768,12 @@ export function makePortalPagesRepo(ctx: Ctx) {
         outcome.count,
         JSON.stringify(outcome.gaps.map(({ part, reason, count }) => ({ part, reason, count }))),
         outcome.documentsCount ?? null,
+        short?.count ?? null,
+        short?.digest ?? null,
+        outcome.unparsedSince ?? null,
+        short === undefined ? 0 : 1,
+        short === undefined ? 0 : 1,
+        outcome.unparsedSince === undefined ? 0 : 1,
       );
   };
 
@@ -610,21 +791,30 @@ export function makePortalPagesRepo(ctx: Ctx) {
       done: string | null;
       failed: string | null;
       failed_at: number | null;
+      failing_since: number | null;
     }>(ctx.db.prepare(sql).bind(healthSystemId));
     const done = new Set<string>();
-    const failed = new Set<string>();
-    const recent = ctx.now() - DETAILS_RETRY_AFTER_SECONDS;
+    /** By failed digest: when it was held (null: a strike, not held). */
+    const failed = new Map<string, number | null>();
+    const failingSince = new Map<string, number>();
     for (const row of rows) {
       if (row.done !== null) done.add(row.done);
-      if (row.failed !== null && row.failed_at !== null && row.failed_at > recent) {
-        failed.add(row.failed);
-      }
+      if (row.failed === null) continue;
+      failed.set(row.failed, row.failed_at);
+      if (row.failing_since !== null) failingSince.set(row.failed, row.failing_since);
     }
+    const now = ctx.now();
     return {
       state: async (identity, listDigest) => {
         const value = await digest(identity, listDigest);
         if (done.has(value)) return "known";
-        return failed.has(value) ? "failed_recently" : "open";
+        if (!failed.has(value)) return "open";
+        const at = failed.get(value) ?? null;
+        return at !== null && at > now - DETAILS_RETRY_AFTER_SECONDS ? "failed_recently" : "retry";
+      },
+      stuck: async (identity, listDigest) => {
+        const since = failingSince.get(await digest(identity, listDigest));
+        return since !== undefined && now - since >= STANDING_AFTER_SECONDS;
       },
       pace,
     };
@@ -635,7 +825,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
     referralDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
       return detailPlan(
         `SELECT details_digest AS done, details_failed_digest AS failed,
-                details_failed_at AS failed_at
+                details_failed_at AS failed_at, details_failing_since AS failing_since
            FROM portal_referrals WHERE health_system_id = ?`,
         healthSystemId,
         (identity, listDigest) => referralDetailsDigest(healthSystemId, identity, listDigest),
@@ -646,7 +836,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
     /** Which test results were opened for their current list entry. */
     resultDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
       return detailPlan(
-        `SELECT details_digest AS done, failed_digest AS failed, failed_at
+        `SELECT details_digest AS done, failed_digest AS failed, failed_at, failing_since
            FROM portal_result_checks WHERE health_system_id = ?`,
         healthSystemId,
         (identity, listDigest) => resultDigest(healthSystemId, identity, listDigest),
@@ -663,7 +853,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
         await batch<unknown>(ctx.db, referrals.readStatements(healthSystemId)),
       );
       const inputs: PageItemInput<PortalReferral>[] = [];
-      for (const referral of load.items) {
+      for (const read of load.items) {
+        const referral = await steadied(referrals, healthSystemId, read, stored, REFERRAL_RULE);
         const key = await referrals.keyOf(healthSystemId, referral.identity);
         inputs.push(await referralInput(healthSystemId, referral, stored.get(key)));
       }
@@ -686,7 +877,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       );
       const inputs: PageItemInput<PortalOrder>[] = [];
       for (const read of load.items) {
-        inputs.push(orderInput(await steadied(orders, healthSystemId, read, stored, steadyOrder)));
+        inputs.push(orderInput(await steadied(orders, healthSystemId, read, stored, ORDER_RULE)));
       }
       return orders.planItems(healthSystemId, inputs, stored, load.complete ? () => true : null, {
         state,
@@ -711,34 +902,23 @@ export function makePortalPagesRepo(ctx: Ctx) {
     async planDocuments(
       healthSystemId: string,
       load: PortalDocumentsLoad,
-    ): Promise<PlannedItems & { documentsCount: number | null }> {
-      // One round trip: the stored rows and the registry, then the last count.
+    ): Promise<PlannedItems & Shortfall> {
+      // One round trip: the stored rows and the registry, then the last counts.
       const results = await batch<unknown>(ctx.db, [
         ...documents.readStatements(healthSystemId),
         ctx.db
           .prepare(
-            `SELECT documents_count FROM portal_page_sync
+            `SELECT documents_count, short_count, short_digest FROM portal_page_sync
               WHERE health_system_id = ? AND page = 'documents'`,
           )
           .bind(healthSystemId),
       ]);
       const { stored, state } = documents.parseRead(results.slice(0, 3));
-      const [syncRow] = (results[3] ?? []) as Pick<PortalPageSyncRow, "documents_count">[];
-      const last = syncRow?.documents_count ?? null;
-      let documentsCount: number | null = null;
-      if (load.partComplete.document) {
-        const read = load.items.filter((document) => document.kind === "document").length;
-        if (last !== null && last > 0 && (read === 0 || last - read >= MY_DOCUMENTS_PAGE)) {
-          addGap(load.gaps, "my_documents", "shorter_than_last");
-          load.partComplete.document = false;
-          load.complete = false;
-        } else {
-          documentsCount = read;
-        }
-      }
+      const [syncRow] = (results[3] ?? []) as ShortfallRow[];
+      const shortfall = await judgeShortfall(healthSystemId, load, syncRow);
       const inputs: PageItemInput<PortalDocument>[] = [];
       for (const read of load.items) {
-        const document = await steadied(documents, healthSystemId, read, stored, steadyDocument);
+        const document = await steadied(documents, healthSystemId, read, stored, DOCUMENT_RULE);
         inputs.push(await documentInput(healthSystemId, document));
       }
       // After the shortfall check: a short read is not complete, so it cannot end the baseline.
@@ -754,7 +934,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
         key: "",
         statements: await resultCheckStatements(healthSystemId, load),
       });
-      return { ...planned, documentsCount };
+      return { ...planned, ...shortfall };
     },
 
     /** One health system's sync rows, by page: what a pass checks before asking the portal. */

@@ -1075,6 +1075,10 @@ describe("the portal's list pages and the change registry", () => {
     );
     expect(await changeRows()).toStrictEqual([]);
 
+    // Two complete reads in a row must agree before it is no longer listed.
+    h.time.advance(3600);
+    await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
+    expect(await changeRows()).toStrictEqual([]);
     h.time.advance(3600);
     await storeOrders(h, pageRead([orderRead("EXAMPLE PANEL")]));
     h.time.advance(3600);
@@ -1148,5 +1152,95 @@ describe("the portal's list pages and the change registry", () => {
 
     expect(answer.items.map((item) => item.type)).toStrictEqual(["portal_document"]);
     expect(JSON.stringify(answer)).not.toContain("300000002");
+  });
+});
+
+describe("a field one read leaves blank, on every list page", () => {
+  it("is no new item, no update and no missing row, for every type", async () => {
+    const h = await setup();
+    const order: PortalOrder = {
+      ...orderRead("EXAMPLE PANEL"),
+      category: "Lab",
+      orderedBy: "Dr. Ada Example",
+      external: true,
+      organization: "Sample Partner Health",
+    };
+    const referral = referralRead("2");
+    const letter: PortalDocument = {
+      identity: "let:invented#1",
+      kind: "letter",
+      title: "Invented letter",
+      date: "2026-05-04",
+      unread: false,
+      author: "Dr. Ada Example",
+      department: "Example Clinic Department",
+      external: false,
+      handle: { letterId: "WP-24let-1-24x" },
+    };
+    const scan: PortalDocument = {
+      identity: "res:invented#1/scan1",
+      kind: "result_scan",
+      title: "INVENTED STUDY",
+      unread: false,
+      fileExtension: "TIF",
+      external: true,
+      handle: { dcsId: "WP-24scan-1-24x", organizationId: "WP-24org-24x" },
+    };
+    const store = async (
+      orders: PortalOrder[],
+      referrals: PortalReferral[],
+      documents: PortalDocument[],
+    ) => {
+      await storeOrders(h, pageRead(orders));
+      await storeReferrals(h, pageRead(referrals));
+      await storeDocuments(h, documentsRead(documents));
+    };
+    const flickerOrder: PortalOrder = { ...order, external: false };
+    delete flickerOrder.category;
+    delete flickerOrder.orderedBy;
+    delete flickerOrder.organization;
+    const flickerLetter: PortalDocument = { ...letter };
+    delete flickerLetter.author;
+    const flickerReferral: PortalReferral = { ...referral, referredBy: {} };
+
+    await store([order], [referral], [letter, scan, documentRead(1, false)]);
+    h.time.advance(3600);
+    await store(
+      [flickerOrder],
+      [flickerReferral],
+      [flickerLetter, { ...scan, external: false }, documentRead(1, false)],
+    );
+    h.time.advance(3600);
+    await store([order], [referral], [letter, scan, documentRead(1, false)]);
+
+    expect(await changeRows()).toStrictEqual([]);
+    const repos = syncRepos(h.ctx);
+    const [storedOrder] = await repos.portalPages.listOrders(h.healthSystemId);
+    expect(storedOrder?.payload).toMatchObject({ orderedBy: "Dr. Ada Example", external: true });
+    expect(storedOrder?.firstParty).toBe(false);
+  });
+
+  it("flags no row of any type missing until two complete reads agree", async () => {
+    const h = await setup();
+    const letter: PortalDocument = {
+      identity: "let:invented#1",
+      kind: "letter",
+      title: "Invented letter",
+      unread: false,
+      external: false,
+    };
+    await storeReferrals(h, pageRead([referralRead("2")]));
+    await storeDocuments(h, documentsRead([letter]));
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([]));
+    await storeDocuments(h, documentsRead([]));
+    expect(await changeRows()).toStrictEqual([]);
+    h.time.advance(3600);
+    await storeReferrals(h, pageRead([]));
+    await storeDocuments(h, documentsRead([]));
+    expect(await loggedAs((row) => [row.item_type, row.kind])).toStrictEqual([
+      ["portal_referral", "no_longer_listed"],
+      ["portal_document", "no_longer_listed"],
+    ]);
   });
 });

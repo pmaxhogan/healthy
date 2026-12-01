@@ -70,13 +70,6 @@ import type { CoveragePart } from "./message-gaps.ts";
 /** What the sync row says when the portal has no such page (`portal-pages.ts`). */
 const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
 
-/**
-What it says once the portal has answered the page with a web page several
-passes running: as far as anyone can tell this portal does not offer it
-(`portal-pages.ts` `PAGE_UNAVAILABLE_CODE`).
-*/
-const PAGE_UNAVAILABLE_CODE = "portal_page_unavailable";
-
 /** The pass is hourly; six hours is the slack visits and messages get too. */
 export const PAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
 
@@ -361,101 +354,132 @@ type StatusFields = Pick<
 >;
 
 /** What each gap reason means, and whether it is a known standing limitation. */
-const GAP_MEANINGS: ReadonlyMap<string, { meaning: string; expected: boolean }> = new Map([
-  [
-    "unparsed",
-    {
-      meaning: "This many rows the portal sent could not be read and were left out.",
-      expected: false,
-    },
-  ],
-  [
-    "part_failed",
-    {
-      meaning:
-        "This part of the page could not be read at all on the last pass, or its paging " +
-        "repeated rows it had already given.",
-      expected: false,
-    },
-  ],
-  [
-    "part_unavailable",
-    {
-      meaning:
-        "This part of the page answered with a web page instead of its data: the portal may " +
-        "not offer it.",
-      expected: false,
-    },
-  ],
-  [
-    "shorter_than_last",
-    {
-      meaning:
-        "This list came back a page or more shorter than the last complete read of it, which " +
-        "is what a stale paging position looks like; nothing in it was marked no longer listed.",
-      expected: false,
-    },
-  ],
-  [
-    "portal_refused",
-    {
-      meaning:
-        "The portal refused or failed a details call, so the pass stopped asking it; the rest " +
-        "are read on a later pass.",
-      expected: false,
-    },
-  ],
-  [
-    "absence_unconfirmed",
-    {
-      meaning:
-        "This many documents were missing from a complete read; each is marked no longer " +
-        "listed only if the next complete read agrees.",
-      expected: true,
-    },
-  ],
-  [
-    "paging_unverified",
-    {
-      meaning: "The list may go on past what was read, and how to ask for the rest is not known.",
-      expected: false,
-    },
-  ],
-  [
-    "details_failed",
-    {
-      meaning:
-        "This many items' details could not be read; each keeps what was stored and is tried " +
-        "again a day later.",
-      expected: false,
-    },
-  ],
-  [
-    "session_ended",
-    {
-      meaning: "The portal session ended while details were being read; the rest wait a pass.",
-      expected: false,
-    },
-  ],
-  [
-    "backfill_pending",
-    {
-      meaning:
-        "This many items' details are waiting their turn: each pass reads only so many, and " +
-        "every one is read in time.",
-      expected: true,
-    },
-  ],
-  [
-    "unread_not_opened",
-    {
-      meaning:
-        "This many test results the portal still marks unread were not opened, so their scans " +
-        "are not known; they are opened once the owner has read them in the portal.",
-      expected: true,
-    },
-  ],
-]);
+const GAP_MEANINGS: ReadonlyMap<string, { meaning: string; expected: boolean; standing?: true }> =
+  new Map([
+    [
+      "unparsed_standing",
+      {
+        meaning:
+          "This many rows the portal sent could not be read, in every read for three days or " +
+          "more: a standing problem, left out, that no longer holds back change tracking.",
+        expected: false,
+        standing: true,
+      },
+    ],
+    [
+      "details_stuck",
+      {
+        meaning:
+          "This many items' details have failed for three days or more; each keeps what was " +
+          "stored and is tried again daily. A standing problem that no longer holds back " +
+          "change tracking.",
+        expected: false,
+        standing: true,
+      },
+    ],
+    [
+      "pass_deadline",
+      {
+        meaning:
+          "This many items' details were not read because the pass ran out of time for this " +
+          "health system; they are read on a later pass.",
+        expected: false,
+      },
+    ],
+    [
+      "unparsed",
+      {
+        meaning: "This many rows the portal sent could not be read and were left out.",
+        expected: false,
+      },
+    ],
+    [
+      "part_failed",
+      {
+        meaning:
+          "This part of the page could not be read at all on the last pass, or its paging " +
+          "repeated rows it had already given.",
+        expected: false,
+      },
+    ],
+    [
+      "part_unavailable",
+      {
+        meaning:
+          "This part of the page answered with a web page instead of its data: the portal may " +
+          "not offer it.",
+        expected: false,
+      },
+    ],
+    [
+      "shorter_than_last",
+      {
+        meaning:
+          "This list came back a page or more shorter than the last complete read of it, which " +
+          "is what a stale paging position looks like; nothing in it was marked no longer listed.",
+        expected: false,
+      },
+    ],
+    [
+      "portal_refused",
+      {
+        meaning:
+          "The portal refused or failed a details call, so the pass stopped this page's details " +
+          "calls; the rest are read on a later pass (the item that met it after all the others).",
+        expected: false,
+      },
+    ],
+    [
+      "absence_unconfirmed",
+      {
+        meaning:
+          "This many documents were missing from a complete read; each is marked no longer " +
+          "listed only if the next complete read agrees.",
+        expected: true,
+      },
+    ],
+    [
+      "paging_unverified",
+      {
+        meaning: "The list may go on past what was read, and how to ask for the rest is not known.",
+        expected: false,
+      },
+    ],
+    [
+      "details_failed",
+      {
+        meaning:
+          "This many items' details could not be read; each keeps what was stored and is tried " +
+          "again a day later.",
+        expected: false,
+      },
+    ],
+    [
+      "session_ended",
+      {
+        meaning: "The portal session ended while details were being read; the rest wait a pass.",
+        expected: false,
+      },
+    ],
+    [
+      "backfill_pending",
+      {
+        meaning:
+          "This many items' details are waiting their turn: each pass reads only so many, and " +
+          "every one is read in time.",
+        expected: true,
+      },
+    ],
+    [
+      "unread_not_opened",
+      {
+        meaning:
+          "This many test results the portal still marks unread were not opened, so their scans " +
+          "are not known; they are opened once the owner has read them in the portal.",
+        expected: true,
+      },
+    ],
+  ]);
 
 /** A stored read's gaps as coverage parts, the page's part standing in for a folder. */
 function partsOf(sync: PortalPageSyncEntry): CoveragePart[] {
@@ -467,6 +491,7 @@ function partsOf(sync: PortalPageSyncEntry): CoveragePart[] {
       count: gap.count,
       meaning: known?.meaning ?? "A reason this server version cannot explain.",
       expected: known?.expected ?? false,
+      ...(known?.standing === true && { standing: true }),
     };
   });
 }
@@ -479,12 +504,9 @@ function statusOf(
   // No portal at all, or a portal without this page: the answer, not a gap.
   if (healthSystem.portal === null) return { status: "not_applicable", reason: "no_portal" };
   if (sync === undefined) return { status: "never" };
-  if (
-    sync.lastErrorCode === PAGE_UNSUPPORTED_CODE ||
-    sync.lastErrorCode === PAGE_UNAVAILABLE_CODE
-  ) {
-    return { status: "unsupported" };
-  }
+  // A page the portal keeps answering with a web page (`portal_page_unavailable`)
+  // is `failed` with that code below: a gap, never "unsupported".
+  if (sync.lastErrorCode === PAGE_UNSUPPORTED_CODE) return { status: "unsupported" };
   const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
   const since = { ...(lastOkAt !== undefined && { lastOkAt }) };
   if (sync.lastErrorCode !== null) {

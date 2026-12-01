@@ -245,6 +245,9 @@ describe("portal page storage", () => {
     const second = order({ identity: "ord:two#1", name: "SECOND PANEL" });
     await storeOrders(repos, healthSystemId, [order(), second]);
 
+    // One complete read that misses it only counts; the second that agrees flags it.
+    const once = await storeOrders(repos, healthSystemId, [order()]);
+    expect(once).toMatchObject({ missing: 0, pending: 1 });
     const gone = await storeOrders(repos, healthSystemId, [order()]);
 
     expect(gone.missing).toBe(1);
@@ -274,6 +277,7 @@ describe("portal page storage", () => {
     const partial = await storeOrders(repos, healthSystemId, [], false);
     expect(partial.missing).toBe(0);
 
+    await storeOrders(repos, healthSystemId, []);
     const complete = await storeOrders(repos, healthSystemId, []);
     expect(complete.missing).toBe(1);
     const stored = await repos.portalPages.listOrders(healthSystemId);
@@ -354,8 +358,9 @@ describe("portal page storage", () => {
     time.advance(24 * 3600 + 1);
     const later = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
     const laterResults = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
-    expect(await later.state("rfl:200000001", "list-2")).toBe("open");
-    expect(await laterResults.state(RESULT, "r-1")).toBe("open");
+    // Tried again, but after every item that never failed.
+    expect(await later.state("rfl:200000001", "list-2")).toBe("retry");
+    expect(await laterResults.state(RESULT, "r-1")).toBe("retry");
   });
 
   it("keeps a result's scans until the result leaves the list or is reopened without them", async () => {
@@ -376,15 +381,20 @@ describe("portal page storage", () => {
     );
     expect(quiet.missing).toBe(0);
 
-    // Reopened with one scan: the other is flagged.
-    const reopened = await storeDocuments(
-      repos,
-      healthSystemId,
-      load([scan(1)], [{ ...first, detailed: true, scans: 1 }]),
-    );
-    expect(reopened.missing).toBe(1);
+    // Reopened with one scan, twice: the other is flagged on the second.
+    const reopen = () =>
+      storeDocuments(
+        repos,
+        healthSystemId,
+        load([scan(1)], [{ ...first, detailed: true, scans: 1 }]),
+      );
+    const reopenedOnce = await reopen();
+    expect(reopenedOnce.missing).toBe(0);
+    const reopenedTwice = await reopen();
+    expect(reopenedTwice.missing).toBe(1);
 
-    // Gone from a complete list: the rest are flagged too.
+    // Gone from two complete lists: the rest are flagged too.
+    await storeDocuments(repos, healthSystemId, load([], []));
     const left = await storeDocuments(repos, healthSystemId, load([], []));
     expect(left.missing).toBe(1);
 
@@ -430,6 +440,7 @@ describe("portal page storage", () => {
       count: 1,
       gaps: [{ part: "my_documents", reason: "paging_unverified", count: 1 }],
       documentsCount: null,
+      unparsedSince: null,
       unavailableStreak: 0,
     });
     expect(sync).toContainEqual(
@@ -505,6 +516,7 @@ async function storeRead(repos: Repos, healthSystemId: string, read: PortalDocum
         count: read.items.length,
         gaps: read.gaps,
         documentsCount: planned.documentsCount,
+        ...(planned.short !== undefined && { short: planned.short }),
       }),
     ],
     planned.tracking,
@@ -526,39 +538,44 @@ function numbered(count: number): number[] {
 }
 
 describe("My Documents, paged by a position the session keeps", () => {
-  it("flags nothing when isInitialLoad does not reset the position (a list over a page)", async () => {
+  // A live check showed the reset IS honored; these keep a session that did not
+  // from flagging anything on its first short read, and show that a short read
+  // repeated exactly is then taken as the list's truth (`judgeShortfall`).
+  it("refuses a first short read from a position that did not reset (a list over a page)", async () => {
     const repos = testRepos({ now: clock().now });
     const healthSystemId = await seedHealthSystem(repos);
     const portal: SessionPortal = { documents: numbered(60), position: 0, resetHonored: false };
     await storeRead(repos, healthSystemId, await readFrom(portal));
 
-    for (let pass = 0; pass < 3; pass++) {
-      const { read, report } = await storeRead(repos, healthSystemId, await readFrom(portal));
-      expect(read.partComplete.document).toBe(false);
-      expect(read.gaps).toContainEqual({
-        part: "my_documents",
-        reason: "shorter_than_last",
-        count: 1,
-      });
-      expect(report.removals).toStrictEqual([]);
-    }
-    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+    const { read, report } = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(read.partComplete.document).toBe(false);
+    expect(read.gaps).toContainEqual({
+      part: "my_documents",
+      reason: "shorter_than_last",
+      count: 1,
+    });
+    expect(report.removals).toStrictEqual([]);
     const [sync] = await repos.portalPages.listSync();
     expect(sync).toMatchObject({ complete: false, documentsCount: 60 });
+
+    // The same short read again agrees with it: accepted, but nothing is
+    // flagged before one more complete read agrees on each absence.
+    const again = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(again.read.partComplete.document).toBe(true);
+    expect(again.report.removals).toStrictEqual([]);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
   });
 
-  it("flags nothing when the reset is not honored on a list of one short page", async () => {
+  it("refuses a first empty read where a one-page list was", async () => {
     const repos = testRepos({ now: clock().now });
     const healthSystemId = await seedHealthSystem(repos);
     const portal: SessionPortal = { documents: numbered(10), position: 0, resetHonored: false };
     await storeRead(repos, healthSystemId, await readFrom(portal));
 
     // The second pass reads nothing: a drop of less than a page, but to zero.
-    for (let pass = 0; pass < 2; pass++) {
-      const { read } = await storeRead(repos, healthSystemId, await readFrom(portal));
-      expect(read.items).toHaveLength(0);
-      expect(read.partComplete.document).toBe(false);
-    }
+    const { read } = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(read.items).toHaveLength(0);
+    expect(read.partComplete.document).toBe(false);
     expect(await missingDocuments(repos, healthSystemId)).toBe(0);
   });
 
@@ -653,5 +670,101 @@ describe("a document whose extension one read leaves blank", () => {
     const [stored] = await repos.portalPages.listDocuments(healthSystemId);
     expect(stored?.payload.fileExtension).toBe("PDF");
     expect(stored?.payload).not.toHaveProperty("downloadOnly");
+  });
+});
+
+describe("a details call that keeps stopping the pass", () => {
+  it("is tried after the rest on the next pass, and held a day after a second strike", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const struck = referral({ detailsStopper: "portal_unreachable" });
+    const result = { identity: RESULT, listDigest: "r-1", detailed: false, scans: 0 };
+
+    await storeReferrals(repos, healthSystemId, [struck]);
+    await storeDocuments(
+      repos,
+      healthSystemId,
+      load([], [{ ...result, stopper: "portal_unreachable" }]),
+    );
+    let referrals = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    let results = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    // One strike: tried again next pass, after everything that never failed.
+    expect(await referrals.state("rfl:200000001", "list-1")).toBe("retry");
+    expect(await results.state(RESULT, "r-1")).toBe("retry");
+    const [stored] = await repos.portalPages.listReferrals(healthSystemId);
+    expect(stored?.payload).not.toHaveProperty("detailsStopper");
+
+    time.advance(3600);
+    await storeReferrals(repos, healthSystemId, [struck]);
+    await storeDocuments(
+      repos,
+      healthSystemId,
+      load([], [{ ...result, stopper: "portal_unreachable" }]),
+    );
+    referrals = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    results = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+    // The second in a row: held back a day, so it cannot block the queue.
+    expect(await referrals.state("rfl:200000001", "list-1")).toBe("failed_recently");
+    expect(await results.state(RESULT, "r-1")).toBe("failed_recently");
+
+    // A read clears it all.
+    time.advance(25 * 3600);
+    await storeReferrals(repos, healthSystemId, [referral(DETAILS)]);
+    referrals = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    expect(await referrals.state("rfl:200000001", "list-1")).toBe("known");
+    expect(await referrals.stuck("rfl:200000001", "list-1")).toBe(false);
+  });
+
+  it("is a standing problem once its details have failed for three days", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const failing = referral({ detailsError: "portal_parse_failed" });
+    await storeReferrals(repos, healthSystemId, [failing]);
+    let plan = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    expect(await plan.stuck("rfl:200000001", "list-1")).toBe(false);
+
+    for (let day = 0; day < 3; day++) {
+      time.advance(24 * 3600 + 1);
+      await storeReferrals(repos, healthSystemId, [failing]);
+    }
+    plan = await repos.portalPages.referralDetailPlan(healthSystemId, 10);
+    expect(await plan.stuck("rfl:200000001", "list-1")).toBe(true);
+  });
+});
+
+describe("a My Documents list that really got shorter", () => {
+  it("is accepted when a second complete read agrees, and a one-off short read heals", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(60), position: 0, resetHonored: true };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    // A one-off short read (as a moved position would give), then a whole one: nothing flagged.
+    portal.documents = numbered(30);
+    const transient = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(transient.read.gaps).toContainEqual({
+      part: "my_documents",
+      reason: "shorter_than_last",
+      count: 1,
+    });
+    portal.documents = numbered(60);
+    const healed = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(healed.read.partComplete.document).toBe(true);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+
+    // A genuine drop: the first short read is refused, the second that agrees is the truth.
+    portal.documents = numbered(30);
+    const first = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(first.read.partComplete.document).toBe(false);
+    const second = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(second.read.partComplete.document).toBe(true);
+    expect(second.report.pending).toBe(30);
+    const [sync] = await repos.portalPages.listSync();
+    expect(sync?.documentsCount).toBe(30);
+    // And the normal rule: one more complete read that agrees flags the 30 gone.
+    const third = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(third.report.missing).toBe(30);
   });
 });
