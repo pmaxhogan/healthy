@@ -137,7 +137,7 @@ function rankOf(record: BrandRecord, query: string): { matched: string; rank: nu
     if (rank !== null && (best === null || rank < best.rank)) best = { matched: candidate, rank };
   }
   if (best !== null) return best;
-  // A location match is the last resort: "St. Louis, MO" finds the systems there
+  // A location match is the last resort: "Springfield, XX" finds the systems there
   // when the owner does not know what the organisation calls itself.
   const byLocation = record.locations.some((location) => location.toLowerCase().includes(query));
   return byLocation ? { matched: record.names[0] ?? "", rank: RANK.location } : null;

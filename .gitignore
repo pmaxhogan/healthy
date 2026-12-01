@@ -20,6 +20,9 @@ worker-configuration.d.ts
 epic_mychart_gcal_sync_reference.md
 session-prompt.md
 
+# Planning handoff that carries personal specifics (device, paths); keep under .local/
+.claude/android-health-connect-spec.md
+
 # Agent harness scratch state
 .claude/scheduled_tasks.lock
 .claude/worktrees/

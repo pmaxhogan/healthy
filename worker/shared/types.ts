@@ -69,7 +69,7 @@ export interface ConnectionDto {
 
 export interface GoogleAccountDto {
   status: ConnectionStatus | "not_connected";
-  /** Primary calendar id doubles as the account label; masked for display (e.g. "p...n@gmail.com"). */
+  /** Primary calendar id doubles as the account label; masked for display (e.g. "p...n@example.test"). */
   accountLabel: string | null;
   accessExpiresAt: string | null;
   lastRefreshAt: string | null;
