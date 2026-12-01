@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
@@ -88,6 +89,18 @@ function wasmModule(): Plugin {
         : null;
     },
   };
+}
+
+// Vitest pipes the stdout and stderr of every forked test worker into this
+// process's own. When output is not a terminal (CI, `npm run check > log`, a
+// pipe) those are file-backed streams, and each live worker adds four listeners
+// to each of them. Node warns at more than ten, which is a handful of workers,
+// so a full run printed `MaxListenersExceededWarning` eight times. It is not a
+// leak: the listeners are removed as the workers exit. Allow one worker per
+// core for each of the three projects, which is the most that can be alive at
+// once, instead of silencing the warning.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.setMaxListeners(Math.max(stream.getMaxListeners(), availableParallelism() * 3));
 }
 
 export default defineConfig({
