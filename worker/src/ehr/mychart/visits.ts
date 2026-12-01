@@ -117,6 +117,7 @@ The number is always UTC milliseconds; the trailing offset is presentational
 and is deliberately ignored, because the zone the visit should be *displayed*
 in comes from the payload's own `TimeZone` field instead.
 */
+// eslint-disable-next-line security/detect-unsafe-regex -- anchored, one unbounded `\d+` between literals, no nested quantifier; linear
 const WCF_DATE = /^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/u;
 
 export function parseWcfDate(value: unknown): number | null {

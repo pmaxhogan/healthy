@@ -196,6 +196,14 @@ export default tseslint.config(
       // repository: the build is staged in waves, and each marker names the
       // wave that fills it in. They are the plan, not forgotten work.
       "sonarjs/todo-tag": "off",
+
+      // Flags every computed member access (`obj[key]`) and cannot see types, so
+      // on typed TypeScript it is almost pure noise: 165 of the 189 warnings the
+      // security preset raised were this one rule. The prototype-pollution cases
+      // it exists for are handled where untrusted keys are actually used (schema
+      // validation with strict objects, Map and Object.create(null) lookups).
+      // Turned off so the other security rules can fail the build.
+      "security/detect-object-injection": "off",
     },
   },
 
@@ -260,6 +268,10 @@ export default tseslint.config(
       // rule cannot tell, and mechanically rewriting related-but-distinct
       // assertions into one parameterised case loses the failure names.
       "sonarjs/parameterized-tests": "off",
+      // Tests read repository files (sources, fixtures, the vendored jq wasm) at
+      // paths they build from `import.meta` and constants; there is no
+      // attacker-controlled input to a test, so this rule only adds noise.
+      "security/detect-non-literal-fs-filename": "off",
     },
   },
   {
@@ -293,21 +305,26 @@ export default tseslint.config(
   },
 
   {
-    // TEMPORARY. The open.epic brands slimmer landed in a separate change that
-    // was written before this config existed, and it trips a set of style and
-    // complexity rules that the rest of the repo passes. Rather than weaken
-    // those rules everywhere, or blanket-ignore the files (which would drop the
-    // security rules too), they are relaxed here and only here.
+    // TEMPORARY, and scoped to the open.epic brands pipeline only. The slimmer
+    // landed in a separate change that was written before this config existed,
+    // and it trips a set of style and complexity rules that the rest of the
+    // repo passes. Rather than weaken those rules everywhere, or blanket-ignore
+    // the files (which would drop the security rules too), they are relaxed here
+    // and only here. `scripts/lib/scrub-fixture.ts` (the fixture scrubber,
+    // privacy-critical) is deliberately NOT listed: it is held to every rule.
     //
-    // TODO: refactor the slimmer -- chiefly splitting the 84-point
-    // cognitive-complexity function -- and delete this whole block.
-    files: ["scripts/slim-brands.mjs", "scripts/lib/**", "test/unit/slim-brands.test.ts"],
+    // TODO: refactor the slimmer -- chiefly splitting its highest cognitive-
+    // complexity function -- and delete this whole block.
+    files: [
+      "scripts/slim-brands.mjs",
+      "scripts/lib/slim-brands.mjs",
+      "test/unit/slim-brands.test.ts",
+    ],
     rules: {
       "sonarjs/cognitive-complexity": "off",
       "sonarjs/super-linear-regex": "off",
       "sonarjs/no-unused-collection": "off",
       "sonarjs/no-redundant-jump": "off",
-      "security/detect-object-injection": "off",
       "unicorn/no-array-sort": "off",
       "unicorn/no-break-in-nested-loop": "off",
       "unicorn/no-unreadable-for-of-expression": "off",

@@ -36,6 +36,7 @@ export const DAY_MS = 86_400_000;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 /** Seconds and a fraction are optional; the offset is not. */
 const INSTANT_PATTERN =
+  // eslint-disable-next-line security/detect-unsafe-regex -- every quantifier is a bounded `{n}`/`{1,9}` or an optional group, anchored at both ends; linear
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 /** True for a `YYYY-MM-DD` the calendar has. */

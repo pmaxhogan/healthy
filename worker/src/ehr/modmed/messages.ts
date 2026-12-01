@@ -373,13 +373,12 @@ function uniquePractitioners(group: readonly PortalThread[]): { name: string }[]
   return out;
 }
 
+// eslint-disable-next-line security/detect-unsafe-regex -- every repetition must consume a literal `:`, so there is no ambiguity to backtrack over
+const REPLY_PREFIXES = /^\s*(?:(?:re|fw|fwd)\s*:\s*)+/iu;
+
 /** A subject with any run of leading `RE:` / `FW:` / `Fwd:` removed, for matching. */
 export function conversationKey(subject: string): string {
-  return subject
-    .replace(/^\s*(?:(?:re|fw|fwd)\s*:\s*)+/iu, "")
-    .replaceAll(/\s+/gu, " ")
-    .trim()
-    .toLowerCase();
+  return subject.replace(REPLY_PREFIXES, "").replaceAll(/\s+/gu, " ").trim().toLowerCase();
 }
 
 /**

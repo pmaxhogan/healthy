@@ -97,7 +97,6 @@ function decodeEntities(value: string): string {
     const lower = entity.toLowerCase();
     if (Object.hasOwn(NAMED, lower)) {
       // `Object.hasOwn` above is the proof; NAMED is a closed literal map.
-      // eslint-disable-next-line security/detect-object-injection -- guarded by the hasOwn check on a module-private literal map.
       return NAMED[lower] ?? whole;
     }
     const codePoint = Number(lower.startsWith("#x") ? `0x${lower.slice(2)}` : lower.slice(1));

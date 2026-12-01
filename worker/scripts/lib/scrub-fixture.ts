@@ -80,6 +80,31 @@ function scrubExtensions(list: unknown): unknown {
   });
 }
 
+/** Returned by `walkEntry` for a key that is left out of its parent altogether. */
+const DROP = Symbol("drop");
+
+/** One key of an object, scrubbed; `DROP` when the key must not be kept at all. */
+function walkEntry(
+  key: string,
+  raw: unknown,
+  isPatient: boolean,
+  sandboxBase: string,
+  placeholderBase: string,
+): unknown {
+  if (key === "telecom" && isPatient) return DROP; // dropped entirely, see the module comment
+  if (key === "meta" && isRecord(raw)) {
+    const restMeta: Record<string, unknown> = {};
+    for (const [metaKey, metaValue] of Object.entries(raw)) {
+      if (metaKey !== "security") restMeta[metaKey] = metaValue;
+    }
+    return walk(restMeta, sandboxBase, placeholderBase);
+  }
+  if (key === "extension") return walk(scrubExtensions(raw), sandboxBase, placeholderBase);
+  return key === "address" && isPatient && Array.isArray(raw)
+    ? raw.map((entry: unknown) => scrubAddress(entry))
+    : walk(raw, sandboxBase, placeholderBase);
+}
+
 function walk(value: unknown, sandboxBase: string, placeholderBase: string): unknown {
   if (typeof value === "string") return rewriteUrl(value, sandboxBase, placeholderBase);
   if (Array.isArray(value)) {
@@ -90,24 +115,9 @@ function walk(value: unknown, sandboxBase: string, placeholderBase: string): unk
   const isPatient = value.resourceType === "Patient";
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
-    if (key === "telecom" && isPatient) continue; // dropped entirely, see the module comment
-    if (key === "meta" && isRecord(raw)) {
-      const restMeta: Record<string, unknown> = {};
-      for (const [metaKey, metaValue] of Object.entries(raw)) {
-        if (metaKey !== "security") restMeta[metaKey] = metaValue;
-      }
-      out[key] = walk(restMeta, sandboxBase, placeholderBase);
-      continue;
-    }
-    if (key === "extension") {
-      out[key] = walk(scrubExtensions(raw), sandboxBase, placeholderBase);
-      continue;
-    }
-    if (key === "address" && isPatient && Array.isArray(raw)) {
-      out[key] = raw.map((entry: unknown) => scrubAddress(entry));
-      continue;
-    }
-    out[key] = walk(raw, sandboxBase, placeholderBase);
+    const entry = walkEntry(key, raw, isPatient, sandboxBase, placeholderBase);
+    if (entry === DROP) continue;
+    out[key] = entry;
   }
   return out;
 }

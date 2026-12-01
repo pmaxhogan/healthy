@@ -289,6 +289,7 @@ async function runPreview(): Promise<void> {
       ...(scope.value.resourceType !== null && { resourceType: scope.value.resourceType }),
       field: spec.value,
     });
+    // eslint-disable-next-line security/detect-possible-timing-attacks -- `token` is a request counter that drops a stale preview, not a secret
     if (token !== previewRun.value) return;
     preview.value = result;
     problems.value = [];

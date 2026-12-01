@@ -23,7 +23,6 @@ export const EPIC_SANDBOX_BASE = "https://fhir.epic.com/interconnect-fhir-oauth/
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the type parameter is the point of this helper: it is how a test says "this file is a Bundle" once, instead of casting at every use.
 export function loadFixture<T>(name: string): T {
   const path = new URL(`../../fixtures/epic/${name}`, import.meta.url);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the name is a literal written in a test file, never input.
   const text = readFileSync(path, "utf8");
   return JSON.parse(text) as T;
 }

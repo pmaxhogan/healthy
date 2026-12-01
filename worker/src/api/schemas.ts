@@ -80,6 +80,7 @@ allowlisted most of the internet, silently.
 Case-insensitive: entries are lower-cased on the way to storage, by
 `formatAllowlistCsv`.
 */
+// eslint-disable-next-line security/detect-unsafe-regex -- one unnested `*` between two anchors, applied to a label of at most 63 characters (see isSenderDomain); not super-linear
 const DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 const MAX_DOMAIN_CHARS = 253;
 const MAX_LABEL_CHARS = 63;

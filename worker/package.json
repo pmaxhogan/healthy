@@ -15,7 +15,7 @@
     "typecheck": "npm run types && tsc -p tsconfig.worker.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json && vue-tsc -p tsconfig.app.json",
     "types": "wrangler types --check || wrangler types",
     "prelint": "npm run types",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "knip": "knip",
     "test": "vitest run",

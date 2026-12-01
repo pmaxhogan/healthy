@@ -9,9 +9,11 @@ not. A caller who means a local day passes instants with their own offset.
 */
 
 /** `YYYY`, `YYYY-MM` or `YYYY-MM-DD`: a whole UTC period rather than an instant. */
+// eslint-disable-next-line security/detect-unsafe-regex -- fixed-width digit groups, each optional, anchored; cannot backtrack super-linearly
 const DATE_ONLY = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/u;
 
 /** The time of day after the `T`, once any offset is taken off. */
+// eslint-disable-next-line security/detect-unsafe-regex -- fixed-width digit groups, each optional, anchored; cannot backtrack super-linearly
 const TIME_OF_DAY = /^\d{2}:\d{2}(?::\d{2})?(?:\.\d{1,9})?$/u;
 
 /** A trailing `Z` or `+HH:MM` / `-HH:MM`. */

@@ -74,6 +74,7 @@ export function parseAppointmentDate(value: unknown): number | null {
   const zone = /(?:Z|[+-]\d{2}:?\d{2})$/u.exec(trimmed)?.[0];
   if (zone === undefined) return null;
   const local = trimmed.slice(0, -zone.length);
+  // eslint-disable-next-line security/detect-unsafe-regex -- fixed-width, anchored, optional groups only; cannot backtrack super-linearly
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?$/u.test(local)) return null;
   const offset = zone === "Z" ? "Z" : `${zone.slice(0, 3)}:${zone.slice(-2)}`;
   const ms = Date.parse(`${local}${offset}`);

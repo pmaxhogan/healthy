@@ -65,6 +65,7 @@ const SECOND_LEVEL_SUFFIXES: ReadonlySet<string> = new Set([
   "com.ua",
 ]);
 
+// eslint-disable-next-line security/detect-unsafe-regex -- every repetition is bounded ({1,3}, {3}) and separated by a literal dot; linear
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
 
 /** The lower-cased hostname of a URL, or "" when it is not one. */

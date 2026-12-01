@@ -365,6 +365,7 @@ async function everyAnswer(type: string): Promise<string> {
 /** True when `value` appears in `text` as a number of its own, not inside another. */
 function holds(text: string, value: number): boolean {
   const pattern = String(value).replace(".", String.raw`\.`);
+  // eslint-disable-next-line security/detect-non-literal-regexp -- `pattern` is a number's own digits with its one `.` escaped, built from test data
   return new RegExp(String.raw`(?<![\d.])${pattern}(?![\d.])`, "u").test(text);
 }
 

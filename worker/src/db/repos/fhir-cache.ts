@@ -160,8 +160,9 @@ export function makeFhirCacheRepo(ctx: Ctx) {
         const storedId = await blindId(healthSystemId, resource.resourceType, resource.id);
         const lastUpdated = parseLastUpdated(resource.meta?.lastUpdated);
 
-        // security/detect-possible-timing-attacks warns because the variable is
-        // called `hash`: it is a content digest for change detection, not a secret.
+        // The rule warns because the variable is called `hash`: it is a content
+        // digest for change detection, not a secret.
+        // eslint-disable-next-line security/detect-possible-timing-attacks -- compares two content digests for change detection; no secret is involved
         if (existing.get(`${resource.resourceType}:${storedId}`) === hash) {
           report.unchanged += 1;
           statements.push(

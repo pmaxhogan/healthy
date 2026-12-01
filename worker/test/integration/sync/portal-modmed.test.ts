@@ -82,6 +82,7 @@ function practice(rows: () => unknown[]) {
       match: UPCOMING,
       respond: ({ init }) => {
         const auth = new Headers(init.headers).get("authorization");
+        // eslint-disable-next-line security/detect-possible-timing-attacks -- a synthetic test token compared inside a stub
         if (auth !== "Bearer synthetic-access-1") return json({ statusCode: 500 }, {}, 500);
         const all = rows();
         return json(all, { count: String(all.length), pagenumber: "1", pagesize: "50" });

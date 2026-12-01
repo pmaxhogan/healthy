@@ -314,6 +314,7 @@ export function makePortalMessagesRepo(ctx: Ctx) {
       "portal_messages.content_hash",
       `${healthSystemId}\u{0}${plaintext}`,
     );
+    // eslint-disable-next-line security/detect-possible-timing-attacks -- compares two content digests for change detection; no secret is involved
     if (prior?.content_hash === hash) {
       if (prior.state === "active") return { write: null, sealed: false };
       const restore = ctx.db

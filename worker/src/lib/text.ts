@@ -13,6 +13,7 @@ wraps a phone number in U+202A ... U+202C so it lays out left-to-right in a
 right-to-left page, and copied into a calendar event or an MCP answer they make
 the number look corrupt or fail to dial.
 */
+// eslint-disable-next-line security/detect-unsafe-regex -- a single character class with no quantifier at all (the `g` flag is for replaceAll); the rule is counting the class's code points
 const BIDI_CONTROLS = /[\u{61C}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu;
 
 /**

@@ -338,7 +338,7 @@ async function main(): Promise<void> {
   }
 
   const secret = await readSecret();
-  if (secret === "") {
+  if (secret.length === 0) {
     throw new Error("the client secret was empty");
   }
 

@@ -96,7 +96,11 @@ function formAction(html: string): string | null {
 function inputValue(html: string, name: string): string | null {
   for (const tag of html.matchAll(/<input\b[^>]*>/giu)) {
     const text = tag[0];
-    const named = new RegExp(String.raw`\bname="${name}"`, "u").test(text);
+    // Any `name="..."` attribute equal to `name` (the `\b` also lets `data-name=` through, as before).
+    let named = false;
+    for (const attribute of text.matchAll(/\bname="([^"]*)"/gu)) {
+      if (attribute[1] === name) named = true;
+    }
     if (!named) continue;
     return /\bvalue="([^"]*)"/u.exec(text)?.[1] ?? "";
   }
