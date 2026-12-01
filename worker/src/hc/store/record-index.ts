@@ -56,9 +56,9 @@ can hold more records than that.
 
 import { all, chunk as pages } from "../../db/client.ts";
 
+import type { Ctx } from "../../db/client.ts";
 import type { Meter } from "./budget.ts";
 import type { ChunkKey } from "./keys.ts";
-import type { Ctx } from "../../db/client.ts";
 
 export interface IndexEntry {
   key: ChunkKey;

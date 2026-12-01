@@ -49,5 +49,9 @@ const routes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory(),
   routes,
+  // vue-router deprecated `scrollBehavior` in favour of the experimental
+  // `ScrollRestoration` component; moving a stable app onto an experimental API
+  // is not a dependency bump, so this stays until that API leaves experimental.
+  // eslint-disable-next-line @typescript-eslint/no-deprecated
   scrollBehavior: () => ({ top: 0 }),
 });

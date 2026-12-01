@@ -17,8 +17,8 @@ import { AUTH_REQUIRED_HEADER, AUTH_REQUIRED_VALUE, loginPage } from "./login-pa
 import { safeNextPath } from "./safe-next-path.ts";
 import { verifySession } from "./session.ts";
 
-import type { AuthVariables } from "./security-headers.ts";
 import type { Env } from "../env.ts";
+import type { AuthVariables } from "./security-headers.ts";
 import type { ApiError } from "@shared/types.ts";
 
 /** The Hono environment every router in this app is typed against. */

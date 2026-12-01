@@ -67,10 +67,10 @@ import { applyPolicy, sortedWarnings } from "../policy/filter.ts";
 import { INCOMPLETE_WARNING, coverageIncomplete, coverageWarnings } from "./coverage.ts";
 import { runJqOverItems } from "./jq/engine.ts";
 
-import type { CoverageEntry } from "./coverage.ts";
-import type { JqFailureCode } from "./jq/engine.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { CoverageEntry } from "./coverage.ts";
+import type { JqFailureCode } from "./jq/engine.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 /** Stable error codes a tool can answer with. */

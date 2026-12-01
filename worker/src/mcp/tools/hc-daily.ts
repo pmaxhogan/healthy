@@ -60,7 +60,7 @@ const DAILY_SUMMARY_TYPE = "DailySummary";
 
 const DAY_ARG = z
   .string()
-  .refine(isCalendarDate, { message: "must be a calendar date (2026-01-31)" })
+  .refine(isCalendarDate, { error: "must be a calendar date (2026-01-31)" })
   .optional()
   .describe("One local day. Not together with `start`/`end`.");
 

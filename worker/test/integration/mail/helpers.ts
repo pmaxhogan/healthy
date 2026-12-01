@@ -43,6 +43,7 @@ export function fakeEmail(
     headers: new Headers(),
     raw: stream,
     rawSize: options.rawSizeOverride ?? bytes.byteLength,
+    canBeForwarded: true,
     setReject(reason: string): void {
       rejections.push(reason);
     },

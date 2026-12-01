@@ -97,11 +97,11 @@ import { errorFields } from "../lib/log.ts";
 
 import { DEFAULT_PUBLIC_ORIGIN, resolveDeps } from "./deps.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { TrelloAlerts } from "../alerts/trello.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { AlertRow, SyncFailureRow } from "../db/rows.ts";
+import type { SyncDeps } from "./deps.ts";
 
 /**
 Who an alert is about: the Google account, one health system's FHIR connection,

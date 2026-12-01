@@ -32,6 +32,8 @@ import {
   TransientError,
 } from "../lib/retry.ts";
 
+import type { Logger } from "../lib/log.ts";
+import type { RetryOpts } from "../lib/retry.ts";
 import type {
   CalendarEventBody,
   CalendarEventModel,
@@ -40,8 +42,6 @@ import type {
   EventDateTime,
   EventRecord,
 } from "./types.ts";
-import type { Logger } from "../lib/log.ts";
-import type { RetryOpts } from "../lib/retry.ts";
 
 const BASE = "https://www.googleapis.com/calendar/v3";
 const JSON_CONTENT_TYPE = "application/json";

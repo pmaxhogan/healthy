@@ -24,10 +24,10 @@ import { applyPolicy } from "../policy/filter.ts";
 
 import { convertDocument, isConvertible } from "./document-text.ts";
 
-import type { TaggedItem } from "./collect.ts";
-import type { Messages } from "./message-items.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { TaggedItem } from "./collect.ts";
+import type { Messages } from "./message-items.ts";
 
 /** Image types a model can be handed as an image content block. */
 const IMAGE_TYPES: ReadonlySet<string> = new Set([

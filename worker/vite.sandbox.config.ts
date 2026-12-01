@@ -38,7 +38,7 @@ export default defineConfig({
     target: "es2022",
     modulePreload: false,
     cssCodeSplit: false,
-    rollupOptions: {
+    rolldownOptions: {
       input: fileURLToPath(new URL("tool-sandbox.html", import.meta.url)),
     },
   },

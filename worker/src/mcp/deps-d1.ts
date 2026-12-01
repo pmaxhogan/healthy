@@ -47,6 +47,15 @@ import {
 import { documentText } from "./binary.ts";
 import { REFERENCE_TYPES } from "./collect.ts";
 
+import type { Ctx } from "../db/client.ts";
+import type { Repos } from "../db/index.ts";
+import type { StoredAttachment } from "../db/repos/portal-message-attachments.ts";
+import type { ConnectionRow, HealthSystemRow, PortalAccountRow } from "../db/rows.ts";
+import type { Env } from "../env.ts";
+import type { HcSyncState } from "../hc/wire.ts";
+import type { Logger } from "../lib/log.ts";
+import type { PolicyRules } from "../policy/rules.ts";
+import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
 import type {
   AuditRecord,
   CacheCount,
@@ -64,15 +73,6 @@ import type {
   ToolDeps,
 } from "./deps.ts";
 import type { HcReads } from "./hc/reads.ts";
-import type { Ctx } from "../db/client.ts";
-import type { Repos } from "../db/index.ts";
-import type { StoredAttachment } from "../db/repos/portal-message-attachments.ts";
-import type { ConnectionRow, HealthSystemRow, PortalAccountRow } from "../db/rows.ts";
-import type { Env } from "../env.ts";
-import type { HcSyncState } from "../hc/wire.ts";
-import type { Logger } from "../lib/log.ts";
-import type { PolicyRules } from "../policy/rules.ts";
-import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
 import type { PortalSignInState } from "@shared/types.ts";
 
 /**

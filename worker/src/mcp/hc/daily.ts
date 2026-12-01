@@ -52,12 +52,12 @@ import { groupSessions } from "./sessions.ts";
 import { MINUTE_MS } from "./time.ts";
 import { fileUnder, finite, meanOf, numbersOf } from "./util.ts";
 
+import type { ExerciseSummary, SleepNight } from "../../hc/rollup/types.ts";
+import type { HcRecord } from "../../hc/wire.ts";
 import type { AggregateRow, Metric } from "./aggregate.ts";
 import type { HcReads } from "./reads.ts";
 import type { Group } from "./sessions.ts";
 import type { Range, ZoneClock } from "./time.ts";
-import type { ExerciseSummary, SleepNight } from "../../hc/rollup/types.ts";
-import type { HcRecord } from "../../hc/wire.ts";
 
 /**
 How close a RestingHeartRate record must be to a BloodPressure reading from

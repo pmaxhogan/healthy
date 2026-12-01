@@ -13,8 +13,8 @@ import { AppError } from "../../lib/errors.ts";
 import { createModMedClient } from "./client.ts";
 import { discoverModMed } from "./discovery.ts";
 
-import type { ModMedEndpoint } from "./discovery.ts";
 import type { AnyPortalEndpoint, PortalAdapter } from "../mychart/index.ts";
+import type { ModMedEndpoint } from "./discovery.ts";
 
 export type { ModMedEndpoint } from "./discovery.ts";
 

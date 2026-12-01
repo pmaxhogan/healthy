@@ -28,11 +28,11 @@ import { isHealthSystemDenied } from "../policy/rules.ts";
 import { buildCoverage } from "./coverage.ts";
 import { windowBound } from "./window.ts";
 
-import type { CoverageEntry } from "./coverage.ts";
-import type { CachedRow, HealthSystemInfo, ToolDeps } from "./deps.ts";
 import type { NormalizeCtx, NormalizedResource } from "../fhir/normalize/index.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { CoverageEntry } from "./coverage.ts";
+import type { CachedRow, HealthSystemInfo, ToolDeps } from "./deps.ts";
 import type * as fhir4 from "fhir/r4";
 
 /** Resource types a reference in a clinical resource can point at. */

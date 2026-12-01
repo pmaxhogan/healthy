@@ -47,6 +47,10 @@ import {
 
 import { withinWindow } from "./collect.ts";
 
+import type { MessageAuthorRole, MessageFolder } from "../ehr/mychart/index.ts";
+import type { RawEntry } from "../policy/filter.ts";
+import type { PolicyRules } from "../policy/rules.ts";
+import type { MessageSighting } from "../sync/message-dedupe.ts";
 import type { TaggedItem } from "./collect.ts";
 import type { CoverageEntry, CoverageStatus } from "./coverage.ts";
 import type {
@@ -55,10 +59,6 @@ import type {
   PortalMessageSyncEntry,
   ToolDeps,
 } from "./deps.ts";
-import type { MessageAuthorRole, MessageFolder } from "../ehr/mychart/index.ts";
-import type { RawEntry } from "../policy/filter.ts";
-import type { PolicyRules } from "../policy/rules.ts";
-import type { MessageSighting } from "../sync/message-dedupe.ts";
 
 /** The resource type every message item carries: FHIR's name for a message. */
 const MESSAGE_RESOURCE_TYPE = "Communication";

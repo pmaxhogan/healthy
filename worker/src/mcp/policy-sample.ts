@@ -42,10 +42,10 @@ import { shapesForScope, toolShapes } from "../policy/tree.ts";
 import { callMcpTool } from "./admin-call.ts";
 import { TOOL_NAMES } from "./tool-names.ts";
 
-import type { ToolDeps } from "./deps.ts";
 import type { McpPolicyRow } from "../db/rows.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { ToolDeps } from "./deps.ts";
 import type {
   FieldRuleSpec,
   PolicyKeyNode,

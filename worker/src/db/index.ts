@@ -37,8 +37,8 @@ import { makePortalVisitsRepo } from "./repos/portal-visits.ts";
 import { makeRunLogRepo } from "./repos/run-log.ts";
 import { makeSyncFailuresRepo } from "./repos/sync-failures.ts";
 
-import type { Ctx, CtxOptions } from "./client.ts";
 import type { Env } from "../env.ts";
+import type { Ctx, CtxOptions } from "./client.ts";
 
 export function makeRepos(ctx: Ctx) {
   return {

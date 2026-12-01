@@ -46,10 +46,10 @@ import { SIGN_IN_BUSY_CODE, acquirePortalSignIn, releasePortalSignIn } from "./p
 import { openPortalSession, portalDeps } from "./portal-signin.ts";
 import { syncMessages } from "./portal-sync.ts";
 
-import type { SyncDeps } from "./deps.ts";
-import type { MessageRefreshResult, MessageRefreshSkip } from "./message-refresh-result.ts";
 import type { Ctx } from "../db/client.ts";
 import type { PortalAccountRow } from "../db/rows.ts";
+import type { SyncDeps } from "./deps.ts";
+import type { MessageRefreshResult, MessageRefreshSkip } from "./message-refresh-result.ts";
 
 /** The gate's holder name for a refresh, so a stuck lock says who took it. */
 const GATE_HOLDER = "messages";

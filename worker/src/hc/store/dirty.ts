@@ -40,8 +40,8 @@ import { batch, one, run } from "../../db/client.ts";
 
 import { HOUR_MS } from "./keys.ts";
 
-import type { Meter } from "./budget.ts";
 import type { Ctx } from "../../db/client.ts";
+import type { Meter } from "./budget.ts";
 
 type DirtyKind = "hr" | "day" | "sleep" | "exercise";
 export type DirtyMark = readonly [kind: DirtyKind, key: string];

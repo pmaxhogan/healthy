@@ -22,12 +22,12 @@ import { createMyChartClient } from "./client.ts";
 import { createCustomOidcClient } from "./custom-oidc/client.ts";
 import { discoverPortal } from "./discovery.ts";
 
+import type { Logger } from "../../lib/log.ts";
+import type { ModMedEndpoint } from "../modmed/index.ts";
 import type { PortalClient } from "./client.ts";
 import type { CookieJar } from "./cookie-jar.ts";
 import type { PortalCustomSettings } from "./custom-oidc/client.ts";
 import type { PortalEndpoint } from "./discovery.ts";
-import type { Logger } from "../../lib/log.ts";
-import type { ModMedEndpoint } from "../modmed/index.ts";
 
 export type { PortalClient, PortalCredentials, SecondaryValidation } from "./client.ts";
 export type { PortalCustomSettings } from "./custom-oidc/client.ts";

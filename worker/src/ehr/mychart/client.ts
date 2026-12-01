@@ -67,6 +67,7 @@ import {
   XHR_HEADER,
 } from "./wire.ts";
 
+import type { Logger } from "../../lib/log.ts";
 import type { CookieJar } from "./cookie-jar.ts";
 import type { PortalEndpoint } from "./discovery.ts";
 import type { PortalHttpDeps, PortalResponse } from "./http.ts";
@@ -74,7 +75,6 @@ import type { AttachmentHandle, PortalMessagesResult } from "./messages.ts";
 import type { VisitDetails } from "./visit-details.ts";
 import type { PortalVisit } from "./visits.ts";
 import type { UsernameField } from "./wire.ts";
-import type { Logger } from "../../lib/log.ts";
 import type { PortalSignInStatus } from "@shared/types.ts";
 
 export interface PortalCredentials {
@@ -424,7 +424,6 @@ export function createMyChartClient(deps: PortalClientDeps): PortalClient {
     jar,
     maxRedirects: deps.maxRedirects,
   };
-  // eslint-disable-next-line sonarjs/pseudo-random -- this randomness is a cache-buster in a query string, never a secret; the endpoints are documented as taking one.
   const random = deps.random ?? ((): number => Math.random());
   const noCache = (): string => String(Math.floor(random() * 1_000_000_000_000_000));
   const url = (path: string, query: Record<string, string> = {}): string =>

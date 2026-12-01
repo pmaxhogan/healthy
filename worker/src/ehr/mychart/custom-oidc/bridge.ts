@@ -69,10 +69,10 @@ import {
   SSO_TOKEN_COOKIE,
 } from "./wire-custom.ts";
 
-import type { ShellApi } from "./api.ts";
 import type { Logger } from "../../../lib/log.ts";
 import type { OpenIdRequest, OpenIdResponse } from "../html.ts";
 import type { PortalResponse } from "../http.ts";
+import type { ShellApi } from "./api.ts";
 
 export interface BridgeDeps {
   api: ShellApi;

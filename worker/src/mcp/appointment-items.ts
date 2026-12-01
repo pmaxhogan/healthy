@@ -60,11 +60,11 @@ import { portalVisitView } from "../sync/portal-mapping.ts";
 
 import { collect, spec, withinWindow } from "./collect.ts";
 
-import type { TaggedItem } from "./collect.ts";
-import type { PortalVisitRecord, HealthSystemInfo, ToolDeps } from "./deps.ts";
 import type { RawEntry } from "../policy/filter.ts";
 import type { Sighting } from "../sync/portal-dedupe.ts";
 import type { Boilerplate } from "../sync/portal-directions.ts";
+import type { TaggedItem } from "./collect.ts";
+import type { PortalVisitRecord, HealthSystemInfo, ToolDeps } from "./deps.ts";
 
 /** Told to the caller whenever a portal item's `raw` is the bare placeholder. */
 export const PORTAL_RAW_WARNING = "portal_items_have_no_raw";

@@ -108,10 +108,6 @@ import { groupSessions } from "./sessions.ts";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "./time.ts";
 import { compareText, fileUnder, listOf, mapUnder, sortedBy, sortedText } from "./util.ts";
 
-import type { ExcludedValues, PartCleaner, PartSource, StatsPart } from "./parts.ts";
-import type { HcReads } from "./reads.ts";
-import type { Spanned, Stored } from "./sessions.ts";
-import type { Range, ZoneClock } from "./time.ts";
 import type { CalendarBucket, CalendarBucketSpan } from "../../hc/rollup/day.ts";
 import type {
   BucketRollup,
@@ -119,6 +115,10 @@ import type {
   FieldStats,
   SpreadShare,
 } from "../../hc/rollup/types.ts";
+import type { ExcludedValues, PartCleaner, PartSource, StatsPart } from "./parts.ts";
+import type { HcReads } from "./reads.ts";
+import type { Spanned, Stored } from "./sessions.ts";
+import type { Range, ZoneClock } from "./time.ts";
 
 const TYPE_SLEEP = "SleepSession";
 const TYPE_EXERCISE = "ExerciseSession";

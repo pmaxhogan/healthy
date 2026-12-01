@@ -125,6 +125,8 @@ import { parseBatch } from "./wire.ts";
 
 import type { Blinder } from "../db/blind.ts";
 import type { Ctx } from "../db/client.ts";
+import type { QueuedBatch } from "../db/repos/hc-ingest-queue.ts";
+import type { SyncDeps } from "../sync/deps.ts";
 import type { SliceBudget } from "./store/budget.ts";
 import type { StoredChunk } from "./store/chunks.ts";
 import type { BacklogRow, DirtyMark } from "./store/dirty.ts";
@@ -132,8 +134,6 @@ import type { ChunkKey, UpsertGroup } from "./store/keys.ts";
 import type { SliceMemo } from "./store/rebuild.ts";
 import type { BatchArrival, IndexEntry } from "./store/record-index.ts";
 import type { HcRecord, ParsedBatch } from "./wire.ts";
-import type { QueuedBatch } from "../db/repos/hc-ingest-queue.ts";
-import type { SyncDeps } from "../sync/deps.ts";
 
 /** Where the apply of one batch has got to. Counts and positions only. */
 interface ApplyCursor {

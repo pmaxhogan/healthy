@@ -32,11 +32,11 @@ import type {
   McpSyncRequestLimits,
 } from "../db/rows.ts";
 import type { SyncWarning } from "../db/schemas.ts";
-import type { HcReads } from "./hc/reads.ts";
 import type { PortalMessage, PortalThread, PortalVisit } from "../ehr/mychart/index.ts";
 import type { Logger } from "../lib/log.ts";
 import type { PolicyRules } from "../policy/rules.ts";
 import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
+import type { HcReads } from "./hc/reads.ts";
 
 /** Resource type the decoded text of a clinical document is cached under. */
 export const BINARY_TEXT_TYPE = "_binary_text";

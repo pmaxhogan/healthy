@@ -61,11 +61,11 @@ import {
   UPCOMING_SELECTOR,
 } from "./wire.ts";
 
-import type { ModMedEndpoint } from "./discovery.ts";
 import type { Logger } from "../../lib/log.ts";
 import type { PortalClient, PortalCredentials } from "../mychart/client.ts";
 import type { CookieJar } from "../mychart/cookie-jar.ts";
 import type { PortalVisit } from "../mychart/visits.ts";
+import type { ModMedEndpoint } from "./discovery.ts";
 import type { PortalSignInStatus } from "@shared/types.ts";
 
 export interface ModMedClientDeps {

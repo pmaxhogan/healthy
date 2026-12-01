@@ -37,9 +37,9 @@ import { toIso } from "../lib/time.ts";
 import { resolveDeps } from "./deps.ts";
 import { withGoogleHealthAccessToken } from "./google-tokens.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
 import type { GhDay, GhType, GoogleHealthClient } from "../google/health.ts";
+import type { SyncDeps } from "./deps.ts";
 
 /** How many days back an ordinary read starts. */
 export const RECENT_DAYS = 14;

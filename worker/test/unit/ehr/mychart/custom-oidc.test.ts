@@ -31,11 +31,11 @@ import {
   stubPortal,
 } from "./fixtures.ts";
 
-import type { PortalCall, PortalFetchStub } from "./fixtures.ts";
 import type { PortalClient } from "../../../../src/ehr/mychart/client.ts";
 import type { PortalCustomSettings } from "../../../../src/ehr/mychart/custom-oidc/client.ts";
 import type { PortalEndpoint } from "../../../../src/ehr/mychart/discovery.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalCall, PortalFetchStub } from "./fixtures.ts";
 
 const T0 = 1_767_225_600;
 /** The correlation id `sendCode` mints from the injected clock. */

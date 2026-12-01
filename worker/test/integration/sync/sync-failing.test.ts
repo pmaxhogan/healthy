@@ -38,10 +38,10 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { FhirServer, SeededHealthSystem, Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
 import type { SyncDeps } from "../../../src/sync/deps.ts";
 import type { FakePortal } from "../portal/helpers.ts";
+import type { FhirServer, SeededHealthSystem, Upstreams } from "./helpers.ts";
 import type { RunSummary } from "@shared/types.ts";
 
 beforeEach(resetSyncDb);

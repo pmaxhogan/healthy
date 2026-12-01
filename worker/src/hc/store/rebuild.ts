@@ -103,14 +103,14 @@ import { readHrPoints, readRecords, tzDigest } from "./read.ts";
 import { lookupIndex } from "./record-index.ts";
 import { openJson, payloadAad, permanentStoreCode, sealJson } from "./sealed.ts";
 
-import type { Meter } from "./budget.ts";
-import type { StoredChunk } from "./chunks.ts";
-import type { DirtyRow } from "./dirty.ts";
-import type { ChunkKey, DayRun } from "./keys.ts";
 import type { Ctx } from "../../db/client.ts";
 import type { HrSample } from "../rollup/hr.ts";
 import type { BucketRollup } from "../rollup/types.ts";
 import type { HcRecord } from "../wire.ts";
+import type { Meter } from "./budget.ts";
+import type { StoredChunk } from "./chunks.ts";
+import type { DirtyRow } from "./dirty.ts";
+import type { ChunkKey, DayRun } from "./keys.ts";
 
 /**
 How far either side of a sleep session its context is read, and so how far

@@ -22,8 +22,8 @@ import {
   stubPortal,
 } from "./fixtures.ts";
 
-import type { PortalFetchStub } from "./fixtures.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalFetchStub } from "./fixtures.ts";
 
 const SITE = "https://portal.example-portal.test";
 /** A second origin on the same registrable domain. */

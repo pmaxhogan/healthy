@@ -25,8 +25,8 @@ which re-establishes it under its own limits, or for the owner.
 
 import { DAY_SECONDS, utcDayNumber } from "../lib/time.ts";
 
-import type { HealthSystemInfo } from "./deps.ts";
 import type { McpSyncKind, McpSyncRequestEntry, McpSyncRequestLimits } from "../db/rows.ts";
+import type { HealthSystemInfo } from "./deps.ts";
 
 /** The three kinds of sync a caller can ask for, cheapest first. */
 export const SYNC_KINDS = ["ordinary", "full", "portal"] as const satisfies readonly McpSyncKind[];

@@ -31,7 +31,7 @@ export default defineConfig({
     outDir: "dist",
     target: "es2022",
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: fileURLToPath(new URL("index.html", import.meta.url)),
     },
   },

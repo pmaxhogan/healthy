@@ -29,9 +29,9 @@ import { openReconnectAlert, resolveReconnectAlert } from "./alerts.ts";
 import { DEFAULT_PUBLIC_ORIGIN, resolveDeps } from "./deps.ts";
 import { LEASE_TTL_MS, REFRESH_SKEW_MS } from "./tokens.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
 import type { CalendarClient } from "../google/calendar.ts";
+import type { SyncDeps } from "./deps.ts";
 
 const LEASE_WAIT_ATTEMPTS = 5;
 const LEASE_WAIT_MS = 400;

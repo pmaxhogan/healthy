@@ -31,8 +31,8 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { FhirServer, Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
+import type { FhirServer, Upstreams } from "./helpers.ts";
 import type * as fhir4 from "fhir/r4";
 
 beforeEach(resetSyncDb);

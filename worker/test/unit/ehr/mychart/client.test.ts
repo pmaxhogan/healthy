@@ -56,10 +56,10 @@ import {
   messageCenter,
 } from "./message-fixtures.ts";
 
-import type { PortalCall, PortalFetchStub } from "./fixtures.ts";
 import type { PortalClient } from "../../../../src/ehr/mychart/client.ts";
 import type { PortalEndpoint } from "../../../../src/ehr/mychart/discovery.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalCall, PortalFetchStub } from "./fixtures.ts";
 
 const T0 = 1_767_225_600;
 const CREDENTIALS = { username: "owner-login", password: "owner-password" };

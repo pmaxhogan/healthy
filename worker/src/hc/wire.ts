@@ -107,7 +107,7 @@ const recordSchema = z
       record.time === undefined
         ? record.start !== undefined && record.end !== undefined && record.end >= record.start
         : record.start === undefined && record.end === undefined,
-    { message: "a record carries either time, or start and end with end >= start" },
+    { error: "a record carries either time, or start and end with end >= start" },
   );
 
 /** One Health Connect record as the phone serialised it. Unknown fields are kept. */

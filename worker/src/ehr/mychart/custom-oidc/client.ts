@@ -50,10 +50,10 @@ import {
 import { bridgeToClassicSession } from "./bridge.ts";
 import { JAR_EXTRAS, REMEMBER_ME_COOKIE_SUFFIX } from "./wire-custom.ts";
 
-import type { ShellApi } from "./api.ts";
 import type { PortalClient, PortalClientDeps, PortalCredentials } from "../client.ts";
 import type { PortalHttpDeps } from "../http.ts";
 import type { PortalVisit } from "../visits.ts";
+import type { ShellApi } from "./api.ts";
 import type { PortalSignInStatus } from "@shared/types.ts";
 
 /**

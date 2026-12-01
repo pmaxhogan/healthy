@@ -26,11 +26,11 @@ import {
 } from "./sources.ts";
 import { HOUR_MS, SECOND_MS } from "./time.ts";
 
-import type { HcDevice } from "./reads.ts";
-import type { HcCall } from "./sources.ts";
 import type { PolicyRules } from "../../policy/rules.ts";
 import type { CoverageEntry } from "../coverage.ts";
 import type { ToolDeps } from "../deps.ts";
+import type { HcDevice } from "./reads.ts";
+import type { HcCall } from "./sources.ts";
 
 const TYPE_BLOOD_PRESSURE = "BloodPressure";
 const TYPE_SLEEP = "SleepSession";

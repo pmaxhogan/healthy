@@ -24,9 +24,9 @@ import { AppError } from "../lib/errors.ts";
 import { noopLogger } from "../lib/log.ts";
 import { parseRetryAfter } from "../lib/retry.ts";
 
-import type { GoogleRefreshedTokens, GoogleTokens } from "./types.ts";
 import type { ErrorCode } from "../lib/errors.ts";
 import type { Logger } from "../lib/log.ts";
+import type { GoogleRefreshedTokens, GoogleTokens } from "./types.ts";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";

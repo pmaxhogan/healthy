@@ -41,8 +41,8 @@ import { recordEndMs, recordStartMs } from "../wire.ts";
 
 import { summariseHeartRate } from "./hr.ts";
 
-import type { HrSample } from "./hr.ts";
 import type { HcRecord } from "../wire.ts";
+import type { HrSample } from "./hr.ts";
 import type { ExerciseSummary } from "./types.ts";
 
 const MINUTE_MS = 60_000;

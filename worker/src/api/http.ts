@@ -29,10 +29,10 @@ import { logLine, makeLogger } from "../lib/log.ts";
 
 import { getPorts } from "./ports.ts";
 
-import type { Ports } from "./ports.ts";
 import type { AppHonoEnv } from "../auth/gate.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
+import type { Ports } from "./ports.ts";
 import type { ApiError } from "@shared/types.ts";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";

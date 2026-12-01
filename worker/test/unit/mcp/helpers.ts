@@ -19,7 +19,6 @@ import { EMPTY_RULES } from "../../../src/policy/rules.ts";
 
 import { emptyHc, fakeHcReads } from "./hc-fake.ts";
 
-import type { FakeHc } from "./hc-fake.ts";
 import type {
   GoogleHealthDay,
   McpMessageRefreshEntry,
@@ -42,6 +41,7 @@ import type {
 } from "../../../src/mcp/deps.ts";
 import type { PolicyRules } from "../../../src/policy/rules.ts";
 import type { MessageRefreshResult } from "../../../src/sync/message-refresh-result.ts";
+import type { FakeHc } from "./hc-fake.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 /** 2026-06-01T00:00:00Z, in unix seconds. An arbitrary fixed "now". */

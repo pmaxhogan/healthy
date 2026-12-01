@@ -41,8 +41,8 @@ import { errorFields } from "../lib/log.ts";
 
 import { openPortalSession, portalDeps } from "./portal-signin.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
+import type { SyncDeps } from "./deps.ts";
 
 /** What one sweep found. For the log line and for tests. */
 export interface PortalKeepaliveSummary {

@@ -14,10 +14,10 @@ import { resolveInShape, toolShapes } from "../../../src/policy/tree.ts";
 
 import { NOW, callTool, connectTools, fakeDeps, fakeState } from "./helpers.ts";
 
-import type { FakeState } from "./helpers.ts";
 import type { GoogleHealthDay, GoogleHealthSyncRow } from "../../../src/db/rows.ts";
 import type { GoogleHealthState } from "../../../src/mcp/deps.ts";
 import type { PolicyRuleInput, PolicyRules } from "../../../src/policy/rules.ts";
+import type { FakeState } from "./helpers.ts";
 
 const TOOL = "google_health_daily";
 const TODAY = new Date(NOW * 1000).toISOString().slice(0, 10);

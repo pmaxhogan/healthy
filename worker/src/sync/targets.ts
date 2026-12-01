@@ -17,10 +17,10 @@ import { parseJsonColumn, healthSystemConfigSchema } from "../db/schemas.ts";
 
 import { connectedPortalOf } from "./mapping.ts";
 
-import type { ConnectedPortal } from "./mapping.ts";
 import type { Repos } from "../db/index.ts";
 import type { ConnectionRow, HealthSystemRow } from "../db/rows.ts";
 import type { HealthSystemConfig } from "../db/schemas.ts";
+import type { ConnectedPortal } from "./mapping.ts";
 
 /** Statuses a scheduled run will attempt. See the module comment. */
 const RETRYABLE: ReadonlySet<string> = new Set(["connected", "error"]);

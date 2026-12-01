@@ -54,7 +54,7 @@ const SCOPE_WARNING = "google_health_scope_not_granted";
 
 const CALENDAR_DATE = z
   .string()
-  .refine(isCalendarDate, { message: "must be a calendar date (2026-01-31)" });
+  .refine(isCalendarDate, { error: "must be a calendar date (2026-01-31)" });
 
 const SCHEMA = z.strictObject({
   date: CALENDAR_DATE.optional().describe("One day. Not together with `start`/`end`."),

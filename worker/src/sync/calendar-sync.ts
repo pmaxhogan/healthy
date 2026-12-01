@@ -90,15 +90,6 @@ import { syncTargets } from "./targets.ts";
 import { titleDigest, titleDigestsFor, titledBody, titleSeeds } from "./titles.ts";
 import { getFhirClientFor } from "./tokens.ts";
 
-import type { SyncDeps } from "./deps.ts";
-import type { WatchedCalendar } from "./google-watch.ts";
-import type { CalendarMapping, MappingSettings } from "./mapping.ts";
-import type { PlanCandidate, PlanEntry } from "./plan.ts";
-import type { Sighting } from "./portal-dedupe.ts";
-import type { Boilerplate } from "./portal-directions.ts";
-import type { FhirSighting, PortalPassInput } from "./portal-sync.ts";
-import type { RunState } from "./run.ts";
-import type { SyncTarget } from "./targets.ts";
 import type { Blinder } from "../db/blind.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
@@ -109,6 +100,15 @@ import type { NormalizedAppointmentView } from "../fhir/normalize/index.ts";
 import type { Encounter, Resource, SearchWarning } from "../fhir/types.ts";
 import type { CalendarClient } from "../google/calendar.ts";
 import type { CalendarEventModel, EventRecord } from "../google/types.ts";
+import type { SyncDeps } from "./deps.ts";
+import type { WatchedCalendar } from "./google-watch.ts";
+import type { CalendarMapping, MappingSettings } from "./mapping.ts";
+import type { PlanCandidate, PlanEntry } from "./plan.ts";
+import type { Sighting } from "./portal-dedupe.ts";
+import type { Boilerplate } from "./portal-directions.ts";
+import type { FhirSighting, PortalPassInput } from "./portal-sync.ts";
+import type { RunState } from "./run.ts";
+import type { SyncTarget } from "./targets.ts";
 import type { RunKind, RunSummary } from "@shared/types.ts";
 
 /** Epic's "the patient-facing view filtered these results" code. */

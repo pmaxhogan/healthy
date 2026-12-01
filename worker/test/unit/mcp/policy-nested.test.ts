@@ -13,8 +13,8 @@ import { buildRules } from "../../../src/policy/rules.ts";
 
 import { HEALTH_SYSTEM_A, NOW, callTool, connectTools, fakeDeps, fakeState } from "./helpers.ts";
 
-import type { FakeState } from "./helpers.ts";
 import type { PolicyRuleInput } from "../../../src/policy/rules.ts";
+import type { FakeState } from "./helpers.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 /** A 0012-shaped field rule. */

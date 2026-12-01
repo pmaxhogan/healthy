@@ -34,8 +34,8 @@ import {
   TOKEN,
 } from "./fixtures.ts";
 
-import type { PortalFetchStub } from "./fixtures.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalFetchStub } from "./fixtures.ts";
 
 /**
 `HOST` over plain http.

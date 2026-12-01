@@ -72,9 +72,9 @@ import {
   startSignIn,
 } from "./portal-signin.ts";
 
-import type { PortalDeps } from "./portal-signin.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { PortalDeps } from "./portal-signin.ts";
 import type { PortalSignInPhase, PortalSignInState } from "@shared/types.ts";
 
 /** The job in flight. Absent means nothing is running for this health system. */

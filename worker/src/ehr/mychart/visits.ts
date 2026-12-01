@@ -48,12 +48,12 @@ import {
   VISIT_STATE_KEYS,
 } from "./wire.ts";
 
-import type { PortalVisitStatus } from "./wire.ts";
 import type {
   AppointmentGetReady,
   AppointmentPayment,
   AppointmentWaitlist,
 } from "../../fhir/normalize/types.ts";
+import type { PortalVisitStatus } from "./wire.ts";
 
 /** One upcoming visit, in the shape the calendar mapping wants. */
 export interface PortalVisit {

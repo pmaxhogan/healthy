@@ -54,11 +54,11 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { FhirServer, SeededHealthSystem, Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
 import type { PortalAccountRow } from "../../../src/db/rows.ts";
 import type { PortalVisit, PortalThread } from "../../../src/ehr/mychart/index.ts";
 import type { FakePortal } from "../portal/helpers.ts";
+import type { FhirServer, SeededHealthSystem, Upstreams } from "./helpers.ts";
 import type { RunSummary } from "@shared/types.ts";
 import type * as fhir4 from "fhir/r4";
 

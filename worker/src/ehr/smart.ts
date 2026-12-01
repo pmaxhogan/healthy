@@ -34,19 +34,19 @@ import {
 import { fhirUrl } from "./epic/fhir-client.ts";
 
 import type {
-  AdapterDeps,
-  AuthorizeUrlInput,
-  ExchangeCodeInput,
-  EhrAdapter,
-  RefreshInput,
-} from "./adapter.ts";
-import type {
   CapabilityIndex,
   CapabilityResource,
   SmartConfig,
   TokenSet,
   Vendor,
 } from "../fhir/types.ts";
+import type {
+  AdapterDeps,
+  AuthorizeUrlInput,
+  ExchangeCodeInput,
+  EhrAdapter,
+  RefreshInput,
+} from "./adapter.ts";
 
 const JSON_MEDIA_TYPE = "application/json";
 const FHIR_JSON_MEDIA_TYPE = "application/fhir+json";

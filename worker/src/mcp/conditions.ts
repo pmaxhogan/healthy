@@ -24,8 +24,8 @@ import { z } from "zod";
 
 import { slug } from "./match.ts";
 
-import type { ReshapeRow, Reshaped } from "./respond.ts";
 import type { RawEntry } from "../policy/filter.ts";
+import type { ReshapeRow, Reshaped } from "./respond.ts";
 
 /** The FHIR condition-category codes a caller can filter on. */
 type ConditionCategory = "problem-list-item" | "encounter-diagnosis" | "health-concern";
@@ -62,7 +62,7 @@ export const CATEGORY_ARG = z
       .string()
       .min(1)
       .refine((value) => canonicalCategory(value) !== undefined, {
-        message:
+        error:
           "must be problem-list-item, encounter-diagnosis or health-concern " +
           '(or "Problem List Item", "Encounter Diagnosis", "Visit Diagnosis", "Health Concern")',
       }),

@@ -68,15 +68,15 @@ import { CATEGORY_REJECTED_PREFIX, UNSUPPORTED_ERROR_CODE } from "./sync-state-c
 import { syncTargets } from "./targets.ts";
 import { getFhirClientFor } from "./tokens.ts";
 
-import type { SyncDeps } from "./deps.ts";
-import type { RunState, RunStateSnapshot } from "./run.ts";
-import type { SyncTarget } from "./targets.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { SyncWarning } from "../db/schemas.ts";
 import type { FhirClient, SearchResult } from "../ehr/epic/fhir-client.ts";
 import type { RegistryEntry } from "../fhir/search-registry.ts";
 import type { Resource, SearchWarning } from "../fhir/types.ts";
+import type { SyncDeps } from "./deps.ts";
+import type { RunState, RunStateSnapshot } from "./run.ts";
+import type { SyncTarget } from "./targets.ts";
 import type { RunKind, RunSummary } from "@shared/types.ts";
 
 /** How long a cached resource stays usable. Eight days, in milliseconds. */

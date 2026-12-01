@@ -33,12 +33,12 @@ import {
   pickAttachment,
 } from "./document-text.ts";
 
-import type { DocumentTextResult } from "./deps.ts";
-import type { DocumentAttachment } from "./document-text.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { FhirClient } from "../ehr/epic/fhir-client.ts";
 import type { Logger } from "../lib/log.ts";
+import type { DocumentTextResult } from "./deps.ts";
+import type { DocumentAttachment } from "./document-text.ts";
 import type * as fhir4 from "fhir/r4";
 
 /** Epic's "daily document query cap reached" code. */

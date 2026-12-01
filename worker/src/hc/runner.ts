@@ -48,9 +48,9 @@ import { errorFields, makeLogger } from "../lib/log.ts";
 
 import { EMPTY_RUNNER_STATE, NO_HEAD_FAILURES, beginAttempt, runHcSlice } from "./apply.ts";
 
-import type { HeadCache, HeadFailures, HcRunnerState } from "./apply.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { HeadCache, HeadFailures, HcRunnerState } from "./apply.ts";
 
 /** The single storage key. */
 const JOB_KEY = "job";

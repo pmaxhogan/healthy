@@ -39,11 +39,11 @@ import { recordStartMs } from "../../hc/wire.ts";
 import { HOUR_MS } from "./time.ts";
 import { listOf } from "./util.ts";
 
-import type { HcReads } from "./reads.ts";
-import type { Range } from "./time.ts";
 import type { BucketRollup } from "../../hc/rollup/types.ts";
 import type { ArtefactFlag } from "../../hc/rules.ts";
 import type { HcRecord } from "../../hc/wire.ts";
+import type { HcReads } from "./reads.ts";
+import type { Range } from "./time.ts";
 
 /** Which level of the store a part was read from. */
 export type PartSource = "day_rollup" | "hour_rollup" | "raw";

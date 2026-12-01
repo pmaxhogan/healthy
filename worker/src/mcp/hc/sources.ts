@@ -44,13 +44,13 @@ import {
 } from "./policy.ts";
 import { SECOND_MS, zoneClock } from "./time.ts";
 
-import type { StampedPage } from "./page.ts";
-import type { HcDevice, StoreBacklog, SyncStateRow } from "./reads.ts";
-import type { ZoneClock } from "./time.ts";
 import type { PolicyRules } from "../../policy/rules.ts";
 import type { CoverageEntry } from "../coverage.ts";
 import type { ToolDeps } from "../deps.ts";
 import type { ToolOutcome } from "../respond.ts";
+import type { StampedPage } from "./page.ts";
+import type { HcDevice, StoreBacklog, SyncStateRow } from "./reads.ts";
+import type { ZoneClock } from "./time.ts";
 
 export { coverageResourceType, deviceSourceId } from "../../hc/coverage.ts";
 export { typeAllowed, typeDeniedWarning } from "./policy.ts";

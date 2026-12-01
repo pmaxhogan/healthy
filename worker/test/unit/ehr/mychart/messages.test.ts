@@ -25,8 +25,8 @@ import {
   messageCenter,
 } from "./message-fixtures.ts";
 
-import type { FixtureConversation, MessageCenterState } from "./message-fixtures.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { FixtureConversation, MessageCenterState } from "./message-fixtures.ts";
 
 const NONCE = "0123456789abcdef0123456789abcdef";
 

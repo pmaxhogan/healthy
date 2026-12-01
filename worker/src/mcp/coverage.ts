@@ -45,9 +45,9 @@ import {
   explainSyncWarnings,
 } from "../sync/sync-state-codes.ts";
 
-import type { HealthSystemInfo, SyncStatusEntry } from "./deps.ts";
 import type { PolicyRules } from "../policy/rules.ts";
 import type { ExplainedSyncWarning } from "../sync/sync-state-codes.ts";
+import type { HealthSystemInfo, SyncStatusEntry } from "./deps.ts";
 
 export type CoverageStatus = "ok" | "partial" | "stale" | "failed" | "never" | "unsupported";
 

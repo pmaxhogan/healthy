@@ -26,8 +26,8 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { FhirServer, Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
+import type { FhirServer, Upstreams } from "./helpers.ts";
 
 beforeEach(resetSyncDb);
 

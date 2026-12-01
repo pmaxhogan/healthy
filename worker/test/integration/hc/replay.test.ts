@@ -41,10 +41,10 @@ import {
   testCtx,
 } from "./helpers.ts";
 
-import type { TestBatch } from "./helpers.ts";
 import type { HeadCache } from "../../../src/hc/apply.ts";
 import type { SliceBudget } from "../../../src/hc/store/budget.ts";
 import type { HcRecord } from "../../../src/hc/wire.ts";
+import type { TestBatch } from "./helpers.ts";
 
 const ctx = testCtx();
 const repos = makeRepos(ctx);

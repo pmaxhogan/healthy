@@ -23,8 +23,8 @@ import {
   fakeState,
 } from "./helpers.ts";
 
-import type { FakeState } from "./helpers.ts";
 import type { PolicyRuleInput } from "../../../src/policy/rules.ts";
+import type { FakeState } from "./helpers.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 const rules = (...input: PolicyRuleInput[]) => buildRules(input);

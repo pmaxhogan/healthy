@@ -146,7 +146,7 @@ function isBucket(value: string): boolean {
 const BUCKET_ARG = z
   .string()
   .refine(isBucket, {
-    message: `must be hour, day, week, month, year, or <N>min with N from 1 to ${String(MAX_BUCKET_MINUTES)}`,
+    error: `must be hour, day, week, month, year, or <N>min with N from 1 to ${String(MAX_BUCKET_MINUTES)}`,
   })
   .optional()
   .describe(
@@ -157,7 +157,7 @@ const BUCKET_ARG = z
 const ORIGIN_MODE_ARG = z
   .string()
   .refine((value) => parseOriginMode(value) !== null, {
-    message: "must be hc_priority, all_separately or origin:<package>",
+    error: "must be hc_priority, all_separately or origin:<package>",
   })
   .optional()
   .describe("`hc_priority` (default), `origin:<package>`, or `all_separately`.");

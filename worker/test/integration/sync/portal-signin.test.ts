@@ -18,9 +18,9 @@ import {
   syncRepos,
 } from "./helpers.ts";
 
-import type { Upstreams } from "./helpers.ts";
 import type { Ctx } from "../../../src/db/client.ts";
 import type { PortalDeps } from "../../../src/sync/portal-signin.ts";
+import type { Upstreams } from "./helpers.ts";
 
 beforeEach(resetSyncDb);
 

@@ -10,8 +10,8 @@ import { AppError } from "../lib/errors.ts";
 import { createEpicAdapter } from "./epic/index.ts";
 import { createModMedFhirAdapter } from "./modmed-fhir/index.ts";
 
-import type { AdapterDeps, EhrAdapter, EhrAdapterFactory } from "./adapter.ts";
 import type { Vendor } from "../fhir/types.ts";
+import type { AdapterDeps, EhrAdapter, EhrAdapterFactory } from "./adapter.ts";
 
 export const ADAPTER_FACTORIES: Record<Vendor, EhrAdapterFactory> = {
   epic: createEpicAdapter,

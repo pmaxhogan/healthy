@@ -30,10 +30,10 @@ import { sha256Hex } from "../sync/hash.ts";
 
 import { toolError } from "./respond.ts";
 
-import type { AuditJq, ToolDeps } from "./deps.ts";
-import type { ToolErrorCode, ToolOutcome } from "./respond.ts";
 import type { ErrorCode } from "../lib/errors.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { AuditJq, ToolDeps } from "./deps.ts";
+import type { ToolErrorCode, ToolOutcome } from "./respond.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 /** What the wrapper hands each tool: the rules it must answer under, and a clock. */

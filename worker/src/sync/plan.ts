@@ -45,9 +45,9 @@ Deliberate asymmetries, each of which is a bug if inverted:
 import { carriesBlock } from "./description.ts";
 import { titleOwnership } from "./titles.ts";
 
-import type { TitleDigests, TitleOwnership } from "./titles.ts";
 import type { CalendarEventRow } from "../db/rows.ts";
 import type { EventRecord } from "../google/types.ts";
+import type { TitleDigests, TitleOwnership } from "./titles.ts";
 
 /**
 What the plan does with one key.

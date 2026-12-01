@@ -21,7 +21,7 @@ import { isDateOrOffsetInstant, isTimeZone } from "./time.ts";
 import type { ToolName } from "../tool-names.ts";
 
 const moment = z.string().refine(isDateOrOffsetInstant, {
-  message:
+  error:
     "must be a calendar date (2026-01-31) or an instant with its offset " +
     "(2026-01-31T09:00:00-05:00, 2026-01-31T14:00:00Z)",
 });
@@ -41,7 +41,7 @@ const SHARED = {
     .string()
     .min(1)
     .max(64)
-    .refine(isTimeZone, { message: "must be an IANA time zone name" })
+    .refine(isTimeZone, { error: "must be an IANA time zone name" })
     .optional()
     .describe(
       "IANA time zone the answer is in: what a calendar date in `start`/`end` means, " +

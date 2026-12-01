@@ -30,10 +30,10 @@ import {
 import { HOUR_MS, MINUTE_MS } from "./time.ts";
 import { fileUnder, sortedBy, sortedText } from "./util.ts";
 
-import type { HcReads } from "./reads.ts";
-import type { Range } from "./time.ts";
 import type { HrMinutePoint, HrPoint, HrResolution, HrSample } from "../../hc/rollup/hr.ts";
 import type { HcRecord } from "../../hc/wire.ts";
+import type { HcReads } from "./reads.ts";
+import type { Range } from "./time.ts";
 
 export const TYPE_HEART_RATE = "HeartRate";
 

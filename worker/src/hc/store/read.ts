@@ -25,7 +25,6 @@ import { PARKED_PREFIX } from "./dirty.ts";
 import { HOUR_MS, TYPE_HEART_RATE, compareText, hourOf, overlapsWindow, sortedBy } from "./keys.ts";
 import { openJson, payloadAad } from "./sealed.ts";
 
-import type { ChunkRow } from "./chunks.ts";
 import type { Ctx } from "../../db/client.ts";
 import type { HrMinutePoint, HrSample } from "../rollup/hr.ts";
 import type {
@@ -36,6 +35,7 @@ import type {
   SleepNight,
 } from "../rollup/types.ts";
 import type { HcRecord } from "../wire.ts";
+import type { ChunkRow } from "./chunks.ts";
 
 export interface RecordWindow {
   deviceId: string;

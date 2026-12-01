@@ -119,13 +119,13 @@ import { groupSessions, leftRunningReasons } from "./sessions.ts";
 import { DAY_MS, HOUR_MS, MINUTE_MS } from "./time.ts";
 import { distinctText, fileUnder, finite, listOf, mapUnder, sortedBy } from "./util.ts";
 
+import type { Presence, StaleTotal } from "../../hc/platform-totals.ts";
+import type { ArtefactFlag, ArtefactResult } from "../../hc/rules.ts";
+import type { HcRecord } from "../../hc/wire.ts";
 import type { AggregateRow } from "./aggregate.ts";
 import type { HcReads } from "./reads.ts";
 import type { Group, LeftRunningReason, Spanned } from "./sessions.ts";
 import type { Range, ZoneClock } from "./time.ts";
-import type { Presence, StaleTotal } from "../../hc/platform-totals.ts";
-import type { ArtefactFlag, ArtefactResult } from "../../hc/rules.ts";
-import type { HcRecord } from "../../hc/wire.ts";
 
 /**
 A type is "recorded daily" -- so that a day without it is a gap worth

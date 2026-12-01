@@ -65,10 +65,10 @@ import { recordStartMs } from "../wire.ts";
 import { readChunksInHours } from "./chunks.ts";
 import { HOUR_MS } from "./keys.ts";
 
-import type { Meter } from "./budget.ts";
-import type { BatchArrival } from "./record-index.ts";
 import type { Ctx } from "../../db/client.ts";
 import type { Presence, StoredTotal } from "../platform-totals.ts";
+import type { Meter } from "./budget.ts";
+import type { BatchArrival } from "./record-index.ts";
 
 /** Hours written per statement: one bound string of some tens of kilobytes at most. */
 const MARK_PAGE = 5000;

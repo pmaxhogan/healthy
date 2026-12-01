@@ -119,13 +119,6 @@ import {
 } from "./portal-signin.ts";
 import { titleDigest, titleDigestsFor, titledBody, titleSeeds } from "./titles.ts";
 
-import type { SyncDeps } from "./deps.ts";
-import type { CalendarMapping, MappingInput, MappingSettings } from "./mapping.ts";
-import type { PlanCandidate, PlanEntry } from "./plan.ts";
-import type { Sighting } from "./portal-dedupe.ts";
-import type { Boilerplate } from "./portal-directions.ts";
-import type { PortalSession } from "./portal-signin.ts";
-import type { RunState } from "./run.ts";
 import type { Blinder } from "../db/blind.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
@@ -135,6 +128,13 @@ import type { CalendarEventRow, HealthSystemRow } from "../db/rows.ts";
 import type { PortalVisit } from "../ehr/mychart/index.ts";
 import type { CalendarClient } from "../google/calendar.ts";
 import type { CalendarEventBody, CalendarEventModel, EventRecord } from "../google/types.ts";
+import type { SyncDeps } from "./deps.ts";
+import type { CalendarMapping, MappingInput, MappingSettings } from "./mapping.ts";
+import type { PlanCandidate, PlanEntry } from "./plan.ts";
+import type { Sighting } from "./portal-dedupe.ts";
+import type { Boilerplate } from "./portal-directions.ts";
+import type { PortalSession } from "./portal-signin.ts";
+import type { RunState } from "./run.ts";
 
 /**
 What the FHIR pass saw for one health system, as the dedupe needs it.

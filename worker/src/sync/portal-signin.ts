@@ -70,10 +70,10 @@ import { parseAllowlistCsv } from "../mail/classify.ts";
 
 import { openReconnectAlert } from "./alerts.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
 import type { ClaimedOtp } from "../db/repos/mail-inbox.ts";
 import type { PortalClient, PortalCustomSettings, PortalEndpoint } from "../ehr/mychart/index.ts";
+import type { SyncDeps } from "./deps.ts";
 import type { PortalSignInPhase } from "@shared/types.ts";
 
 /** How long to wait for the emailed code before giving up. */

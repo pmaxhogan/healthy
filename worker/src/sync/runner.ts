@@ -60,10 +60,10 @@ import { runCalendarSync } from "./calendar-sync.ts";
 import { CHUNK_BUDGET_MS, runFullRefreshChunk } from "./full-refresh.ts";
 import { abandon } from "./run.ts";
 
-import type { RefreshJob } from "./full-refresh.ts";
-import type { RunStateSnapshot } from "./run.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { RefreshJob } from "./full-refresh.ts";
+import type { RunStateSnapshot } from "./run.ts";
 
 /** The single storage key. One object holds at most one job; see the header. */
 const JOB_KEY = "job";

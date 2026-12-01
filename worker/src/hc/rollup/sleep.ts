@@ -94,8 +94,8 @@ import { recordEndMs, recordStartMs } from "../wire.ts";
 import { minuteSeries, summariseHeartRate } from "./hr.ts";
 import { mean, quantile, sortedBy } from "./stats.ts";
 
-import type { HrMinutePoint, HrSample } from "./hr.ts";
 import type { HcRecord } from "../wire.ts";
+import type { HrMinutePoint, HrSample } from "./hr.ts";
 import type { SleepNight, SleepStage } from "./types.ts";
 
 const MINUTE_MS = 60_000;

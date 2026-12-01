@@ -32,11 +32,11 @@ simply not `covered`, and is read from the table the old way.
 import { hrSpillChunks } from "./chunks.ts";
 import { HOUR_MS, TYPE_HEART_RATE, chunkExtent, keyId, listOf, sortedBy } from "./keys.ts";
 
+import type { Ctx } from "../../db/client.ts";
+import type { HcRecord } from "../wire.ts";
 import type { Meter } from "./budget.ts";
 import type { StoredChunk } from "./chunks.ts";
 import type { ChunkKey } from "./keys.ts";
-import type { Ctx } from "../../db/client.ts";
-import type { HcRecord } from "../wire.ts";
 
 /** A chunk as the spill rule sees it: where it is filed, how far it runs, what it holds. */
 interface Reaching {

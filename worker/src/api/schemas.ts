@@ -222,7 +222,7 @@ export const policyRuleSchema = z
         ? body.field !== undefined || body.target !== undefined
         : body.target !== undefined && body.field === undefined,
     {
-      message: "a field rule needs `field`; every other kind needs `target` and no `field`",
+      error: "a field rule needs `field`; every other kind needs `target` and no `field`",
     },
   );
 

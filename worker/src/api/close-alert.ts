@@ -14,8 +14,8 @@ removed.
 import { AppError, isAppError } from "../lib/errors.ts";
 import { logLine } from "../lib/log.ts";
 
-import type { ApiContext } from "./http.ts";
 import type { Env } from "../env.ts";
+import type { ApiContext } from "./http.ts";
 
 export async function closeAlert(api: ApiContext, env: Env, subject: string): Promise<void> {
   // The streaks go with the alert: nothing will ever count this subject's

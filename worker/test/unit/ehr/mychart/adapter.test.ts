@@ -17,7 +17,6 @@ import { noopLogger } from "../../../../src/lib/log.ts";
 
 import { HOME_PAGE, HOST, MOUNT, html, loginPageNew, redirect, routed } from "./fixtures.ts";
 
-import type { PortalFetchStub } from "./fixtures.ts";
 import type {
   PortalAdapter,
   PortalAdapterDeps,
@@ -33,6 +32,7 @@ import type {
   UsernameField,
 } from "../../../../src/ehr/mychart/index.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalFetchStub } from "./fixtures.ts";
 
 const T0 = 1_767_225_600;
 const CREDENTIALS: PortalCredentials = { username: "owner-login", password: "owner-password" };

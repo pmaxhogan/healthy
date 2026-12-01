@@ -54,10 +54,10 @@ import {
 } from "./keys.ts";
 import { HcStoreError, payloadAad, sealJson } from "./sealed.ts";
 
-import type { Meter } from "./budget.ts";
-import type { ChunkKey } from "./keys.ts";
 import type { Ctx } from "../../db/client.ts";
 import type { HcRecord } from "../wire.ts";
+import type { Meter } from "./budget.ts";
+import type { ChunkKey } from "./keys.ts";
 
 /** One row of `hc_chunks` as a read fetches it: a chunk, or one part of one. */
 export interface ChunkRow {

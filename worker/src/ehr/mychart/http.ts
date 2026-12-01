@@ -67,8 +67,8 @@ import {
   PATHS,
 } from "./wire.ts";
 
-import type { CookieJar } from "./cookie-jar.ts";
 import type { Logger } from "../../lib/log.ts";
+import type { CookieJar } from "./cookie-jar.ts";
 
 export interface PortalHttpDeps {
   /**

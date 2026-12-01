@@ -370,8 +370,8 @@ async function onRemove(): Promise<void> {
 
       <p v-if="discovered && discovered.signInOrigin" class="muted confirm-line">
         Portal found at <strong>{{ discovered.origin }}</strong> ({{ discovered.flavor }}). It signs
-        in at <strong>{{ discovered.signInOrigin }}</strong
-        >, and your password will be sent there — confirm to store it.
+        in at <strong>{{ discovered.signInOrigin }}</strong>, and your password will be sent there —
+        confirm to store it.
       </p>
       <p v-else-if="discovered" class="muted confirm-line">
         Portal found at <strong>{{ discovered.origin }}</strong> ({{ discovered.flavor }}). Your

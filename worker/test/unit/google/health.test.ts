@@ -26,8 +26,8 @@ import { noopLogger } from "../../../src/lib/log.ts";
 
 import { appErrorFrom, jsonResponse, recordingFetch } from "./helpers.ts";
 
-import type { RecordedCall } from "./helpers.ts";
 import type { GhDailyType, GhRollupType } from "../../../src/google/health.ts";
+import type { RecordedCall } from "./helpers.ts";
 
 function daily(type: string): GhDailyType {
   const spec = GH_DAILY_TYPES.find((entry) => entry.type === type);

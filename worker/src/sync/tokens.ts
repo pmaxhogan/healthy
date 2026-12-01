@@ -47,13 +47,13 @@ import { openReconnectAlert, resolveReconnectAlert } from "./alerts.ts";
 import { resolveDeps } from "./deps.ts";
 import { getSmartConfig } from "./discovery.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { ConnectionRow, HealthSystemRow } from "../db/rows.ts";
 import type { EhrAdapter } from "../ehr/adapter.ts";
 import type { FhirClient } from "../ehr/epic/fhir-client.ts";
 import type { SmartConfig } from "../fhir/types.ts";
+import type { SyncDeps } from "./deps.ts";
 
 /**
 Refresh once this little of an access token's life is left. Five minutes: the

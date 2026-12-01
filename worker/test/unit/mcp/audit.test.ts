@@ -22,8 +22,8 @@ import {
   fakeState,
 } from "./helpers.ts";
 
-import type { FakeState } from "./helpers.ts";
 import type { ToolOutcome } from "../../../src/mcp/respond.ts";
+import type { FakeState } from "./helpers.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 /** The world each test starts from. A holder, so `beforeEach` assigns a property. */

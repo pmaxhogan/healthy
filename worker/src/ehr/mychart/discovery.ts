@@ -48,9 +48,9 @@ import {
   USERNAME_FIELD_NAMES,
 } from "./wire.ts";
 
+import type { Logger } from "../../lib/log.ts";
 import type { PortalHttpDeps } from "./http.ts";
 import type { PortalFlavor, UsernameField } from "./wire.ts";
-import type { Logger } from "../../lib/log.ts";
 
 /** Everything the authenticated client needs in order to be pointed at an instance. */
 export interface PortalEndpoint {

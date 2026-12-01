@@ -30,8 +30,8 @@ import { record } from "./run.ts";
 import { syncTargets } from "./targets.ts";
 import { withAccessToken } from "./tokens.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
+import type { SyncDeps } from "./deps.ts";
 import type { ConnectionStatus, RunKind } from "@shared/types.ts";
 
 export interface RefreshTokenOptions {

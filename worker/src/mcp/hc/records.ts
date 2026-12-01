@@ -10,8 +10,8 @@ names. Numbers stay numbers, and no unit is repeated on a row.
 
 import { recordEndMs, recordStartMs } from "../../hc/wire.ts";
 
-import type { ZoneClock } from "./time.ts";
 import type { HcRecord } from "../../hc/wire.ts";
+import type { ZoneClock } from "./time.ts";
 
 /** The nested lists of `data` whose elements carry times. */
 const TIMED_LISTS: ReadonlySet<string> = new Set([

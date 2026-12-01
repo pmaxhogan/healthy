@@ -36,9 +36,9 @@ import { cleanPhone } from "../lib/text.ts";
 
 import { cleanDirections } from "./portal-directions.ts";
 
-import type { Boilerplate } from "./portal-directions.ts";
 import type { PortalVisit, PortalVisitStatus } from "../ehr/mychart/index.ts";
 import type { NormalizedAppointmentView, NormalizedLocationRef } from "../fhir/normalize/types.ts";
+import type { Boilerplate } from "./portal-directions.ts";
 
 /**
 The infix that marks the portal half of an event key.

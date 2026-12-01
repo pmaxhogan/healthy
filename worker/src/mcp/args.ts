@@ -25,7 +25,7 @@ An ISO-8601 date or instant, at any precision a caller is likely to write:
 guessed at; `worker/src/mcp/window.ts` has the rules and what each form bounds.
 */
 const instant = z.string().refine(isIsoDateOrInstant, {
-  message: "must be an ISO-8601 date (2026-01-31, 2026-01, 2026) or instant",
+  error: "must be an ISO-8601 date (2026-01-31, 2026-01, 2026) or instant",
 });
 
 /**

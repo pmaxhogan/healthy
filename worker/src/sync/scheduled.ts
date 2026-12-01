@@ -46,9 +46,9 @@ import { runGoogleHealthSync } from "./google-health-sync.ts";
 import { runTokenKeepalive } from "./keepalive.ts";
 import { runPortalKeepalive } from "./portal-keepalive.ts";
 
-import type { SyncDeps } from "./deps.ts";
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { SyncDeps } from "./deps.ts";
 
 /** The hourly appointment sync and token keepalive. */
 export const CRON_HOURLY = "7 * * * *";
