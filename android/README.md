@@ -83,7 +83,7 @@ cd android
 ./gradlew testDebugUnitTest   # JVM unit tests
 ./gradlew lintDebug           # Android lint; errors fail the build
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
-./gradlew assembleRelease     # minified; unsigned unless the variables below are set
+./gradlew assembleRelease     # minified; fails unless the signing variables below are set
 ```
 
 On Windows use `gradlew.bat`, with `JAVA_HOME` pointing at the JDK.

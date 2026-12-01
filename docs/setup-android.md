@@ -492,7 +492,9 @@ export HEALTHY_KEY_PASSWORD=...
 ./gradlew assembleRelease
 ```
 
-Without `HEALTHY_KEYSTORE_PATH` the release build is simply unsigned. **Keep the
+Without all four variables `assembleRelease` (and `bundleRelease`) stops at once and
+names the missing ones, rather than writing an unsigned APK nothing can install.
+Debug builds, unit tests and lint need none of them. **Keep the
 keystore and its passwords safe and private**: Android refuses to update an app
 signed with a different key, so losing it means every phone must uninstall and
 pair again. Never commit it; it belongs in a password manager.
