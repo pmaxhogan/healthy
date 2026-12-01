@@ -2140,6 +2140,75 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
     },
   );
 
+  it("reads the pages on the session the messages retry re-established, and with its outcome", async () => {
+    const fix = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages(), loginStatus: "signed_in" },
+    });
+    // Every session's jar, in the order the pass opens them.
+    const jars: unknown[] = [];
+    const makeClient = fix.portal.adapter.client.bind(fix.portal.adapter);
+    fix.portal.adapter.client = (endpoint, jar, deps) => {
+      jars.push(jar);
+      return makeClient(endpoint, jar, deps);
+    };
+    const pageJars: unknown[] = [];
+    fix.portal.pageHook = (_name, jar) => {
+      pageJars.push(jar);
+    };
+    // The session's lifetime ends after the visits read: the first messages read
+    // bounces, and from then on the session is dead until a sign-in.
+    const expired = new AppError("portal_session_expired", "the session died mid-read");
+    Object.defineProperty(fix.portal, "messagesError", {
+      get: () => {
+        if (fix.portal.calls.loadMessages > 1) return null;
+        fix.portal.alive = false;
+        return expired;
+      },
+    });
+
+    const summary = await portalRun(fix);
+
+    expect(fix.portal.calls.logins).toBe(1);
+    expect(fix.portal.calls.loadMessages).toBe(2);
+    expect(summary.portalErrors).toStrictEqual([]);
+    // The pages ran (a cured expiry does not skip them) on the newest session.
+    expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual([
+      "referrals",
+      "orders",
+      "documents",
+    ]);
+    expect(pageJars.length).toBeGreaterThan(0);
+    expect(pageJars.every((jar) => jar === jars.at(-1))).toBe(true);
+    expect(jars.at(-1)).not.toBe(jars[0]);
+  });
+
+  it("skips the pages, and leaves the account parked, when the re-sign-in for the messages fails", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages(),
+        loginError: new AppError("portal_bot_blocked", "the portal refused the request"),
+        messagesError: new AppError("portal_session_expired", "the session died mid-read"),
+      },
+    });
+    let checks = 0;
+    Object.defineProperty(fix.portal, "alive", {
+      get: () => {
+        checks += 1;
+        return checks === 1;
+      },
+      // Ignored: the getter decides.
+      set: (_value: boolean) => _value,
+    });
+
+    await portalRun(fix);
+
+    expect(fix.portal.calls.logins).toBe(1);
+    expect(fix.portal.calls.pages).toStrictEqual([]);
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystem.healthSystemId);
+    expect(account?.session_state).toBe("needs_reauth");
+  });
+
   it("still reads the pages when the messages failed only to parse", async () => {
     const fix = await fixture({
       portal: {

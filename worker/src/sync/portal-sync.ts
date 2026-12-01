@@ -383,11 +383,18 @@ async function loadPortalVisits(
 
   if ((await repos.healthSystems.get(healthSystemId)) === null) return null;
   await recordVisits(input, healthSystemId, visits);
-  const read = await readMessagesOnce(input, healthSystemId, session);
+  const { read, session: current } = await readMessagesOnce(input, healthSystemId, session);
   if (read.ok) input.state.summary.portalMessages += read.messages;
   // Referrals, orders and documents are read later, after every calendar
-  // write (`readPortalPages`), on this same session.
-  return { healthSystemId, visits, session, messagesCode: read.ok ? null : read.errorCode };
+  // write (`readPortalPages`), on the session the messages read ended on (the
+  // re-established one, when it had to be) and with that read's own outcome:
+  // a cured expiry must not make them skip, nor a dead session be handed on.
+  return {
+    healthSystemId,
+    visits,
+    session: current,
+    messagesCode: read.ok ? null : read.errorCode,
+  };
 }
 
 /**
@@ -401,7 +408,8 @@ expiry there re-establishes the session through `ensureSession` -- the same
 gate, attempt accounting and code limits as any scheduled sign-in, never a
 second one alongside it -- and reads once more. At most once a pass, and never
 when this pass has already signed in to that portal (`signedIn`); whatever
-the second read does is what is recorded, and a failure is counted (the
+the second read does is what is recorded, and returned with the session it ran
+on, for the page reads that follow; a failure is counted (the
 `messages` streak) and, for an expiry the retry did not cure, put on the run's
 `portalErrors` too: before, an expired session's messages read left no trace
 on the run at all.
@@ -410,9 +418,9 @@ async function readMessagesOnce(
   input: PortalPassInput,
   healthSystemId: string,
   session: PortalSession,
-): Promise<MessageReadResult> {
+): Promise<{ read: MessageReadResult; session: PortalSession }> {
   const first = await syncMessages(input, healthSystemId, session, { countFailure: false });
-  if (first.ok) return first;
+  if (first.ok) return { read: first, session };
   if (first.errorCode !== "portal_session_expired") {
     // As before: counted on its own streak, and not a portal error of the run,
     // whose `portalErrors` say why the portal's visits were not read.
@@ -423,7 +431,7 @@ async function readMessagesOnce(
       first.errorCode,
       input.deps,
     );
-    return first;
+    return { read: first, session };
   }
   if (input.signedIn?.has(healthSystemId) === true) {
     // This pass has signed in already (or tried to): a second sign-in for the
@@ -436,7 +444,7 @@ async function readMessagesOnce(
       first.errorCode,
       input.deps,
     );
-    return first;
+    return { read: first, session };
   }
   input.ctx.log.info("portal.messages_session_retry", { healthSystemId });
   const fresh = await ensureSession(input, healthSystemId);
@@ -449,7 +457,7 @@ async function readMessagesOnce(
       first.errorCode,
       input.deps,
     );
-    return first;
+    return { read: first, session };
   }
   const second = await syncMessages(input, healthSystemId, fresh, { countFailure: true });
   if (!second.ok) input.state.summary.portalErrors.push(second.errorCode);
@@ -458,7 +466,7 @@ async function readMessagesOnce(
     ok: second.ok,
     ...(!second.ok && { errorCode: second.errorCode }),
   });
-  return second;
+  return { read: second, session: fresh };
 }
 
 /** The fields of a visit that only its details page carries. */
