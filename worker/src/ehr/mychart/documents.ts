@@ -30,11 +30,14 @@ entry are not opened again.
 
 ### My Documents paging
 
-[confirmed from capture] The first call (`isInitialLoad: true`) answered 25
-documents and the page offered "Load more documents". What that button sends was
-not captured, so it is not guessed: a first page that is full is reported as
-`paging_unverified`, and the part is not complete -- nothing is ever marked
-missing from it.
+[confirmed from capture] The first call (`isInitialLoad: true`) answers the
+newest 25 documents; "Load more documents" sends the same call with
+`isInitialLoad: false` and nothing else, and the portal answers the next 25 --
+the position is kept in the session, so the calls go in order on one session.
+There is no "more" flag: a page shorter than 25 is the last one (a total that is
+an exact multiple of 25 costs one more call, which answers none). A page that
+repeats only documents already read is a paging failure (`part_failed`), never a
+loop and never "the end".
 */
 
 import { AppError, isAppError } from "../../lib/errors.ts";
@@ -136,8 +139,8 @@ export interface PortalDocumentsLoad extends PageLoad<PortalDocument> {
   results: ResultSighting[];
 }
 
-/** What a first My Documents page held in the capture, and the size that means "maybe more". */
-const MY_DOCUMENTS_FIRST_PAGE = 25;
+/** How many documents a My Documents page holds; a shorter page is the last. */
+const MY_DOCUMENTS_PAGE = 25;
 
 // --- letters ---------------------------------------------------------------------
 
@@ -212,17 +215,49 @@ function myDocument(entry: Json, identity: string): PortalDocument {
   };
 }
 
-async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalDocument[]> {
-  const answer = await post(PATHS.otherDocuments, "OtherDocuments", { isInitialLoad: true });
+/** One My Documents page: its rows, and how many the portal sent in all. */
+async function documentsPage(
+  post: PagePost,
+  first: boolean,
+): Promise<{ entries: Json[]; sent: number }> {
+  const answer = await post(PATHS.otherDocuments, "OtherDocuments", { isInitialLoad: first });
   const list = own(answer, "documents");
   if (!Array.isArray(list)) {
     throw new AppError("portal_parse_failed", "the documents answer carried no list", {
       endpoint: "OtherDocuments",
     });
   }
-  const entries = records(answer, "documents");
-  addGap(gaps, "my_documents", "unparsed", list.length - entries.length);
-  if (list.length >= MY_DOCUMENTS_FIRST_PAGE) addGap(gaps, "my_documents", "paging_unverified");
+  return { entries: records(answer, "documents"), sent: list.length };
+}
+
+/** The portal's own per-session ids of one document, for telling pages apart. */
+function sessionIdOf(entry: Json): string {
+  return `${str(entry, "dcsID")}\u{0}${str(entry, "docID")}`;
+}
+
+/** Every My Documents page, to the end. */
+async function allDocuments(post: PagePost, gaps: PageGap[]): Promise<Json[]> {
+  const entries: Json[] = [];
+  const seen = new Set<string>();
+  let first = true;
+  for (;;) {
+    const page = await documentsPage(post, first);
+    first = false;
+    addGap(gaps, "my_documents", "unparsed", page.sent - page.entries.length);
+    const fresh = page.entries.filter((entry) => !seen.has(sessionIdOf(entry)));
+    for (const entry of fresh) seen.add(sessionIdOf(entry));
+    entries.push(...fresh);
+    if (page.sent < MY_DOCUMENTS_PAGE) return entries;
+    if (fresh.length === 0) {
+      // A full page of documents already read: paging is not moving.
+      addGap(gaps, "my_documents", "part_failed");
+      return entries;
+    }
+  }
+}
+
+async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalDocument[]> {
+  const entries = await allDocuments(post, gaps);
   const identities = await identitiesOf(
     "doc",
     entries.map((entry) => [

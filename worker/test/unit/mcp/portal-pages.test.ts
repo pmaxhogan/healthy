@@ -41,8 +41,8 @@ import {
   referral,
 } from "./portal-page-fixtures.ts";
 
-import type { FakeState } from "./helpers.ts";
 import type { PolicyRuleInput } from "../../../src/policy/rules.ts";
+import type { FakeState } from "./helpers.ts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 const rules = (...input: PolicyRuleInput[]) => buildRules(input);
@@ -294,6 +294,18 @@ describe("get_portal_documents", () => {
     const answer = await callTool(world.client, "get_portal_documents");
 
     expect(answer.coverage?.[0]).toMatchObject({ status: "partial" });
+    expect(answer.coverage?.[0]?.parts).toStrictEqual([
+      expect.objectContaining({
+        folder: "my_documents",
+        reason: "paging_unverified",
+        expected: false,
+      }),
+      expect.objectContaining({
+        folder: "result_details",
+        reason: "unread_not_opened",
+        expected: true,
+      }),
+    ]);
     expect(answer.warnings).toContain(
       `portal_page_gap:${HEALTH_SYSTEM_A}:documents:my_documents:paging_unverified:1`,
     );
@@ -335,7 +347,7 @@ describe("coverage of the portal pages", () => {
     expect(answer.coverage?.[0]).toMatchObject({ status: "stale", ageHours: 30 });
   });
 
-  it("calls a health system with no portal, or a portal without the page, unsupported", async () => {
+  it("calls a portal without the page unsupported, and no portal at all not_applicable", async () => {
     world.state.healthSystems = world.state.healthSystems.map((healthSystem) =>
       healthSystem.id === HEALTH_SYSTEM_B ? { ...healthSystem, portal: null } : healthSystem,
     );
@@ -348,9 +360,9 @@ describe("coverage of the portal pages", () => {
 
     const answer = await callTool(world.client, "get_referrals");
 
-    expect(answer.coverage?.map((entry) => entry.status)).toStrictEqual([
-      "unsupported",
-      "unsupported",
+    expect(answer.coverage?.map((entry) => [entry.status, entry.reason])).toStrictEqual([
+      ["unsupported", undefined],
+      ["not_applicable", "no_portal"],
     ]);
     expect(answer.warnings).not.toContain("incomplete_no_data_is_not_absence");
   });

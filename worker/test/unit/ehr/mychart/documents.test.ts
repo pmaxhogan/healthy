@@ -30,8 +30,13 @@ import {
   sessionExpired,
 } from "./page-fixtures.ts";
 
-import type { PagesState } from "./page-fixtures.ts";
 import type { DetailPlan } from "../../../../src/ehr/mychart/index.ts";
+import type { PagesState } from "./page-fixtures.ts";
+
+/** `count` documents numbered from `from`. */
+function seeds(from: number, count: number): { n: number }[] {
+  return Array.from({ length: count }, (_, index) => ({ n: from + index }));
+}
 
 function load(state: PagesState) {
   return loadPortalDocuments(fakePost(state), () => NONCE);
@@ -112,18 +117,45 @@ describe("loadPortalDocuments: My Documents", () => {
     expect(callsTo(state, PATHS.otherDocuments)[0]?.body).toEqual({ isInitialLoad: true });
   });
 
-  it("a first page of 25 documents is paging_unverified and the part is not complete", async () => {
-    const state = documentsState({
-      documents: Array.from({ length: 25 }, (_, index) => ({ n: index + 1 })),
-    });
+  it("loads more with isInitialLoad false until a page is short, keeping every document", async () => {
+    const state = documentsState();
+    state.documentPages = [
+      documentsAnswer(seeds(1, 25)),
+      documentsAnswer(seeds(26, 25)),
+      documentsAnswer(seeds(51, 8)),
+    ];
     const done = await load(state);
-    expect(done.gaps).toContainEqual({
-      part: "my_documents",
-      reason: "paging_unverified",
-      count: 1,
-    });
+    expect(callsTo(state, PATHS.otherDocuments).map((call) => call.body)).toEqual([
+      { isInitialLoad: true },
+      { isInitialLoad: false },
+      { isInitialLoad: false },
+    ]);
+    expect(done.items.filter((item) => item.kind === "document")).toHaveLength(58);
+    expect(done.partComplete.document).toBe(true);
+    expect(done.gaps).toEqual([]);
+  });
+
+  it("asks once more when the total is an exact multiple of a page, and stops on none", async () => {
+    const state = documentsState();
+    state.documentPages = [
+      documentsAnswer(seeds(1, 25)),
+      documentsAnswer(seeds(26, 25)),
+      documentsAnswer([]),
+    ];
+    const done = await load(state);
+    expect(callsTo(state, PATHS.otherDocuments)).toHaveLength(3);
+    expect(done.items).toHaveLength(50);
+    expect(done.partComplete.document).toBe(true);
+  });
+
+  it("stops with part_failed when a full page repeats only documents already read", async () => {
+    const state = documentsState();
+    state.documentPages = [documentsAnswer(seeds(1, 25))]; // repeats forever
+    const done = await load(state);
+    expect(callsTo(state, PATHS.otherDocuments)).toHaveLength(2);
+    expect(done.gaps).toContainEqual({ part: "my_documents", reason: "part_failed", count: 1 });
     expect(done.partComplete.document).toBe(false);
-    expect(done.items.filter((item) => item.kind === "document")).toHaveLength(25);
+    expect(done.items).toHaveLength(25);
   });
 
   it("fewer than 25 documents is complete", async () => {

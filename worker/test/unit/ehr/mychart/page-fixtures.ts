@@ -28,6 +28,8 @@ export interface PagesState {
   referralDetails: Map<string, unknown>;
   /** Result list pages, served in call order. The last one repeats. */
   resultPages: unknown[];
+  /** My Documents pages, answered in call order; empty means `answers` serves them. */
+  documentPages: unknown[];
   /** Result details by the `orderKey` the call sends. */
   resultDetails: Map<string, unknown>;
   /** A path that fails, optionally only from its Nth call (1-based) on. */
@@ -40,6 +42,7 @@ export function newState(): PagesState {
     answers: new Map(),
     referralDetails: new Map(),
     resultPages: [],
+    documentPages: [],
     resultDetails: new Map(),
     failures: new Map(),
     calls: [],
@@ -77,6 +80,10 @@ export function fakePost(state: PagesState): PagePost {
     }
     if (path === PATHS.resultDetails) {
       return Promise.resolve(state.resultDetails.get(String(sent.orderKey)) ?? {});
+    }
+    if (path === PATHS.otherDocuments && state.documentPages.length > 0) {
+      const index = Math.min(callsTo(state, path).length - 1, state.documentPages.length - 1);
+      return Promise.resolve(state.documentPages.at(index) ?? {});
     }
     if (path === PATHS.resultsList) {
       const index = Math.min(callsTo(state, path).length - 1, state.resultPages.length - 1);

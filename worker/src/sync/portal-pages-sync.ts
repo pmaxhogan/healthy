@@ -32,11 +32,11 @@ import { PAGE_UNSUPPORTED_CODE } from "../db/repos/portal-pages.ts";
 import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 
-import type { PortalSession } from "./portal-signin.ts";
-import type { MessageSyncInput } from "./portal-sync.ts";
 import type { PlannedItems } from "../db/repos/portal-page-items.ts";
 import type { PortalPage } from "../db/rows.ts";
 import type { PageLoad } from "../ehr/mychart/index.ts";
+import type { PortalSession } from "./portal-signin.ts";
+import type { MessageSyncInput } from "./portal-sync.ts";
 
 /** Referral details one pass may open. A pace: the rest are opened on later passes. */
 export const REFERRAL_DETAILS_PER_PASS = 10;
@@ -66,21 +66,29 @@ async function readPage(
     if (read === null) {
       // This vendor's portal has no such page: said once per pass, never an error.
       await pages.commit([
-        pages.syncStatement(healthSystemId, page, { ok: false, errorCode: PAGE_UNSUPPORTED_CODE }),
+        [
+          pages.syncStatement(healthSystemId, page, {
+            ok: false,
+            errorCode: PAGE_UNSUPPORTED_CODE,
+          }),
+        ],
       ]);
       return { page, ok: false, errorCode: PAGE_UNSUPPORTED_CODE };
     }
     const { load, planned } = await read();
-    // The change registry's rows join this commit once it lands:
-    // `planned.report.observations` and `.removals` are what it takes.
+    // The change registry's rows join this commit once it lands: each
+    // decision's statements go into its item's group (`planned.groups`, by
+    // key), from `planned.report.observations` and `.removals`.
     await pages.commit([
-      ...planned.statements,
-      pages.syncStatement(healthSystemId, page, {
-        ok: true,
-        complete: load.complete,
-        count: load.items.length,
-        gaps: load.gaps,
-      }),
+      ...planned.groups.map((group) => group.statements),
+      [
+        pages.syncStatement(healthSystemId, page, {
+          ok: true,
+          complete: load.complete,
+          count: load.items.length,
+          gaps: load.gaps,
+        }),
+      ],
     ]);
     const { report } = planned;
     ctx.log.info("portal.page_stored", {
@@ -106,7 +114,7 @@ async function readPage(
     ctx.log.warn("portal.page_failed", { healthSystemId, page, ...errorFields(error) });
     try {
       await pages.commit([
-        pages.syncStatement(healthSystemId, page, { ok: false, errorCode: code }),
+        [pages.syncStatement(healthSystemId, page, { ok: false, errorCode: code })],
       ]);
     } catch (markError) {
       ctx.log.warn("portal.page_mark_failed", { healthSystemId, page, ...errorFields(markError) });

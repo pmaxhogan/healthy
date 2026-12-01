@@ -26,9 +26,11 @@ One entry per selected health system, from the page's own sync row
 (`portal_page_sync`), with `resourceType` naming the page (`portal_referrals`,
 `portal_orders`, `portal_documents`): `never` before the first read, `failed`
 with its code, `partial` when the list could not be proven whole, `stale` past
-six hours (the pass is hourly), `ok` otherwise. A health system with no portal,
-or a portal with no such page, is `unsupported` -- not a gap. Every gap the last
-read recorded is also a warning,
+six hours (the pass is hourly), `ok` otherwise. A health system with no portal is
+`not_applicable` (`reason: no_portal`), and a portal with no such page (ModMed)
+`unsupported` -- neither is a gap. The last read's gaps are `parts` (each with a
+plain `meaning` and whether it is an `expected` standing limitation), and each is
+also a warning,
 `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever the
 status: a standing limit (`unread_not_opened`) is visible without being an error.
 */
@@ -39,6 +41,14 @@ import { isHealthSystemDenied } from "../policy/rules.ts";
 
 import { withinWindow } from "./collect.ts";
 
+import type {
+  PortalDocument,
+  PortalOrder,
+  PortalReferral,
+  ReferralParty,
+} from "../ehr/mychart/index.ts";
+import type { RawEntry } from "../policy/filter.ts";
+import type { PolicyRules } from "../policy/rules.ts";
 import type { TaggedItem } from "./collect.ts";
 import type { CoverageEntry, CoverageStatus } from "./coverage.ts";
 import type {
@@ -48,14 +58,7 @@ import type {
   PortalPageSyncEntry,
   ToolDeps,
 } from "./deps.ts";
-import type {
-  PortalDocument,
-  PortalOrder,
-  PortalReferral,
-  ReferralParty,
-} from "../ehr/mychart/index.ts";
-import type { RawEntry } from "../policy/filter.ts";
-import type { PolicyRules } from "../policy/rules.ts";
+import type { CoveragePart } from "./message-gaps.ts";
 
 /** What the sync row says when the portal has no such page (`portal-pages.ts`). */
 const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
@@ -330,7 +333,83 @@ export function collectPage(
   }
 }
 
-type StatusFields = Pick<CoverageEntry, "status" | "errorCode" | "lastOkAt" | "ageHours">;
+type StatusFields = Pick<
+  CoverageEntry,
+  "status" | "errorCode" | "lastOkAt" | "ageHours" | "reason"
+>;
+
+/** What each gap reason means, and whether it is a known standing limitation. */
+const GAP_MEANINGS: ReadonlyMap<string, { meaning: string; expected: boolean }> = new Map([
+  [
+    "unparsed",
+    {
+      meaning: "This many rows the portal sent could not be read and were left out.",
+      expected: false,
+    },
+  ],
+  [
+    "part_failed",
+    {
+      meaning: "This part of the page could not be read at all on the last pass.",
+      expected: false,
+    },
+  ],
+  [
+    "paging_unverified",
+    {
+      meaning: "The list may go on past what was read, and how to ask for the rest is not known.",
+      expected: false,
+    },
+  ],
+  [
+    "details_failed",
+    {
+      meaning:
+        "This many items' details could not be read; each keeps what was stored and is tried " +
+        "again a day later.",
+      expected: false,
+    },
+  ],
+  [
+    "session_ended",
+    {
+      meaning: "The portal session ended while details were being read; the rest wait a pass.",
+      expected: false,
+    },
+  ],
+  [
+    "backfill_pending",
+    {
+      meaning:
+        "This many items' details are waiting their turn: each pass reads only so many, and " +
+        "every one is read in time.",
+      expected: true,
+    },
+  ],
+  [
+    "unread_not_opened",
+    {
+      meaning:
+        "This many test results the portal still marks unread were not opened, so their scans " +
+        "are not known; they are opened once the owner has read them in the portal.",
+      expected: true,
+    },
+  ],
+]);
+
+/** A stored read's gaps as coverage parts, the page's part standing in for a folder. */
+function partsOf(sync: PortalPageSyncEntry): CoveragePart[] {
+  return sync.gaps.map((gap) => {
+    const known = GAP_MEANINGS.get(gap.reason);
+    return {
+      folder: gap.part,
+      reason: gap.reason,
+      count: gap.count,
+      meaning: known?.meaning ?? "A reason this server version cannot explain.",
+      expected: known?.expected ?? false,
+    };
+  });
+}
 
 function statusOf(
   healthSystem: HealthSystemInfo,
@@ -338,7 +417,7 @@ function statusOf(
   now: number,
 ): StatusFields {
   // No portal at all, or a portal without this page: the answer, not a gap.
-  if (healthSystem.portal === null) return { status: "unsupported" };
+  if (healthSystem.portal === null) return { status: "not_applicable", reason: "no_portal" };
   if (sync === undefined) return { status: "never" };
   if (sync.lastErrorCode === PAGE_UNSUPPORTED_CODE) return { status: "unsupported" };
   const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
@@ -382,11 +461,13 @@ export async function pageCoverage(
   for (const healthSystem of selected) {
     if (isHealthSystemDenied(rules, healthSystem.id)) continue;
     const sync = syncs.get(healthSystem.id);
+    const parts = sync?.lastErrorCode === null ? partsOf(sync) : [];
     coverage.push({
       healthSystemId: healthSystem.id,
       healthSystem: healthSystem.displayName,
       resourceType: coverageTypeOf(page),
       ...statusOf(healthSystem, sync, now),
+      ...(parts.length > 0 && { parts }),
     });
     if (sync?.lastErrorCode !== null) continue;
     for (const gap of sync.gaps) {

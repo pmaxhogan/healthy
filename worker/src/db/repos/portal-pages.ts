@@ -28,7 +28,7 @@ import {
   referralStatusWord,
 } from "../../ehr/mychart/index.ts";
 import { blinderFor } from "../blind.ts";
-import { BATCH_CHUNK, all, batch, chunk } from "../client.ts";
+import { BATCH_CHUNK, all, batch } from "../client.ts";
 
 import { makePageItemStore } from "./portal-page-items.ts";
 
@@ -44,6 +44,25 @@ import type {
 import type { Ctx } from "../client.ts";
 import type { PortalPage, PortalPageSyncRow } from "../rows.ts";
 import type { KnownItem, PageItemInput, PlannedItems } from "./portal-page-items.ts";
+
+/**
+Statement groups packed into batches of at most `BATCH_CHUNK`, in order, never
+splitting a group (one larger than a batch gets a batch of its own).
+*/
+function packGroups(groups: readonly (readonly D1PreparedStatement[])[]): D1PreparedStatement[][] {
+  const out: D1PreparedStatement[][] = [];
+  let current: D1PreparedStatement[] = [];
+  for (const group of groups) {
+    if (group.length === 0) continue;
+    if (current.length > 0 && current.length + group.length > BATCH_CHUNK) {
+      out.push(current);
+      current = [];
+    }
+    current.push(...group);
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
 
 /** How long a failed details call holds that item's next attempt back. */
 const DETAILS_RETRY_AFTER_SECONDS = 24 * 60 * 60;
@@ -522,15 +541,18 @@ export function makePortalPagesRepo(ctx: Ctx) {
         stored,
         await scanScope(healthSystemId, load),
       );
-      planned.statements.push(...(await resultCheckStatements(healthSystemId, load)));
+      planned.groups.push({
+        key: "",
+        statements: await resultCheckStatements(healthSystemId, load),
+      });
       return planned;
     },
 
     syncStatement,
 
     /** Run one page's statements: its items, its sync row, in as few round trips as fit. */
-    async commit(statements: readonly D1PreparedStatement[]): Promise<void> {
-      for (const page of chunk(statements, BATCH_CHUNK)) await batch(ctx.db, page);
+    async commit(groups: readonly (readonly D1PreparedStatement[])[]): Promise<void> {
+      for (const page of packGroups(groups)) await batch(ctx.db, page);
     },
 
     listReferrals(healthSystemId: string): Promise<StoredPageItem<PortalReferral>[]> {

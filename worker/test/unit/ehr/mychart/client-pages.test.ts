@@ -15,9 +15,9 @@ import { noopLogger } from "../../../../src/lib/log.ts";
 
 import { HOST, MOUNT, TOKEN_2, html, json, stubPortal, visitsListPage } from "./fixtures.ts";
 
-import type { PortalFetchStub } from "./fixtures.ts";
 import type { PortalEndpoint } from "../../../../src/ehr/mychart/discovery.ts";
 import type { AppError } from "../../../../src/lib/errors.ts";
+import type { PortalFetchStub } from "./fixtures.ts";
 
 const T0 = 1_767_225_600;
 

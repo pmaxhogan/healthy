@@ -725,6 +725,8 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
     syncHealth(): Promise<SyncHealth> {
       cache.syncHealth ??= loadSyncHealth(repos);
       return cache.syncHealth;
+    },
+
     async portalReferrals(healthSystemId: string): Promise<PortalPageRecord<PortalReferral>[]> {
       return pageRecords(await repos.portalPages.listReferrals(healthSystemId));
     },

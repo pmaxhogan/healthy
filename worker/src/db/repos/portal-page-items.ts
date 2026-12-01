@@ -6,10 +6,11 @@ the statements that store them out.
 It is `portal-messages.ts`'s `record()`, generalised, with two differences that
 matter:
 
- - It PLANS rather than writes. `planItems` returns the statements and a report;
-   the caller runs them with whatever else belongs to the same read -- the
-   page's sync row last, and later the change registry's rows (see
-   `PageItemReport.observations`) -- in as few batches as fit. Each statement
+ - It PLANS rather than writes. `planItems` returns one statement group per
+   item and a report; the caller runs them with whatever else belongs to the
+   same read -- the page's sync row last, and later the change registry's rows,
+   each joining its item's group (see `PageItemReport.observations`) -- in as
+   few batches as fit, never splitting a group. Each statement
    is idempotent, and the sync row goes last, so a read cut short is simply
    written again by the next pass, and its sync row never claims a read that
    did not land.
@@ -104,8 +105,19 @@ interface PageItemReport {
   removals: string[];
 }
 
-export interface PlannedItems {
+/**
+One item's statements, kept together so a batch boundary never falls inside
+them -- and so the change registry's rows for the item can join its group.
+`key` is the row's key; "" for statements that belong to no one item.
+*/
+interface ItemGroup {
+  key: string;
   statements: D1PreparedStatement[];
+}
+
+export interface PlannedItems {
+  /** One group per item this read returned (empty when it is current) or flagged. */
+  groups: ItemGroup[];
   report: PageItemReport;
 }
 
@@ -148,17 +160,23 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       `${healthSystemId}\u{0}${canonicalJson([item.hashed, item.values, item.firstParty])}`,
     );
 
-  const known = async (healthSystemId: string): Promise<Map<string, KnownItem>> => {
+  /**
+  The stored rows of one health system, as a statement: what a caller puts in
+  one batch with whatever else it reads first (the change registry's state).
+  */
+  const knownStatement = (healthSystemId: string): D1PreparedStatement => {
     const columns = spec.columns.map((column) => `, ${column}`).join("");
-    const rows = await all<Record<string, unknown>>(
-      ctx.db
-        .prepare(
-          `SELECT ${keyColumn} AS item_key, content_hash, state, first_party, fetched_at${columns},
-                  payload_enc
-             FROM ${spec.table} WHERE health_system_id = ?`,
-        )
-        .bind(healthSystemId),
-    );
+    return ctx.db
+      .prepare(
+        `SELECT ${keyColumn} AS item_key, content_hash, state, first_party, fetched_at${columns},
+                payload_enc
+           FROM ${spec.table} WHERE health_system_id = ?`,
+      )
+      .bind(healthSystemId);
+  };
+
+  /** `knownStatement`'s rows, by key. */
+  const parseKnown = (rows: readonly Record<string, unknown>[]): Map<string, KnownItem> => {
     const out = new Map<string, KnownItem>();
     for (const row of rows) {
       const cell = (column: string): unknown => Reflect.get(row, column);
@@ -176,6 +194,9 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     }
     return out;
   };
+
+  const known = async (healthSystemId: string): Promise<Map<string, KnownItem>> =>
+    parseKnown(await all<Record<string, unknown>>(knownStatement(healthSystemId)));
 
   const upsert = async (
     healthSystemId: string,
@@ -228,6 +249,8 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   return {
     keyOf,
     known,
+    knownStatement,
+    parseKnown,
 
     /** Open one stored row's payload. */
     async openPayload<P>(
@@ -248,7 +271,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
       mayMarkMissing: MayMarkMissing | null,
     ): Promise<PlannedItems> {
       const now = ctx.now();
-      const statements: D1PreparedStatement[] = [];
+      const groups: ItemGroup[] = [];
       const report: PageItemReport = {
         written: 0,
         unchanged: 0,
@@ -266,6 +289,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         const hash = await hashOf(healthSystemId, item);
         const reappeared = prior?.state === "missing";
         const current = prior?.contentHash === hash;
+        const statements: D1PreparedStatement[] = [];
         if (current && !reappeared) {
           report.unchanged += 1;
         } else if (current) {
@@ -275,6 +299,7 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
           statements.push(await upsert(healthSystemId, key, item, hash, now));
           report.written += 1;
         }
+        groups.push({ key, statements });
         report.observations.push({
           key,
           status: item.status,
@@ -283,15 +308,15 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
           content: canonicalJson(item.hashed),
         });
       }
-      if (mayMarkMissing === null) return { statements, report };
+      if (mayMarkMissing === null) return { groups, report };
       for (const row of stored.values()) {
         if (seen.has(row.key) || row.state !== "active" || !row.firstParty || !mayMarkMissing(row))
           continue;
-        statements.push(markMissing(healthSystemId, row.key, now));
+        groups.push({ key: row.key, statements: [markMissing(healthSystemId, row.key, now)] });
         report.removals.push(row.key);
         report.missing += 1;
       }
-      return { statements, report };
+      return { groups, report };
     },
 
     /** Every stored row of one health system, payloads still sealed. */

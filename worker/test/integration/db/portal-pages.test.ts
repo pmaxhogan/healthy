@@ -118,7 +118,7 @@ function load(
 
 async function storeReferrals(repos: Repos, healthSystemId: string, items: PortalReferral[]) {
   const planned = await repos.portalPages.planReferrals(healthSystemId, items, true);
-  await repos.portalPages.commit(planned.statements);
+  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
   return planned.report;
 }
 
@@ -129,13 +129,13 @@ async function storeOrders(
   complete = true,
 ) {
   const planned = await repos.portalPages.planOrders(healthSystemId, items, complete);
-  await repos.portalPages.commit(planned.statements);
+  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
   return planned.report;
 }
 
 async function storeDocuments(repos: Repos, healthSystemId: string, read: PortalDocumentsLoad) {
   const planned = await repos.portalPages.planDocuments(healthSystemId, read);
-  await repos.portalPages.commit(planned.statements);
+  await repos.portalPages.commit(planned.groups.map((group) => group.statements));
   return planned.report;
 }
 
@@ -364,16 +364,18 @@ describe("portal page storage", () => {
       load([scan(1)], [{ identity: "res:a#1", listDigest: "r-1", detailed: true, scans: 1 }]),
     );
     await repos.portalPages.commit([
-      repos.portalPages.syncStatement(healthSystemId, "documents", {
-        ok: true,
-        complete: false,
-        count: 1,
-        gaps: [{ part: "my_documents", reason: "paging_unverified", count: 1 }],
-      }),
-      repos.portalPages.syncStatement(healthSystemId, "orders", {
-        ok: false,
-        errorCode: "portal_parse_failed",
-      }),
+      [
+        repos.portalPages.syncStatement(healthSystemId, "documents", {
+          ok: true,
+          complete: false,
+          count: 1,
+          gaps: [{ part: "my_documents", reason: "paging_unverified", count: 1 }],
+        }),
+        repos.portalPages.syncStatement(healthSystemId, "orders", {
+          ok: false,
+          errorCode: "portal_parse_failed",
+        }),
+      ],
     ]);
 
     const sync = await repos.portalPages.listSync();

@@ -1010,19 +1010,25 @@ Three rules shape what is there:
   read has not been observed. Such a result's scans are a standing gap,
   `unread_not_opened`, until the owner reads it in the portal. Results are
   opened fifteen a pass; the rest wait as `backfill_pending`.
-- **My Documents beyond its first page is not read.** The portal's "Load more
-  documents" request has not been captured, so a full first page is reported
-  as `paging_unverified` and the list as `partial`; nothing is marked
-  missing from it.
+- **My Documents is read to the end.** The portal hands it out 25 at a time,
+  keeping the position in the session; the pass asks for more until a page is
+  short. A page that repeats only documents already read stops the read as
+  `part_failed`, and then nothing is marked missing from it.
+- **A details call that fails is held back a day** for that list entry, so a
+  few that always fail cannot use up every pass; they count as
+  `details_failed` meanwhile.
 - **Another organisation's items are kept, never flagged missing.** An order
   or a result scan another organisation linked to the chart placed is marked
   `firstParty: false` with `via`, as messages are.
 
 Every gap the last read recorded is a warning,
 `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, whatever
-the status. `coverage` is `portal_referrals` / `portal_orders` /
-`portal_documents` per health system, in the usual vocabulary, `unsupported`
-for a health system with no portal or a portal without the page.
+the status, and the same gaps are the coverage entry's `parts` (each with a
+plain `meaning` and `expected: true` for a standing limitation such as
+`unread_not_opened` or `backfill_pending`). `coverage` is `portal_referrals` /
+`portal_orders` / `portal_documents` per health system, in the usual
+vocabulary: `not_applicable` (`reason: no_portal`) for a health system with
+no portal, `unsupported` for a portal without the page.
 
 **Prior authorization.** The portal shows no insurance authorization status
 on a referral: on every portal read so far the referral's details carry an
