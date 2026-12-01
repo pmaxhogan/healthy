@@ -34,6 +34,7 @@ import {
   records,
   str,
   strings,
+  tiebreakOf,
 } from "./pages.ts";
 import { PATHS } from "./wire.ts";
 
@@ -149,6 +150,11 @@ const LIST_FIELDS = [
   "referredToFacility",
 ] as const;
 
+/** The list fields that tell two fallback-keyed twins apart: see `identitiesOf`. */
+const TIEBREAK_FIELDS = LIST_FIELDS.filter(
+  (field) => field !== "status" && field !== "statusString",
+);
+
 const DIGITS = /^\d{1,12}$/u;
 
 interface ListedReferral {
@@ -166,6 +172,10 @@ async function listed(entries: readonly Json[], visible: boolean): Promise<Liste
       str(entry, "referredToProviderName"),
       str(entry, "referredToFacility"),
     ]),
+    await Promise.all(
+      // Not the status: twins would swap identities the moment one closed.
+      entries.map((entry) => tiebreakOf(TIEBREAK_FIELDS.map((field) => str(entry, field)))),
+    ),
   );
   const out: ListedReferral[] = [];
   for (const [index, entry] of entries.entries()) {
@@ -252,7 +262,13 @@ export async function loadReferrals(
   const pace = new DetailPace(plan.pace, gaps, "details");
   const items: PortalReferral[] = [];
   for (const row of rows) items.push(await withPlannedDetails(row, counted, plan, pace));
-  return { items, complete: listComplete(gaps), gaps, requests };
+  return {
+    items,
+    complete: listComplete(gaps),
+    gaps,
+    requests,
+    ...(pace.stopped !== null && { stopped: pace.stopped }),
+  };
 }
 
 /** One listed referral, with its details when the plan and the pace say to read them. */

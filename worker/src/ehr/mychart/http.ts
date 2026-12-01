@@ -54,7 +54,7 @@ and `AppError.details` carry the stable endpoint label, the HTTP status and
 the hop count, and nothing else.
 */
 
-import { AppError } from "../../lib/errors.ts";
+import { AppError, isAppError } from "../../lib/errors.ts";
 
 import { bodyMentions, bodyRedirectTarget } from "./html.ts";
 import { sameRegistrableSite } from "./site.ts";
@@ -148,6 +148,12 @@ export interface PortalRequest {
   recognised exactly as it is everywhere else.
   */
   binary?: boolean | undefined;
+  /**
+  Abandon the request -- every hop, and the reading of the final body -- after
+  this many milliseconds, as `portal_unreachable`. Absent: no bound, as every
+  sign-in and visit call has always had.
+  */
+  timeoutMs?: number | undefined;
 }
 
 export interface PortalResponse {
@@ -391,6 +397,39 @@ export async function portalFetch(
   deps: PortalHttpDeps,
   request: PortalRequest,
 ): Promise<PortalResponse> {
+  if (request.timeoutMs === undefined) return fetchHops(deps, request, undefined);
+  // One deadline for the whole request, body included: the same
+  // abort-on-a-timer bound `worker/src/lib/retry.ts` puts on each attempt, but
+  // held until the answer is read, because a portal that sends its headers and
+  // then stalls is as hung as one that sends nothing.
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error("portal request timeout"));
+  }, request.timeoutMs);
+  try {
+    return await fetchHops(deps, request, controller.signal);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+    deps.logger.warn("portal.request_timeout", { endpoint: request.endpoint });
+    // An abort during a hop is already `portal_unreachable` (the fetch's own
+    // catch below); one during the body read arrives here raw.
+    if (isAppError(error)) throw error;
+    throw new AppError(
+      "portal_unreachable",
+      "the portal did not answer in time",
+      { endpoint: request.endpoint, timeoutMs: request.timeoutMs },
+      { cause: error },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchHops(
+  deps: PortalHttpDeps,
+  request: PortalRequest,
+  signal: AbortSignal | undefined,
+): Promise<PortalResponse> {
   const limit = deps.maxRedirects ?? MAX_REDIRECTS;
   requireHttps(request.url, request.endpoint);
   let hop: Hop = { url: request.url, method: request.method ?? "GET", ...firstBody(request) };
@@ -401,6 +440,7 @@ export async function portalFetch(
       headers: headersFor(request, hop, deps.jar),
       redirect: "manual",
       ...(hop.body !== undefined && { body: hop.body }),
+      ...(signal !== undefined && { signal }),
     };
     let response: Response;
     try {

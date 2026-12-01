@@ -125,7 +125,7 @@ describe("the list pages on the classic client", () => {
     const load = await classic(pagesPortal("api/letters/GetLettersList")).loadPortalDocuments();
 
     expect(load.partComplete.letter).toBe(false);
-    expect(load.gaps).toContainEqual({ part: "letters", reason: "part_failed", count: 1 });
+    expect(load.gaps).toContainEqual({ part: "letters", reason: "part_unavailable", count: 1 });
   });
 });
 

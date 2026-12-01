@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { OPEN_EVERYTHING } from "../../../../src/ehr/mychart/pages.ts";
 import { loadReferrals, referralStatusWord } from "../../../../src/ehr/mychart/referrals.ts";
 import { PATHS } from "../../../../src/ehr/mychart/wire.ts";
+import { AppError } from "../../../../src/lib/errors.ts";
 
 import {
   callsTo,
@@ -26,8 +27,6 @@ import {
   referralsState,
   sessionExpired,
 } from "./page-fixtures.ts";
-
-import type { AppError } from "../../../../src/lib/errors.ts";
 
 describe("loadReferrals: the list", () => {
   it("parses number, status, ISO dates and identity from the list entry", async () => {
@@ -227,6 +226,31 @@ describe("loadReferrals: the details", () => {
     expect(callsTo(state, PATHS.referralDetails)).toHaveLength(2);
     expect(load.items.map((item) => item.detailed)).toEqual([true, false, false]);
     expect(load.gaps).toEqual([{ part: "details", reason: "session_ended", count: 2 }]);
+  });
+
+  it.each(["portal_bot_blocked", "portal_unreachable"] as const)(
+    "%s on a details call stops the pace, and holds nothing back",
+    async (code) => {
+      const state = referralsState([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }]);
+      failPath(state, PATHS.referralDetails, new AppError(code, "synthetic refusal"), 2);
+      const load = await loadReferrals(fakePost(state));
+      // The refused call was the last one made.
+      expect(callsTo(state, PATHS.referralDetails)).toHaveLength(2);
+      expect(load.items.map((item) => item.detailed)).toEqual([true, false, false, false]);
+      // Neither the refused item nor the ones after it is held back a day.
+      expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
+      expect(load.gaps).toEqual([{ part: "details", reason: "portal_refused", count: 3 }]);
+      expect(load.stopped).toBe(code);
+      expect(load.complete).toBe(true);
+    },
+  );
+
+  it("a session ending in the details says so as the load's stop", async () => {
+    const state = referralsState([{ n: 1 }, { n: 2 }]);
+    failPath(state, PATHS.referralDetails, sessionExpired(), 1);
+    const load = await loadReferrals(fakePost(state));
+    expect(load.stopped).toBe("portal_session_expired");
+    expect(load.items.some((item) => item.detailsError !== undefined)).toBe(false);
   });
 
   it("a session ending on the list itself is thrown", async () => {

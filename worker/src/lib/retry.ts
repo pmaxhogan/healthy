@@ -14,6 +14,13 @@ Retry-After header raises the delay to at least that value. A wall-clock budget
 Every time source is injectable so the unit tests are deterministic.
 */
 
+/**
+How long one upstream attempt may take before it is abandoned: the bound every
+retried call here gets by default, and the one the portal's list pages use too
+(`worker/src/ehr/mychart/http.ts` `PortalRequest.timeoutMs`).
+*/
+export const ATTEMPT_TIMEOUT_MS = 20_000;
+
 export interface RetryOpts {
   /** Maximum number of attempts including the first. Default 4. */
   maxAttempts?: number;
@@ -149,7 +156,7 @@ function resolveOpts(opts: RetryOpts): Settings {
     baseDelayMs: opts.baseDelayMs ?? 200,
     maxDelayMs: opts.maxDelayMs ?? 5000,
     maxTotalMs: opts.maxTotalMs ?? 30_000,
-    perAttemptTimeoutMs: opts.perAttemptTimeoutMs ?? 20_000,
+    perAttemptTimeoutMs: opts.perAttemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS,
     random: opts.random ?? Math.random,
     now: opts.now ?? Date.now,
     sleep: opts.sleep ?? defaultSleep,

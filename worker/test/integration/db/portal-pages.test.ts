@@ -15,6 +15,11 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { aadFor, open } from "../../../src/db/crypto.ts";
+import { loadPortalDocuments } from "../../../src/ehr/mychart/documents.ts";
+import { PATHS } from "../../../src/ehr/mychart/wire.ts";
+import { NONCE, documentsAnswer } from "../../unit/ehr/mychart/page-fixtures.ts";
+
 import { clock, resetDb, seedHealthSystem, testRepos } from "./helpers.ts";
 
 import type { Repos } from "../../../src/db/index.ts";
@@ -24,6 +29,7 @@ import type {
   PortalOrder,
   PortalReferral,
 } from "../../../src/ehr/mychart/index.ts";
+import type { PagePost } from "../../../src/ehr/mychart/pages.ts";
 
 beforeEach(resetDb);
 
@@ -48,9 +54,9 @@ function referral(overrides: Partial<PortalReferral> = {}): PortalReferral {
 
 const DETAILS: Partial<PortalReferral> = {
   detailed: true,
-  specialty: "Physical Therapy",
-  services: [{ code: "97110", description: "THERAPEUTIC EXERCISE EXAMPLE" }],
-  referredTo: { department: "Example Rehabilitation Department" },
+  specialty: "Invented Care Line",
+  services: [{ code: "10001", description: "INVENTED SERVICE EXAMPLE" }],
+  referredTo: { department: "Example Annex Department" },
   authorizationCount: 0,
 };
 
@@ -72,8 +78,8 @@ function document(overrides: Partial<PortalDocument> = {}): PortalDocument {
   return {
     identity: "doc:one#1",
     kind: "document",
-    title: "Example Authorization",
-    docType: "Example Authorization",
+    title: "Invented Form Type",
+    docType: "Invented Form Type",
     date: "2026-01-15",
     unread: true,
     fileExtension: "PDF",
@@ -156,7 +162,7 @@ describe("portal page storage", () => {
         DISTINCTIVE,
         "200000001",
         "Dr. Ada Example",
-        "Example Authorization",
+        "Invented Form Type",
         "WP-24",
       ]) {
         expect(dump, table).not.toContain(secret);
@@ -180,7 +186,27 @@ describe("portal page storage", () => {
       load([document({ handle: { dcsId: "WP-24dcs-b-24x", docId: "WP-24doc-b-24x" } })], []),
     );
 
-    expect(again).toMatchObject({ written: 0, unchanged: 1, missing: 0 });
+    expect(again).toMatchObject({ written: 0, unchanged: 1, missing: 0, handles: 1 });
+    // The new session's handles are stored, though the item itself was not re-sealed.
+    const row = await repos.ctx.db
+      .prepare("SELECT document_key, handle_enc FROM portal_documents")
+      .first<{ document_key: string; handle_enc: string }>();
+    const handle = JSON.parse(
+      await open(
+        repos.ctx.env,
+        row?.handle_enc ?? "",
+        aadFor("portal_documents", "handle_enc", `${healthSystemId}:${row?.document_key ?? ""}`),
+      ),
+    ) as Record<string, unknown>;
+    expect(handle.dcsId).toBe("WP-24dcs-b-24x");
+    const [stored] = await repos.portalPages.listDocuments(healthSystemId);
+    expect(JSON.stringify(stored?.payload)).not.toContain("WP-24");
+    const same = await storeDocuments(
+      repos,
+      healthSystemId,
+      load([document({ handle: { dcsId: "WP-24dcs-b-24x", docId: "WP-24doc-b-24x" } })], []),
+    );
+    expect(same).toMatchObject({ written: 0, unchanged: 1, handles: 0 });
     const read = await storeDocuments(
       repos,
       healthSystemId,
@@ -257,10 +283,10 @@ describe("portal page storage", () => {
     const [stored] = await repos.portalPages.listReferrals(healthSystemId);
     expect(stored?.payload).toMatchObject({
       detailed: true,
-      specialty: "Physical Therapy",
-      services: [{ code: "97110", description: "THERAPEUTIC EXERCISE EXAMPLE" }],
+      specialty: "Invented Care Line",
+      services: [{ code: "10001", description: "INVENTED SERVICE EXAMPLE" }],
       referredBy: { name: "Dr. Ada Example" },
-      referredTo: { department: "Example Rehabilitation Department" },
+      referredTo: { department: "Example Annex Department" },
     });
 
     const closed = await storeReferrals(repos, healthSystemId, [
@@ -307,7 +333,7 @@ describe("portal page storage", () => {
     expect(await results.state(RESULT, "r-1")).toBe("failed_recently");
     const [stored] = await repos.portalPages.listReferrals(healthSystemId);
     // The older details stay, and the failure code never reaches the payload.
-    expect(stored?.payload).toMatchObject({ specialty: "Physical Therapy", statusCode: "6" });
+    expect(stored?.payload).toMatchObject({ specialty: "Invented Care Line", statusCode: "6" });
     expect(stored?.payload).not.toHaveProperty("detailsError");
 
     time.advance(24 * 3600 + 1);
@@ -388,6 +414,8 @@ describe("portal page storage", () => {
       complete: false,
       count: 1,
       gaps: [{ part: "my_documents", reason: "paging_unverified", count: 1 }],
+      documentsCount: null,
+      unavailableStreak: 0,
     });
     expect(sync).toContainEqual(
       expect.objectContaining({
@@ -409,5 +437,175 @@ describe("portal page storage", () => {
         .first<{ n: number }>();
       expect(row?.n, table).toBe(0);
     }
+  });
+});
+
+/**
+A portal whose My Documents paging position lives in the session, as the real
+one's does: `isInitialLoad: true` puts it back to the start only when
+`resetHonored` (which a capture never tested), every call answers the next 25
+and moves it on. Every other call answers an empty list. Each call waits a
+tick, so two reads run together interleave their calls.
+*/
+interface SessionPortal {
+  documents: number[];
+  position: number;
+  resetHonored: boolean;
+}
+
+function sessionPost(portal: SessionPortal): PagePost {
+  return async (path, _label, body) => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (path === PATHS.otherDocuments) {
+      if ((body as { isInitialLoad?: boolean }).isInitialLoad === true && portal.resetHonored) {
+        portal.position = 0;
+      }
+      const page = portal.documents.slice(portal.position, portal.position + 25);
+      portal.position += 25;
+      return documentsAnswer(page.map((n) => ({ n })));
+    }
+    return EMPTY_ANSWERS.get(path) ?? EMPTY_RESULTS;
+  };
+}
+
+const EMPTY_ANSWERS = new Map<string, unknown>([
+  [PATHS.lettersList, { letters: [], users: {}, departments: {} }],
+  [PATHS.resultsCommunity, { organizations: {} }],
+]);
+const EMPTY_RESULTS = { newResults: {}, newResultGroups: [], areResultsFullyLoaded: true };
+
+function documentsRead(load: PortalDocumentsLoad): number {
+  return load.items.filter((item) => item.kind === "document").length;
+}
+
+/** One pass's documents page, stored the way `portal-pages-sync.ts` stores it. */
+async function storeRead(repos: Repos, healthSystemId: string, read: PortalDocumentsLoad) {
+  const planned = await repos.portalPages.planDocuments(healthSystemId, read);
+  await repos.portalPages.commit([
+    ...planned.groups.map((group) => group.statements),
+    [
+      repos.portalPages.syncStatement(healthSystemId, "documents", {
+        ok: true,
+        complete: read.complete,
+        count: read.items.length,
+        gaps: read.gaps,
+        documentsCount: planned.documentsCount,
+      }),
+    ],
+  ]);
+  return { read, report: planned.report };
+}
+
+function readFrom(portal: SessionPortal): Promise<PortalDocumentsLoad> {
+  return loadPortalDocuments(sessionPost(portal), () => NONCE);
+}
+
+async function missingDocuments(repos: Repos, healthSystemId: string): Promise<number> {
+  const rows = await repos.portalPages.listDocuments(healthSystemId);
+  return rows.filter((row) => row.missing).length;
+}
+
+function numbered(count: number): number[] {
+  return Array.from({ length: count }, (_, index) => index + 1);
+}
+
+describe("My Documents, paged by a position the session keeps", () => {
+  it("flags nothing when isInitialLoad does not reset the position (a list over a page)", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(60), position: 0, resetHonored: false };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    for (let pass = 0; pass < 3; pass++) {
+      const { read, report } = await storeRead(repos, healthSystemId, await readFrom(portal));
+      expect(read.partComplete.document).toBe(false);
+      expect(read.gaps).toContainEqual({
+        part: "my_documents",
+        reason: "shorter_than_last",
+        count: 1,
+      });
+      expect(report.removals).toStrictEqual([]);
+    }
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+    const [sync] = await repos.portalPages.listSync();
+    expect(sync).toMatchObject({ complete: false, documentsCount: 60 });
+  });
+
+  it("flags nothing when the reset is not honored on a list of one short page", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(10), position: 0, resetHonored: false };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    // The second pass reads nothing: a drop of less than a page, but to zero.
+    for (let pass = 0; pass < 2; pass++) {
+      const { read } = await storeRead(repos, healthSystemId, await readFrom(portal));
+      expect(read.items).toHaveLength(0);
+      expect(read.partComplete.document).toBe(false);
+    }
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+  });
+
+  it("flags nothing when two passes page the same session at once", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(60), position: 0, resetHonored: true };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    const [first, second] = await Promise.all([readFrom(portal), readFrom(portal)]);
+    // Neither read saw the whole list: each skipped what the other was handed.
+    expect(documentsRead(first) + documentsRead(second)).toBeLessThan(120);
+    await storeRead(repos, healthSystemId, first);
+    await storeRead(repos, healthSystemId, second);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+
+    // The next ordinary pass sees everything, and clears every count.
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+    const absent = await repos.ctx.db
+      .prepare("SELECT COUNT(*) AS n FROM portal_documents WHERE absent_reads > 0")
+      .first<{ n: number }>();
+    expect(absent?.n).toBe(0);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+  });
+
+  it("flags a document the portal really dropped once two complete reads agree", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(30), position: 0, resetHonored: true };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+    portal.documents = portal.documents.filter((n) => n !== 5);
+
+    const first = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(first.read.partComplete.document).toBe(true);
+    expect(first.report.removals).toStrictEqual([]);
+    expect(first.read.gaps).toContainEqual({
+      part: "my_documents",
+      reason: "absence_unconfirmed",
+      count: 1,
+    });
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
+
+    const second = await storeRead(repos, healthSystemId, await readFrom(portal));
+    expect(second.report.removals).toHaveLength(1);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(1);
+    const [sync] = await repos.portalPages.listSync();
+    expect(sync?.documentsCount).toBe(29);
+  });
+
+  it("does not flag a document that came back between the two reads", async () => {
+    const repos = testRepos({ now: clock().now });
+    const healthSystemId = await seedHealthSystem(repos);
+    const portal: SessionPortal = { documents: numbered(30), position: 0, resetHonored: true };
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    portal.documents = portal.documents.filter((n) => n !== 5);
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+    portal.documents = numbered(30);
+    await storeRead(repos, healthSystemId, await readFrom(portal));
+    portal.documents = portal.documents.filter((n) => n !== 5);
+    const again = await storeRead(repos, healthSystemId, await readFrom(portal));
+
+    expect(again.report.removals).toStrictEqual([]);
+    expect(await missingDocuments(repos, healthSystemId)).toBe(0);
   });
 });

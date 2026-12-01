@@ -63,6 +63,13 @@ import type { CoveragePart } from "./message-gaps.ts";
 /** What the sync row says when the portal has no such page (`portal-pages.ts`). */
 const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
 
+/**
+What it says once the portal has answered the page with a web page several
+passes running: as far as anyone can tell this portal does not offer it
+(`portal-pages.ts` `PAGE_UNAVAILABLE_CODE`).
+*/
+const PAGE_UNAVAILABLE_CODE = "portal_page_unavailable";
+
 /** The pass is hourly; six hours is the slack visits and messages get too. */
 const PAGES_STALE_AFTER_SECONDS = 6 * 60 * 60;
 
@@ -350,8 +357,46 @@ const GAP_MEANINGS: ReadonlyMap<string, { meaning: string; expected: boolean }> 
   [
     "part_failed",
     {
-      meaning: "This part of the page could not be read at all on the last pass.",
+      meaning:
+        "This part of the page could not be read at all on the last pass, or its paging " +
+        "repeated rows it had already given.",
       expected: false,
+    },
+  ],
+  [
+    "part_unavailable",
+    {
+      meaning:
+        "This part of the page answered with a web page instead of its data: the portal may " +
+        "not offer it.",
+      expected: false,
+    },
+  ],
+  [
+    "shorter_than_last",
+    {
+      meaning:
+        "This list came back a page or more shorter than the last complete read of it, which " +
+        "is what a stale paging position looks like; nothing in it was marked no longer listed.",
+      expected: false,
+    },
+  ],
+  [
+    "portal_refused",
+    {
+      meaning:
+        "The portal refused or failed a details call, so the pass stopped asking it; the rest " +
+        "are read on a later pass.",
+      expected: false,
+    },
+  ],
+  [
+    "absence_unconfirmed",
+    {
+      meaning:
+        "This many documents were missing from a complete read; each is marked no longer " +
+        "listed only if the next complete read agrees.",
+      expected: true,
     },
   ],
   [
@@ -419,7 +464,12 @@ function statusOf(
   // No portal at all, or a portal without this page: the answer, not a gap.
   if (healthSystem.portal === null) return { status: "not_applicable", reason: "no_portal" };
   if (sync === undefined) return { status: "never" };
-  if (sync.lastErrorCode === PAGE_UNSUPPORTED_CODE) return { status: "unsupported" };
+  if (
+    sync.lastErrorCode === PAGE_UNSUPPORTED_CODE ||
+    sync.lastErrorCode === PAGE_UNAVAILABLE_CODE
+  ) {
+    return { status: "unsupported" };
+  }
   const lastOkAt = sync.lastOkAt === null ? undefined : toIso(sync.lastOkAt);
   const since = { ...(lastOkAt !== undefined && { lastOkAt }) };
   if (sync.lastErrorCode !== null) {

@@ -57,6 +57,7 @@ import {
   own,
   records,
   str,
+  tiebreakOf,
 } from "./pages.ts";
 import { PAGE_NONCE_KEY, PATHS } from "./wire.ts";
 
@@ -161,6 +162,8 @@ async function loadLetters(post: PagePost, gaps: PageGap[]): Promise<PortalDocum
     author: str(users.get(str(letter, "empId")), "name"),
     department: str(departments.get(str(letter, "depId")), "name"),
   }));
+  // No tie-break: a letter carries nothing else but its read flag and its
+  // per-session tokens, so identical twins keep the portal's order.
   const identities = await identitiesOf(
     "let",
     rows.map(({ letter, author, department }) => [
@@ -230,12 +233,28 @@ async function documentsPage(
   return { entries: records(answer, "documents"), sent: list.length };
 }
 
-/** The portal's own per-session ids of one document, for telling pages apart. */
-function sessionIdOf(entry: Json): string {
-  return `${str(entry, "dcsID")}\u{0}${str(entry, "docID")}`;
+/**
+The portal's own per-session ids of one document, for telling pages apart, or
+null for a row that names neither (it cannot be checked, and is not counted as
+a repeat).
+*/
+function sessionIdOf(entry: Json): string | null {
+  const dcs = str(entry, "dcsID");
+  const doc = str(entry, "docID");
+  return dcs === "" && doc === "" ? null : `${dcs}\u{0}${doc}`;
 }
 
-/** Every My Documents page, to the end. */
+/**
+Every My Documents page, to the end.
+
+The position is the session's, not this read's, so a second read on the same
+session -- the next hourly pass, or an MCP-started sync running alongside this
+one -- can move it underneath. What that can look like from here is a page
+that repeats a row an earlier page of this read already gave, or a row twice
+in one page: either makes the whole part `part_failed` (nothing in it may be
+flagged missing), never a deduplicated "end". A page skipped outright leaves
+no trace here; the stored count guards that (`planDocuments`).
+*/
 async function allDocuments(post: PagePost, gaps: PageGap[]): Promise<Json[]> {
   const entries: Json[] = [];
   const seen = new Set<string>();
@@ -244,15 +263,21 @@ async function allDocuments(post: PagePost, gaps: PageGap[]): Promise<Json[]> {
     const page = await documentsPage(post, first);
     first = false;
     addGap(gaps, "my_documents", "unparsed", page.sent - page.entries.length);
-    const fresh = page.entries.filter((entry) => !seen.has(sessionIdOf(entry)));
-    for (const entry of fresh) seen.add(sessionIdOf(entry));
-    entries.push(...fresh);
-    if (page.sent < MY_DOCUMENTS_PAGE) return entries;
-    if (fresh.length === 0) {
-      // A full page of documents already read: paging is not moving.
+    let repeated = false;
+    for (const entry of page.entries) {
+      const id = sessionIdOf(entry);
+      if (id === null) continue;
+      if (seen.has(id)) repeated = true;
+      seen.add(id);
+    }
+    if (repeated) {
+      // The session's position moved under this read, or the portal is not
+      // paging: either way this read cannot say what the list holds.
       addGap(gaps, "my_documents", "part_failed");
       return entries;
     }
+    entries.push(...page.entries);
+    if (page.sent < MY_DOCUMENTS_PAGE) return entries;
   }
 }
 
@@ -267,6 +292,17 @@ async function loadMyDocuments(post: PagePost, gaps: PageGap[]): Promise<PortalD
       str(entry, "docExt"),
       str(entry, "blobCat"),
     ]),
+    // The rest of the entry, never its `new` flag: see `identitiesOf`.
+    await Promise.all(
+      entries.map((entry) =>
+        tiebreakOf([
+          str(entry, "date"),
+          String(bool(entry, "downloadOnly")),
+          String(bool(entry, "onlyAllowedPreview")),
+          String(bool(entry, "pendingRequiredSignatures")),
+        ]),
+      ),
+    ),
   );
   return entries.map((entry, index) => myDocument(entry, identities.at(index) ?? ""));
 }
@@ -284,6 +320,8 @@ interface ListedResult {
   /** The organisation's token, for the details call of a non-local result. */
   organizationId: string;
   listDigest: string;
+  /** What tells two same-named results apart, never a read flag: see `identitiesOf`. */
+  tiebreak: string;
 }
 
 /** The answer to `GetList`'s first call, before any "load more". */
@@ -336,6 +374,7 @@ async function listedResult(
       String(bool(result, "isAbnormal")),
       String(unreadComment(result)),
     ]),
+    tiebreak: await tiebreakOf([String(bool(result, "isAbnormal"))]),
   };
 }
 
@@ -459,6 +498,8 @@ function scanDocuments(result: ListedResult, identity: string, details: unknown)
 interface ScanPass {
   items: PortalDocument[];
   sightings: ResultSighting[];
+  /** The code that stopped the details calls, if one did. */
+  stopped: string | null;
 }
 
 /** Why one listed result is not opened this pass, or null when it should be. */
@@ -482,8 +523,9 @@ async function loadResultScans(
   const identities = await identitiesOf(
     "res",
     listed.map((result) => [result.name, result.date ?? "", result.type ?? ""]),
+    listed.map((result) => result.tiebreak),
   );
-  const pass: ScanPass = { items: [], sightings: [] };
+  const pass: ScanPass = { items: [], sightings: [], stopped: null };
   const pace = new DetailPace(plan.pace, gaps, "result_details");
   for (const [index, result] of listed.entries()) {
     const identity = identities.at(index) ?? "";
@@ -525,18 +567,36 @@ async function loadResultScans(
     sighting.detailed = true;
     sighting.scans = outcome.value.length;
   }
+  pass.stopped = pace.stopped;
   return pass;
 }
 
 // --- the load ----------------------------------------------------------------------
 
-/** Run one part; a parse failure is that part's gap, a dead session ends the load. */
+/**
+True when the portal answered a list call with a web page or a non-200 status
+where its JSON belongs (`client.ts` marks those): the page may simply not be
+offered on this portal, which is told apart from a JSON answer of an unknown
+shape.
+*/
+export function isPageUnavailable(error: unknown): boolean {
+  return (
+    isAppError(error) &&
+    error.code === "portal_parse_failed" &&
+    error.details?.answeredWithPage === true
+  );
+}
+
+/**
+Run one part; a parse failure is that part's gap (`part_unavailable` when the
+portal answered with a page), a dead session or a refusal ends the load.
+*/
 async function part<T>(name: string, gaps: PageGap[], read: () => Promise<T>): Promise<T | null> {
   try {
     return await read();
   } catch (error) {
     if (!isAppError(error) || error.code !== "portal_parse_failed") throw error;
-    addGap(gaps, name, "part_failed");
+    addGap(gaps, name, isPageUnavailable(error) ? "part_unavailable" : "part_failed");
     return null;
   }
 }
@@ -563,6 +623,13 @@ export async function loadPortalDocuments(
   const letters = await part("letters", gaps, () => loadLetters(post, gaps));
   const documents = await part("my_documents", gaps, () => loadMyDocuments(post, gaps));
   const scans = await part("results", gaps, () => loadResultScans(post, nonce, plan, gaps));
+  if (letters === null && documents === null && scans === null && unavailableEverywhere(gaps)) {
+    // Not one part of the page is offered: the page's failure, not three gaps.
+    throw new AppError("portal_parse_failed", "no part of the documents page answered with JSON", {
+      endpoint: "Documents",
+      answeredWithPage: true,
+    });
+  }
   const partComplete: Record<PortalDocumentKind, boolean> = {
     letter: letters !== null && listComplete(partGaps(gaps, ["letters"])),
     document: documents !== null && listComplete(partGaps(gaps, ["my_documents"])),
@@ -575,5 +642,13 @@ export async function loadPortalDocuments(
     requests,
     partComplete,
     results: scans?.sightings ?? [],
+    ...(typeof scans?.stopped === "string" && { stopped: scans.stopped }),
   };
+}
+
+/** True when each of the three parts answered with a page. */
+function unavailableEverywhere(gaps: readonly PageGap[]): boolean {
+  return ["letters", "my_documents", "results"].every((name) =>
+    gaps.some((gap) => gap.part === name && gap.reason === "part_unavailable"),
+  );
 }

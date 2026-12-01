@@ -302,7 +302,8 @@ function byName(a: string, b: string): number {
 /** One of each portal page's items, for those tools' examples. */
 const REFERRALS = [record("rfl-1", referral())];
 const ORDERS = [record("ord-1", order())];
-const DOCUMENTS = [record("doc-1", document())];
+// A label the example below can find: invented, as every fixture value is.
+const DOCUMENTS = [record("doc-1", document({ docType: "Invented Authorization Notice" }))];
 
 beforeAll(async () => {
   const state = fakeState({

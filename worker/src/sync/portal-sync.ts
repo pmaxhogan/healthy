@@ -220,7 +220,7 @@ Sync every active portal account's upcoming visits.
 Per-health system isolation, like the FHIR pass: a portal that will not let us in
 costs one code on `portalErrors` and nothing else. Never throws.
 */
-export async function runPortalPass(input: PortalPassInput): Promise<void> {
+export async function runPortalPass(input: PortalPassInput): Promise<PendingPortalPages> {
   const { ctx, repos } = input;
   const accounts = await repos.portalAccounts.listActive();
   const wanted = input.healthSystemIds;
@@ -230,7 +230,7 @@ export async function runPortalPass(input: PortalPassInput): Promise<void> {
       : accounts.filter((row) => wanted.includes(row.health_system_id));
   if (selected.length === 0) {
     ctx.log.debug("portal.no_accounts", { active: accounts.length });
-    return;
+    return [];
   }
 
   // Two phases, so that every portal's visits are stored before any calendar is
@@ -238,16 +238,16 @@ export async function runPortalPass(input: PortalPassInput): Promise<void> {
   // decided from `portal_visits` (see `crossHealthSystemDuplicate`), and deciding it
   // while a health system later in this loop had not yet been read would let whichever
   // ran first win, and the loser be calendared too.
-  const loaded: { healthSystemId: string; visits: PortalVisit[] }[] = [];
+  const loaded: LoadedPortal[] = [];
   for (const account of selected) {
     const healthSystemId = account.health_system_id;
     const reported = input.state.summary.portalErrors.length;
     try {
-      const visits = await loadPortalVisits(input, healthSystemId);
-      if (visits === null) {
+      const portal = await loadPortalVisits(input, healthSystemId);
+      if (portal === null) {
         await noteNoSession(input, healthSystemId, input.state.summary.portalErrors.at(reported));
       } else {
-        loaded.push({ healthSystemId, visits });
+        loaded.push(portal);
       }
     } catch (error) {
       await portalFailed(input, healthSystemId, error);
@@ -258,6 +258,49 @@ export async function runPortalPass(input: PortalPassInput): Promise<void> {
       await syncPortalCalendar(input, healthSystemId, visits);
     } catch (error) {
       await portalFailed(input, healthSystemId, error);
+    }
+  }
+  return loaded.map(({ healthSystemId, session, messagesCode }) => ({
+    healthSystemId,
+    session,
+    messagesCode,
+  }));
+}
+
+/** One health system's first phase, done: what its calendar and its pages go on from. */
+interface LoadedPortal {
+  healthSystemId: string;
+  visits: PortalVisit[];
+  session: PortalSession;
+  /** The messages read's failure code, or null when it worked. */
+  messagesCode: string | null;
+}
+
+/**
+The list pages still to read, one per health system whose first phase had a
+session: what `runPortalPass` hands back for `readPortalPages`.
+*/
+export type PendingPortalPages = {
+  healthSystemId: string;
+  session: PortalSession;
+  messagesCode: string | null;
+}[];
+
+/**
+The portal pass's third phase: referrals, upcoming orders and documents
+(`portal-pages-sync.ts`), read after every calendar write so that a portal that
+is slow or hangs there costs nothing the calendar needed. The caller runs it
+after Google's outcome is settled. Never throws.
+*/
+export async function readPortalPages(
+  input: MessageSyncInput,
+  pending: PendingPortalPages,
+): Promise<void> {
+  for (const { healthSystemId, session, messagesCode } of pending) {
+    try {
+      await syncPortalPages(input, healthSystemId, session, { messagesCode });
+    } catch (error) {
+      input.ctx.log.warn("portal.pages_failed", { healthSystemId, ...errorFields(error) });
     }
   }
 }
@@ -314,11 +357,11 @@ async function noteNoSession(
   await noteSyncFailure(input.ctx, { healthSystemId, portal: true }, "visits", code, input.deps);
 }
 
-/** One health system's first phase: session, visits, and the stored copy. Null: no session. */
+/** One health system's first phase: session, visits, messages, and the stored copy. Null: no session. */
 async function loadPortalVisits(
   input: PortalPassInput,
   healthSystemId: string,
-): Promise<PortalVisit[] | null> {
+): Promise<LoadedPortal | null> {
   const { ctx, repos } = input;
   const session = await ensureSession(input, healthSystemId);
   if (session === null) return null;
@@ -335,9 +378,9 @@ async function loadPortalVisits(
   await recordVisits(input, healthSystemId, visits);
   const read = await syncMessages(input, healthSystemId, session, { countFailure: true });
   if (read.ok) input.state.summary.portalMessages += read.messages;
-  // Referrals, orders and documents last: each page isolated, none can fail the visits.
-  await syncPortalPages(input, healthSystemId, session);
-  return visits;
+  // Referrals, orders and documents are read later, after every calendar
+  // write (`readPortalPages`), on this same session.
+  return { healthSystemId, visits, session, messagesCode: read.ok ? null : read.errorCode };
 }
 
 /** The fields of a visit that only its details page carries. */

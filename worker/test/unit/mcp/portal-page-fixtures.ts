@@ -22,7 +22,8 @@ function apply<T extends object>(base: T, overrides: Overrides<T>): T {
 }
 
 export const CLINICIAN = "Dr. Ada Example";
-export const DEPARTMENT = "Example Rehabilitation Department";
+export const SECOND_CLINICIAN = "Dr. Bo Sample";
+export const DEPARTMENT = "Example Annex Department";
 export const OTHER_ORG = "Sample Partner Health";
 
 export function referral(overrides: Overrides<PortalReferral> = {}): PortalReferral {
@@ -36,11 +37,11 @@ export function referral(overrides: Overrides<PortalReferral> = {}): PortalRefer
       createdOn: "2026-01-10",
       validFrom: "2026-01-10",
       validThrough: "2026-07-10",
-      referredBy: { name: CLINICIAN, department: "Example Family Medicine" },
-      referredTo: { department: DEPARTMENT, departmentSpecialty: "Rehabilitation" },
-      specialty: "Physical Therapy",
+      referredBy: { name: CLINICIAN, department: "Example Clinic Department" },
+      referredTo: { department: DEPARTMENT, departmentSpecialty: "Invented Specialty" },
+      specialty: "Invented Care Line",
       services: [
-        { code: "97110", description: "THERAPEUTIC EXERCISE EXAMPLE" },
+        { code: "10001", description: "INVENTED SERVICE EXAMPLE" },
         { description: "FREE TEXT" },
       ],
       authorizationVisible: false,
@@ -76,8 +77,8 @@ export function document(overrides: Overrides<PortalDocument> = {}): PortalDocum
     {
       identity: "doc:example#1",
       kind: "document",
-      title: "Prior Authorization Example",
-      docType: "Example Authorization",
+      title: "Invented Paperwork Example",
+      docType: "Invented Form Type",
       date: "2026-01-15",
       unread: true,
       fileExtension: "PDF",

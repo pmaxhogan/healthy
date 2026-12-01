@@ -840,7 +840,10 @@ history in CI.
   `get_messages` preview and `search` are built from the body the policy
   released, so hiding the message field `body` removes both. A message's sender and care team are
   structured and are withheld by the name rules; a signature inside the body is
-  prose.
+  prose. The same holds for the portal's list pages: a referral's, order's or
+  letter's clinician is structured and withheld by the name rules, while an
+  order's `instructions` and `comments`, a referral's service descriptions and
+  `statusText`, and a document's `title` are prose.
 - A secure message two portals show is recognised as one only by identical
   content (instant, author role, text). A copy of a denied health system's
   message is dropped only when that system's own copy is stored, as with visits;

@@ -37,43 +37,68 @@ Why part of a page is not in a load. A fixed vocabulary, stored and served as is
  - `unparsed`: rows the portal sent that did not have the shape this reader
    knows. They are not in `items`, and the list is not complete.
  - `part_failed`: one part of the page could not be read at all (its error
-   code is logged, not stored here). The list is not complete.
+   code is logged, not stored here), or a paged part repeated a row it had
+   already given (the session's paging position moved under the read). The
+   list is not complete.
+ - `part_unavailable`: one part answered with a web page or a non-200 status
+   where its JSON belongs -- the portal may not offer it. The list is not
+   complete.
  - `paging_unverified`: the list may continue past what was read, and how to
    ask for the rest has not been observed. The list is not complete.
+ - `shorter_than_last`: a paged list came back a page or more shorter than the
+   last complete read of it (or empty where that read was not), which a
+   session whose paging position did not reset looks exactly like. Nothing in
+   it is flagged missing; the list is not complete.
  - `details_failed`: an item's details call failed; it keeps what was stored.
  - `session_ended`: the session ended while details were being read; the rest
    are read on a later pass.
+ - `portal_refused`: the portal refused or failed a details call (a 403, a
+   429, a 5xx, a timeout), so this pass stopped calling it; the rest are read
+   on a later pass, with no hold-back.
  - `backfill_pending`: details not read yet because each pass reads only so
    many (a pace, not a cap: every one is eventually read).
  - `unread_not_opened`: a test result the portal still marks unread is never
    opened, because opening it may mark it read. Its scans are known once the
    owner has read it.
+ - `absence_unconfirmed`: rows a complete read did not return that are flagged
+   missing only if the next complete read agrees (My Documents, whose paging
+   lives in the session).
 */
 export type PageGapReason =
   | "unparsed"
   | "part_failed"
+  | "part_unavailable"
   | "paging_unverified"
+  | "shorter_than_last"
   | "details_failed"
   | "session_ended"
+  | "portal_refused"
   | "backfill_pending"
-  | "unread_not_opened";
+  | "unread_not_opened"
+  | "absence_unconfirmed";
 
 /** Every gap reason, for validating what is read back from storage. */
 export const PAGE_GAP_REASONS: readonly PageGapReason[] = [
   "unparsed",
   "part_failed",
+  "part_unavailable",
   "paging_unverified",
+  "shorter_than_last",
   "details_failed",
   "session_ended",
+  "portal_refused",
   "backfill_pending",
   "unread_not_opened",
+  "absence_unconfirmed",
 ];
 
 /** The reasons that leave the list itself unproven, so nothing may be marked missing. */
 const LIST_GAP_REASONS: ReadonlySet<PageGapReason> = new Set([
   "unparsed",
   "part_failed",
+  "part_unavailable",
   "paging_unverified",
+  "shorter_than_last",
 ]);
 
 export interface PageGap {
@@ -90,6 +115,12 @@ export interface PageLoad<T> {
   gaps: PageGap[];
   /** Portal requests this load made, for the log line. */
   requests: number;
+  /**
+  The error code that stopped this load's details calls, when the session
+  ended or the portal refused (`stopsThePass`): the caller makes no further
+  call to this portal in this pass.
+  */
+  stopped?: string;
 }
 
 /**
@@ -216,23 +247,43 @@ async function sha256Hex(value: string): Promise<string> {
 
 /**
 A content identity for each of several items, by the fields that never change
-for one item. Two items with the same fields are told apart by the order the
-portal listed them in (`#1`, `#2`, ...), so a list with honest duplicates still
-yields one identity per item.
+for one item. Two items with the same fields are told apart by an ordinal
+(`#1`, `#2`, ...), so a list with honest duplicates still yields one identity
+per item.
+
+The ordinal must not follow the order the portal happened to list them in:
+some lists come from an object keyed by per-session tokens, whose order is
+the token's. So duplicates are numbered after sorting on `tiebreak[i]`, a
+stable digest of each item's other content -- never a read/unread flag, which
+would swap two twins' identities the moment one of them is read -- and only
+twins identical in that too fall back to the portal's order (which is then
+the only thing that tells them apart at all).
 */
 export async function identitiesOf(
   prefix: string,
   parts: readonly (readonly string[])[],
+  tiebreak: readonly string[] = [],
 ): Promise<string[]> {
+  const bases = await Promise.all(parts.map((fields) => sha256Hex(fields.join("\u{0}"))));
+  const order = bases.map((base, index) => ({ base, index, key: tiebreak.at(index) ?? "" }));
+  order.sort((a, b) => {
+    if (a.base !== b.base) return a.base < b.base ? -1 : 1;
+    if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+    return a.index - b.index;
+  });
+  const out: string[] = Array.from({ length: bases.length }, () => "");
   const seen = new Map<string, number>();
-  const out: string[] = [];
-  for (const fields of parts) {
-    const base = await sha256Hex(fields.join("\u{0}"));
+  for (const { base, index } of order) {
     const ordinal = (seen.get(base) ?? 0) + 1;
     seen.set(base, ordinal);
-    out.push(`${prefix}:${base}#${String(ordinal)}`);
+    out[index] = `${prefix}:${base}#${String(ordinal)}`;
   }
   return out;
+}
+
+/** A digest of one item's tie-break fields: see `identitiesOf`. */
+export function tiebreakOf(fields: readonly string[]): Promise<string> {
+  return sha256Hex(fields.join("\u{0}"));
 }
 
 /** The digest of a list entry's change-relevant fields: what tells a pass to re-read details. */
@@ -254,22 +305,33 @@ export function listComplete(gaps: readonly PageGap[]): boolean {
 }
 
 /** A failure that means the session is gone, so no further call can work either. */
-function sessionGone(error: unknown): boolean {
-  return (
-    isAppError(error) &&
-    (error.code === "portal_session_expired" || error.code === "portal_2fa_required")
-  );
+function sessionGone(code: string): boolean {
+  return code === "portal_session_expired" || code === "portal_2fa_required";
+}
+
+/**
+A failure after which this pass makes no further call to the portal: the
+session is gone, or the portal refused (`portal_bot_blocked`: a 403, a 429 or
+a challenge page) or failed (`portal_unreachable`: a 5xx, a transport failure
+or a timeout). Calling on would only spend the portal's patience, and holding
+the rest back a day for the portal's own bad minute would park items that
+never failed.
+*/
+export function stopsThePass(code: string): boolean {
+  return sessionGone(code) || code === "portal_bot_blocked" || code === "portal_unreachable";
 }
 
 /**
 The details calls of one load, at the plan's pace. Each `read` either makes the
 call or records why not, as a gap on `part`: the pace is spent
-(`backfill_pending`), the session ended (`session_ended`, and every read after
-it), or the call failed (`details_failed`).
+(`backfill_pending`), the session ended (`session_ended`) or the portal refused
+(`portal_refused`) -- on this call or an earlier one -- or the call itself failed
+(`details_failed`).
 */
 export class DetailPace {
   private budget: number;
-  private stopped = false;
+  /** The code that stopped the pace, or null while it runs. */
+  stopped: string | null = null;
 
   constructor(
     pace: number,
@@ -279,24 +341,37 @@ export class DetailPace {
     this.budget = pace;
   }
 
+  private stoppedReason(): PageGapReason {
+    return this.stopped !== null && sessionGone(this.stopped) ? "session_ended" : "portal_refused";
+  }
+
   /**
   Make one details call, or say why not. `failure` is the call's own error
-  code, for storage to remember; null when it was not made (the pace was
-  spent, or the session had ended) or the session ended in it.
+  code, for storage to hold the item back a day; null when the call was not
+  made (the pace was spent, or the pass had stopped) or when it is what
+  stopped the pass -- the item did nothing wrong.
   */
   async read<T>(call: () => Promise<T>): Promise<DetailOutcome<T>> {
-    if (this.stopped || this.budget <= 0) {
-      addGap(this.gaps, this.part, this.stopped ? "session_ended" : "backfill_pending");
+    if (this.stopped !== null) {
+      addGap(this.gaps, this.part, this.stoppedReason());
+      return { read: false, failure: null };
+    }
+    if (this.budget <= 0) {
+      addGap(this.gaps, this.part, "backfill_pending");
       return { read: false, failure: null };
     }
     this.budget -= 1;
     try {
       return { read: true, value: await call() };
     } catch (error) {
-      if (sessionGone(error)) this.stopped = true;
-      addGap(this.gaps, this.part, this.stopped ? "session_ended" : "details_failed");
       const code = isAppError(error) ? error.code : "internal";
-      return { read: false, failure: this.stopped ? null : code };
+      if (stopsThePass(code)) {
+        this.stopped = code;
+        addGap(this.gaps, this.part, this.stoppedReason());
+        return { read: false, failure: null };
+      }
+      addGap(this.gaps, this.part, "details_failed");
+      return { read: false, failure: code };
     }
   }
 

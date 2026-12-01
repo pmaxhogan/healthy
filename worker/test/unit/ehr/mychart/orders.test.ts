@@ -94,6 +94,23 @@ describe("loadUpcomingOrders", () => {
     expect(items[1]?.identity).toMatch(/#2$/u);
   });
 
+  it("numbers twins by their content, not by the order the portal keyed them in", async () => {
+    // Two sessions: the same two orders under other per-session keys, in the
+    // other order. Each keeps its identity.
+    const first = await load([
+      { key: "a1", name: "Example repeat test", latest: "2026-03-01" },
+      { key: "a2", name: "Example repeat test", latest: "2026-04-01" },
+    ]).result;
+    const second = await load([
+      { key: "b1", name: "Example repeat test", latest: "2026-04-01" },
+      { key: "b2", name: "Example repeat test", latest: "2026-03-01" },
+    ]).result;
+    const byDue = (items: typeof first.items) =>
+      new Map(items.map((item) => [item.latestDate, item.identity]));
+    expect(byDue(second.items)).toEqual(byDue(first.items));
+    expect(new Set(first.items.map((item) => item.identity)).size).toBe(2);
+  });
+
   it("an empty upcomingOrders object is a complete load of nothing", async () => {
     const { result } = load([]);
     expect(await result).toMatchObject({ items: [], complete: true, gaps: [], requests: 1 });

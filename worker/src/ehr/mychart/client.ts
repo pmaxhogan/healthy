@@ -35,6 +35,7 @@ What this module is careful about:
 */
 
 import { AppError } from "../../lib/errors.ts";
+import { ATTEMPT_TIMEOUT_MS } from "../../lib/retry.ts";
 import { base64Utf8 } from "../adapter.ts";
 
 import { isLoginPage } from "./discovery.ts";
@@ -888,6 +889,7 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     path: string,
     label: string,
     body: unknown,
+    timeoutMs?: number,
   ): Promise<unknown> => {
     const response = await portalFetch(http, {
       url: url(path),
@@ -896,12 +898,16 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
       accept: "json",
       headers: { [ANTIFORGERY_HEADER]: token },
       jsonBody: body,
+      timeoutMs,
     });
     if (response.status !== 200 || !looksLikeJson(response)) {
       assertSession(response, label);
+      // Marked, so a list page can tell "this portal does not offer it" from a
+      // JSON answer it cannot read (`documents.ts` `isPageUnavailable`).
       throw new AppError("portal_parse_failed", "the message center answered with a page", {
         endpoint: label,
         status: response.status,
+        answeredWithPage: true,
       });
     }
     try {
@@ -949,7 +955,9 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
   */
   const pagePost: PagePost = async (path, label, body) => {
     const token = messageCenterToken ?? (await messageToken());
-    return messageCenterJson(token, path, label, body);
+    // Bounded: a page that hangs must cost the pass one timeout, not the hour
+    // (`worker/src/sync/portal-pages-sync.ts`).
+    return messageCenterJson(token, path, label, body, ATTEMPT_TIMEOUT_MS);
   };
 
   const logPage = (event: string, load: PageLoad<unknown>): void => {

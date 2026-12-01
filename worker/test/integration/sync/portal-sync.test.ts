@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { blindCsn } from "../../../src/db/blind.ts";
 import { setSetting } from "../../../src/db/settings.ts";
+import { CookieJar } from "../../../src/ehr/mychart/index.ts";
 import { AppError } from "../../../src/lib/errors.ts";
 import { runCalendarSync } from "../../../src/sync/calendar-sync.ts";
 import { acquirePortalSignIn, releasePortalSignIn } from "../../../src/sync/portal-gate.ts";
@@ -1860,6 +1861,13 @@ describe("a visit's details page", () => {
   });
 });
 
+/** A page the portal answered with a web page where its JSON belongs. */
+const UNAVAILABLE = new AppError("portal_parse_failed", "a page where JSON was due", {
+  endpoint: "HealthUpkeep",
+  status: 200,
+  answeredWithPage: true,
+});
+
 describe("portal list pages: referrals, upcoming orders, documents", () => {
   const REFERRAL: PortalReferral = {
     identity: "rfl:300000001",
@@ -1871,7 +1879,7 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
     validThrough: "2026-11-01",
     authorizationVisible: false,
     detailed: true,
-    services: [{ code: "97110", description: "INVENTED STUDY" }],
+    services: [{ code: "10001", description: "INVENTED STUDY" }],
   };
   const ORDER: PortalOrder = {
     identity: "ord:invented#1",
@@ -1887,7 +1895,7 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
     identity: "doc:invented#1",
     kind: "document",
     title: "Invented authorization",
-    docType: "Example Authorization",
+    docType: "Invented Form Type",
     date: "2026-05-03",
     unread: true,
     fileExtension: "PDF",
@@ -1932,7 +1940,7 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
     const documents = await repos.portalPages.listDocuments(id);
     expect(referrals.map((row) => row.payload.referralNumber)).toStrictEqual(["300000001"]);
     expect(orders.map((row) => row.payload.name)).toStrictEqual(["INVENTED PANEL"]);
-    expect(documents.map((row) => row.payload.docType)).toStrictEqual(["Example Authorization"]);
+    expect(documents.map((row) => row.payload.docType)).toStrictEqual(["Invented Form Type"]);
     const sync = await repos.portalPages.listSync();
     const rows = sync.map((row) => [row.page, row.lastErrorCode, row.complete, row.count]);
     rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
@@ -1979,6 +1987,160 @@ describe("portal list pages: referrals, upcoming orders, documents", () => {
       "portal_page_unsupported",
       "portal_page_unsupported",
     ]);
+  });
+
+  it("reads the pages last: after the calendar has been written", async () => {
+    const fix = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages() },
+    });
+    const writtenBefore: number[] = [];
+    fix.portal.pageHook = () => {
+      writtenBefore.push(fix.upstreams.calendar.byKey().size);
+    };
+
+    await portalRun(fix);
+
+    expect(writtenBefore).toStrictEqual([1, 1, 1]);
+  });
+
+  it.each(["portal_bot_blocked", "portal_unreachable", "portal_session_expired"] as const)(
+    "asks for no page when the same pass's messages ended on %s",
+    async (code) => {
+      const fix = await fixture({
+        portal: {
+          visits: [portalVisit({ csn: "csn-1" })],
+          pages: pages(),
+          messagesError: new AppError(code, "synthetic"),
+        },
+      });
+
+      const summary = await portalRun(fix);
+
+      expect(summary.eventsInserted).toBe(1);
+      expect(fix.portal.calls.pages).toStrictEqual([]);
+      expect(await syncRepos(fix.ctx).portalPages.listSync()).toStrictEqual([]);
+    },
+  );
+
+  it("still reads the pages when the messages failed only to parse", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages(),
+        messagesError: new AppError("portal_parse_failed", "synthetic"),
+      },
+    });
+
+    await portalRun(fix);
+
+    expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual([
+      "referrals",
+      "orders",
+      "documents",
+    ]);
+  });
+
+  it("stops at the first page the portal refuses, asking for no other", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages({ referrals: new AppError("portal_bot_blocked", "synthetic refusal") }),
+      },
+    });
+
+    await portalRun(fix);
+
+    expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual(["referrals"]);
+    const sync = await syncRepos(fix.ctx).portalPages.listSync();
+    expect(sync.map((row) => [row.page, row.lastErrorCode])).toStrictEqual([
+      ["referrals", "portal_bot_blocked"],
+    ]);
+  });
+
+  it("stops after a page whose details calls were refused", async () => {
+    const fix = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages({
+          referrals: {
+            items: [REFERRAL],
+            complete: true,
+            gaps: [{ part: "details", reason: "portal_refused", count: 1 }],
+            requests: 2,
+            stopped: "portal_unreachable",
+          },
+        }),
+      },
+    });
+
+    await portalRun(fix);
+
+    expect(fix.portal.calls.pages.map((call) => call.page)).toStrictEqual(["referrals"]);
+    const repos = syncRepos(fix.ctx);
+    // What the page did read is stored.
+    expect(await repos.portalPages.listReferrals(fix.healthSystem.healthSystemId)).toHaveLength(1);
+  });
+
+  it("reports a page answered with a web page three passes running as unsupported, then rests it a day", async () => {
+    const fix = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages({ orders: UNAVAILABLE }) },
+    });
+    const repos = syncRepos(fix.ctx);
+    const orders = async () => {
+      const sync = await repos.portalPages.listSync();
+      return sync.find((row) => row.page === "orders");
+    };
+
+    await portalRun(fix);
+    expect(await orders()).toMatchObject({
+      lastErrorCode: "portal_parse_failed",
+      unavailableStreak: 1,
+    });
+    await portalRun(fix);
+    await portalRun(fix);
+    expect(await orders()).toMatchObject({
+      lastErrorCode: "portal_page_unavailable",
+      unavailableStreak: 3,
+    });
+    const asked = fix.portal.calls.pages.filter((call) => call.page === "orders").length;
+
+    // Within the day: not asked again, and the others still are.
+    await portalRun(fix);
+    expect(fix.portal.calls.pages.filter((call) => call.page === "orders")).toHaveLength(asked);
+    expect(fix.portal.calls.pages.at(-1)?.page).toBe("documents");
+  });
+
+  it("keeps the jar the pages left when they worked, and not when the session died in them", async () => {
+    const marker = "pages-test-marker";
+    const stored = async (fix: Fixture) => {
+      const secrets = await syncRepos(fix.ctx).portalAccounts.getSecrets(
+        fix.healthSystem.healthSystemId,
+      );
+      const jar = secrets?.cookieJar ?? null;
+      return jar === null ? null : CookieJar.deserialise(jar).getExtra(marker);
+    };
+
+    const working = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1" })], pages: pages() },
+    });
+    working.portal.pageHook = (_page, jar) => {
+      jar.setExtra(marker, "kept");
+    };
+    await portalRun(working);
+    expect(await stored(working)).toBe("kept");
+
+    await resetSyncDb();
+    const dying = await fixture({
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" })],
+        pages: pages({ referrals: new AppError("portal_session_expired", "synthetic expiry") }),
+      },
+    });
+    dying.portal.pageHook = (_page, jar) => {
+      jar.setExtra(marker, "dead");
+    };
+    await portalRun(dying);
+    expect(await stored(dying)).toBeNull();
   });
 
   it("does not read the pages at all when the session is dead and the run will not sign in", async () => {

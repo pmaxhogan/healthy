@@ -18,8 +18,7 @@ import { readTool } from "./register.ts";
 import type { PolicyRules } from "../../policy/rules.ts";
 import type { SharedArgs, WindowArgs } from "../args.ts";
 import type { PortalPageName, ToolDeps } from "../deps.ts";
-import type { PageItems } from "../portal-page-items.ts";
-import type { ToolOutcome } from "../respond.ts";
+import type { ReshapeRow, Reshaped, ToolOutcome } from "../respond.ts";
 import type { ToolName } from "../tool-names.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
@@ -57,7 +56,12 @@ const DOCUMENT_ARGS = toolArgs({
     .describe("Only documents the portal marks unread (true) or read (false)."),
 });
 
-/** A filter on the items, applied before the policy: on what the portal itself said. */
+/**
+A filter on what the policy released, as `get_messages`' `search` is: it runs
+in `respond`'s `reshape`, after the exposure policy, on the filtered item. A
+field the policy withholds is not there to match, so a filter on it keeps
+nothing -- it can never tell the caller what the withheld value was.
+*/
 type ItemFilter = (item: Record<string, unknown>) => boolean;
 
 async function answer(
@@ -66,7 +70,7 @@ async function answer(
   page: PortalPageName,
   run: { rules: PolicyRules; now: number },
   args: SharedArgs & WindowArgs,
-  keep: ItemFilter,
+  keep: ItemFilter | null,
 ): Promise<ToolOutcome> {
   const all = await deps.healthSystems();
   const selected = selectHealthSystems(all, run.rules, args.healthSystems);
@@ -74,31 +78,51 @@ async function answer(
     from: args.from,
     to: args.to,
   });
-  const kept: PageItems = { ...collected, items: [], sources: [] };
-  for (const [index, item] of collected.items.entries()) {
-    const source = collected.sources.at(index);
-    if (source === undefined || !keep(item)) continue;
-    kept.items.push(item);
-    kept.sources.push(source);
-  }
   const { coverage, warnings } = await pageCoverage(deps, page, selected, run.rules, run.now);
   return respond({
     tool,
     rules: run.rules,
-    items: kept.items,
-    sources: kept.sources,
+    items: collected.items,
+    sources: collected.sources,
     limit: effectiveLimit(args.limit),
     jq: args.jq,
-    healthSystemIds: kept.healthSystemIds,
+    healthSystemIds: collected.healthSystemIds,
     warnings: [...(args.raw === true ? [NO_RAW_WARNING] : []), ...warnings],
     coverage,
+    ...(keep !== null && { reshape: filtered(keep) }),
     now: run.now,
   });
 }
 
-/** True when a filter is unset or the item's own value is the one it asks for. */
+/** The released rows `keep` accepts. */
+function filtered(keep: ItemFilter): (rows: readonly ReshapeRow[]) => Reshaped {
+  return (rows) => {
+    const kept = rows.filter(
+      (row) =>
+        typeof row.item === "object" &&
+        row.item !== null &&
+        keep(row.item as Record<string, unknown>),
+    );
+    return {
+      items: kept.map((row) => row.item),
+      raw: kept.map((row) => row.raw),
+      total: kept.length,
+      warnings: [],
+    };
+  };
+}
+
+/** True when a filter is unset or the item's own (released) value is the one it asks for. */
 function matches(wanted: unknown, actual: unknown): boolean {
   return wanted === undefined || wanted === actual;
+}
+
+/** A filter from the arguments that were given, or null when none was. */
+function filterOf(...pairs: [unknown, string][]): ItemFilter | null {
+  const given = pairs.filter(([wanted]) => wanted !== undefined);
+  return given.length === 0
+    ? null
+    : (item) => given.every(([wanted, field]) => matches(wanted, item[field]));
 }
 
 export function registerPortalPageTools(server: McpServer, deps: ToolDeps): void {
@@ -127,9 +151,7 @@ export function registerPortalPageTools(server: McpServer, deps: ToolDeps): void
       schema: REFERRAL_ARGS,
     },
     async (args, run) =>
-      answer(deps, "get_referrals", "referrals", run, args, (item) =>
-        matches(args.status, item.status),
-      ),
+      answer(deps, "get_referrals", "referrals", run, args, filterOf([args.status, "status"])),
   );
 
   readTool(
@@ -150,7 +172,7 @@ export function registerPortalPageTools(server: McpServer, deps: ToolDeps): void
         "get_service_requests. Filter with `from`/`to` (on `orderedAt`).",
       schema: ORDER_ARGS,
     },
-    async (args, run) => answer(deps, "get_portal_orders", "orders", run, args, () => true),
+    async (args, run) => answer(deps, "get_portal_orders", "orders", run, args, null),
   );
 
   readTool(
@@ -180,7 +202,7 @@ export function registerPortalPageTools(server: McpServer, deps: ToolDeps): void
         "documents",
         run,
         args,
-        (item) => matches(args.kind, item.kind) && matches(args.unread, item.unread),
+        filterOf([args.kind, "kind"], [args.unread, "unread"]),
       ),
   );
 }

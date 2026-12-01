@@ -323,7 +323,7 @@ export function documentsAnswer(seeds: DocSeed[]): Record<string, unknown> {
       dat: `WP-24dat-${String(seed.n)}-24x`,
       docExt: seed.docExt ?? "PDF",
       docDesc: seed.docDesc ?? `Example document ${String(seed.n)}`,
-      docType: seed.docType ?? "Referral",
+      docType: seed.docType ?? "Invented Type",
       pendingApprovalStatus: 0,
       rejectionReasonFreetext: "",
       wasESigned: false,

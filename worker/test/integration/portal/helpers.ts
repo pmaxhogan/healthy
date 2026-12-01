@@ -96,6 +96,12 @@ export interface FakePortal {
   (the default) is a client without those pages at all, as ModMed's is.
   */
   pages: FakePages | null;
+  /**
+  Called as each list page is read, with the session's jar: what lets a test
+  see what the run had already done by then, or change the jar the run will
+  (or will not) save afterwards.
+  */
+  pageHook: ((page: keyof FakePages, jar: PortalClient["jar"]) => void) | null;
   calls: {
     /** The list pages read, in order, with the pace each details plan carried. */
     pages: { page: string; pace: number | null }[];
@@ -153,6 +159,7 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
     files: new Map(),
     details: new Map(),
     pages: null,
+    pageHook: null,
     calls: {
       pages: [],
       loadMessages: 0,
@@ -170,26 +177,27 @@ export function fakePortal(overrides: Partial<FakePortal> = {}): FakePortal {
   };
 
   /** One list page's answer, recorded. */
-  function page<T>(name: keyof FakePages, plan?: DetailPlan): Promise<T> {
+  function page<T>(name: keyof FakePages, jar: PortalClient["jar"], plan?: DetailPlan): Promise<T> {
     state.calls.pages.push({ page: name, pace: plan?.pace ?? null });
+    state.pageHook?.(name, jar);
     const answer: unknown = state.pages === null ? undefined : Reflect.get(state.pages, name);
     return answer instanceof AppError
       ? Promise.reject(answer)
       : Promise.resolve(structuredClone(answer) as T);
   }
 
-  function pageLoaders(): Partial<PortalClient> {
+  function pageLoaders(jar: PortalClient["jar"]): Partial<PortalClient> {
     if (state.pages === null) return {};
     return {
-      loadReferrals: (plan) => page("referrals", plan),
-      loadUpcomingOrders: () => page("orders"),
-      loadPortalDocuments: (plan) => page("documents", plan),
+      loadReferrals: (plan) => page("referrals", jar, plan),
+      loadUpcomingOrders: () => page("orders", jar),
+      loadPortalDocuments: (plan) => page("documents", jar, plan),
     };
   }
 
   function client(jar: PortalClient["jar"]): PortalClient {
     return {
-      ...pageLoaders(),
+      ...pageLoaders(jar),
       jar,
       login: () => {
         state.calls.logins += 1;

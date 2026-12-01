@@ -32,6 +32,7 @@ import {
   optional,
   str,
   strings,
+  tiebreakOf,
 } from "./pages.ts";
 import { PAGE_NONCE_KEY, PATHS } from "./wire.ts";
 
@@ -190,6 +191,9 @@ export async function loadUpcomingOrders(
       order.category ?? "",
       order.organization ?? "",
     ]),
+    // The object's key order is its per-session tokens': twins are numbered by
+    // their whole parsed content instead.
+    await Promise.all(parsed.map((order) => tiebreakOf([JSON.stringify(order)]))),
   );
   const items = parsed.map((order, index) => ({ identity: identities.at(index) ?? "", ...order }));
   return { items, complete: listComplete(gaps), gaps, requests: 1 };

@@ -12,6 +12,18 @@ never describes a read whose items did not land. The shared write rules -- keys 
 only first-party rows ever flagged missing, and only after a complete read --
 are `portal-page-items.ts`'s.
 
+### My Documents
+
+Its list is paged by a position the portal keeps in the session, so a read
+that ends without an error can still be short: a second read on the same
+session moved the position, or asking for the first page again did not reset
+it (never observed either way). Three guards, so that neither can flag a stored
+document missing: the loader fails a read whose pages overlap
+(`documents.ts`); `planDocuments` refuses a read a page or more shorter than
+the last complete one (or empty where it was not); and a document an ordinary
+complete read missed is flagged only by the next complete read agreeing
+(`absent_reads`).
+
 ### Details carried forward
 
 A referral's details and a test result's scans cost one portal call each, so a
@@ -25,6 +37,7 @@ list or was reopened without it.
 import {
   PAGE_GAP_REASONS,
   PORTAL_DOCUMENT_KINDS,
+  addGap,
   referralStatusWord,
 } from "../../ehr/mychart/index.ts";
 import { blinderFor } from "../blind.ts";
@@ -70,6 +83,29 @@ const DETAILS_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 /** Stored on a page's sync row when the health system's portal has no such page. */
 export const PAGE_UNSUPPORTED_CODE = "portal_page_unsupported";
 
+/**
+Stored on a page's sync row once the portal has answered it with a web page
+(or a non-200 status) where its JSON belongs `PAGE_UNAVAILABLE_AFTER` passes
+in a row: as far as anyone can tell this portal does not offer the page. It is
+then asked again only once a day (`PAGE_UNAVAILABLE_PROBE_SECONDS`).
+*/
+export const PAGE_UNAVAILABLE_CODE = "portal_page_unavailable";
+
+/**
+Three, because one such answer is as likely a maintenance page as anything,
+and a maintenance window can span two hourly passes; a page a portal does
+not offer answers the same way for days. Fewer would report a short outage
+as "unsupported" for a day; more would keep a missing page `failed` for
+longer than anyone would call it a fault.
+*/
+const PAGE_UNAVAILABLE_AFTER = 3;
+
+/** How often a page reported unavailable is asked again. */
+export const PAGE_UNAVAILABLE_PROBE_SECONDS = 24 * 60 * 60;
+
+/** How many My Documents one page holds: a read shorter by this many or more is not trusted. */
+const MY_DOCUMENTS_PAGE = 25;
+
 /** A stored item, opened. */
 export interface StoredPageItem<P> {
   healthSystemId: string;
@@ -95,12 +131,28 @@ export interface PortalPageSync {
   complete: boolean;
   count: number;
   gaps: PageGap[];
+  /** Documents page only: My Documents in the last complete read of that list, or null. */
+  documentsCount: number | null;
+  /** Passes in a row answered with a page where JSON belongs. */
+  unavailableStreak: number;
 }
 
 /** What `syncStatement` records about one read. */
 export type PageSyncOutcome =
-  | { ok: true; complete: boolean; count: number; gaps: readonly PageGap[] }
-  | { ok: false; errorCode: string };
+  | {
+      ok: true;
+      complete: boolean;
+      count: number;
+      gaps: readonly PageGap[];
+      /** A complete My Documents read's count, to compare the next read against; null keeps the stored one. */
+      documentsCount?: number | null;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+      /** The portal answered with a page where JSON belongs: counts toward `PAGE_UNAVAILABLE_AFTER`. */
+      unavailable?: boolean;
+    };
 
 /** The detail fields a referral keeps from an earlier read when this one did not reopen it. */
 const REFERRAL_DETAIL_FIELDS = [
@@ -139,6 +191,21 @@ function parseGaps(json: string): PageGap[] {
     out.push({ part, reason: reason as PageGap["reason"], count });
   }
   return out;
+}
+
+function syncOfRow(row: PortalPageSyncRow): PortalPageSync {
+  return {
+    healthSystemId: row.health_system_id,
+    page: row.page,
+    lastAttemptAt: row.last_attempt_at,
+    lastOkAt: row.last_ok_at,
+    lastErrorCode: row.last_error_code,
+    complete: row.complete === 1,
+    count: row.count,
+    gaps: parseGaps(row.gaps_json),
+    documentsCount: row.documents_count,
+    unavailableStreak: row.unavailable_streak,
+  };
 }
 
 /** A document without its per-session handle: what its content hash covers. */
@@ -182,6 +249,9 @@ export function makePortalPagesRepo(ctx: Ctx) {
   const documents = makePageItemStore(ctx, {
     table: "portal_documents",
     columns: ["kind", "unread", "group_key"],
+    handles: true,
+    // My Documents only: its paging lives in the session (see the module comment).
+    confirmAbsence: (row) => row.values.get("kind") === "document",
   });
 
   const referralDetailsDigest = (
@@ -307,13 +377,16 @@ export function makePortalPagesRepo(ctx: Ctx) {
         ? await resultKey(healthSystemId, resultIdentityOf(document.identity))
         : null;
     const unread = document.unread === undefined ? null : Number(document.unread);
+    const content = withoutHandle(document);
     return {
       identity: document.identity,
-      payload: document,
-      hashed: withoutHandle(document),
+      // The handles are stored apart (`handle_enc`) and refreshed on their own.
+      payload: content,
+      hashed: content,
       firstParty: !document.external,
       values: [document.kind, unread, group],
       status: readStatus(document.unread),
+      ...(document.handle !== undefined && { handle: document.handle }),
     };
   };
 
@@ -405,6 +478,31 @@ export function makePortalPagesRepo(ctx: Ctx) {
     outcome: PageSyncOutcome,
   ): D1PreparedStatement => {
     const now = ctx.now();
+    if (!outcome.ok && outcome.unavailable === true) {
+      // One more pass answered with a page: `portal_parse_failed` until it
+      // has happened `PAGE_UNAVAILABLE_AFTER` times in a row.
+      return ctx.db
+        .prepare(
+          `INSERT INTO portal_page_sync
+             (health_system_id, page, last_attempt_at, last_ok_at, last_error_code,
+              unavailable_streak)
+           VALUES (?, ?, ?, NULL, ?, 1)
+           ON CONFLICT (health_system_id, page) DO UPDATE SET
+             last_attempt_at = excluded.last_attempt_at,
+             unavailable_streak = unavailable_streak + 1,
+             last_error_code = CASE WHEN unavailable_streak + 1 >= ? THEN ? ELSE ? END`,
+        )
+        .bind(
+          healthSystemId,
+          page,
+          now,
+          // The first such answer: `PAGE_UNAVAILABLE_AFTER` is more than one.
+          outcome.errorCode,
+          PAGE_UNAVAILABLE_AFTER,
+          PAGE_UNAVAILABLE_CODE,
+          outcome.errorCode,
+        );
+    }
     if (!outcome.ok) {
       return ctx.db
         .prepare(
@@ -413,7 +511,8 @@ export function makePortalPagesRepo(ctx: Ctx) {
            VALUES (?, ?, ?, NULL, ?)
            ON CONFLICT (health_system_id, page) DO UPDATE SET
              last_attempt_at = excluded.last_attempt_at,
-             last_error_code = excluded.last_error_code`,
+             last_error_code = excluded.last_error_code,
+             unavailable_streak = 0`,
         )
         .bind(healthSystemId, page, now, outcome.errorCode);
     }
@@ -421,15 +520,17 @@ export function makePortalPagesRepo(ctx: Ctx) {
       .prepare(
         `INSERT INTO portal_page_sync
            (health_system_id, page, last_attempt_at, last_ok_at, last_error_code,
-            complete, count, gaps_json)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+            complete, count, gaps_json, documents_count, unavailable_streak)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 0)
          ON CONFLICT (health_system_id, page) DO UPDATE SET
            last_attempt_at = excluded.last_attempt_at,
            last_ok_at = excluded.last_ok_at,
            last_error_code = NULL,
            complete = excluded.complete,
            count = excluded.count,
-           gaps_json = excluded.gaps_json`,
+           gaps_json = excluded.gaps_json,
+           documents_count = COALESCE(excluded.documents_count, documents_count),
+           unavailable_streak = 0`,
       )
       .bind(
         healthSystemId,
@@ -439,6 +540,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
         outcome.complete ? 1 : 0,
         outcome.count,
         JSON.stringify(outcome.gaps.map(({ part, reason, count }) => ({ part, reason, count }))),
+        outcome.documentsCount ?? null,
       );
   };
 
@@ -530,9 +632,47 @@ export function makePortalPagesRepo(ctx: Ctx) {
       );
     },
 
-    /** The statements that store one documents read, and which results it opened. */
-    async planDocuments(healthSystemId: string, load: PortalDocumentsLoad): Promise<PlannedItems> {
-      const stored = await documents.known(healthSystemId);
+    /**
+    The statements that store one documents read, and which results it opened.
+
+    It also judges the read against the last complete one, and may say less
+    than the loader did: a My Documents list a page or more shorter than the
+    last complete read of it (or empty where that one was not) is what a
+    session whose paging position did not reset looks like, so it gains a
+    `shorter_than_last` gap and stops counting as complete -- `load` is
+    updated in place, so the sync row records what was decided here. A row
+    such a read did not return is not flagged; one an ordinary complete read
+    did not return waits for the next complete read to agree
+    (`absence_unconfirmed`). `documentsCount` is what the sync row keeps to
+    judge the next read by.
+    */
+    async planDocuments(
+      healthSystemId: string,
+      load: PortalDocumentsLoad,
+    ): Promise<PlannedItems & { documentsCount: number | null }> {
+      const [rows = [], syncRows = []] = await batch<unknown>(ctx.db, [
+        documents.knownStatement(healthSystemId),
+        ctx.db
+          .prepare(
+            `SELECT documents_count FROM portal_page_sync
+              WHERE health_system_id = ? AND page = 'documents'`,
+          )
+          .bind(healthSystemId),
+      ]);
+      const stored = documents.parseKnown(rows as Record<string, unknown>[]);
+      const [syncRow] = syncRows as Pick<PortalPageSyncRow, "documents_count">[];
+      const last = syncRow?.documents_count ?? null;
+      let documentsCount: number | null = null;
+      if (load.partComplete.document) {
+        const read = load.items.filter((document) => document.kind === "document").length;
+        if (last !== null && last > 0 && (read === 0 || last - read >= MY_DOCUMENTS_PAGE)) {
+          addGap(load.gaps, "my_documents", "shorter_than_last");
+          load.partComplete.document = false;
+          load.complete = false;
+        } else {
+          documentsCount = read;
+        }
+      }
       const inputs: PageItemInput<PortalDocument>[] = [];
       for (const document of load.items) inputs.push(await documentInput(healthSystemId, document));
       const planned = await documents.planItems(
@@ -541,11 +681,22 @@ export function makePortalPagesRepo(ctx: Ctx) {
         stored,
         await scanScope(healthSystemId, load),
       );
+      addGap(load.gaps, "my_documents", "absence_unconfirmed", planned.report.pending);
       planned.groups.push({
         key: "",
         statements: await resultCheckStatements(healthSystemId, load),
       });
-      return planned;
+      return { ...planned, documentsCount };
+    },
+
+    /** One health system's sync rows, by page: what a pass checks before asking the portal. */
+    async pageSync(healthSystemId: string): Promise<Map<PortalPage, PortalPageSync>> {
+      const rows = await all<PortalPageSyncRow>(
+        ctx.db
+          .prepare("SELECT * FROM portal_page_sync WHERE health_system_id = ?")
+          .bind(healthSystemId),
+      );
+      return new Map(rows.map((row) => [row.page, syncOfRow(row)]));
     },
 
     syncStatement,
@@ -570,16 +721,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
     /** Every health system's last read of every page. */
     async listSync(): Promise<PortalPageSync[]> {
       const rows = await all<PortalPageSyncRow>(ctx.db.prepare("SELECT * FROM portal_page_sync"));
-      return rows.map((row) => ({
-        healthSystemId: row.health_system_id,
-        page: row.page,
-        lastAttemptAt: row.last_attempt_at,
-        lastOkAt: row.last_ok_at,
-        lastErrorCode: row.last_error_code,
-        complete: row.complete === 1,
-        count: row.count,
-        gaps: parseGaps(row.gaps_json),
-      }));
+      return rows.map((row) => syncOfRow(row));
     },
 
     /** Forget every stored item, check and sync row for one health system. */

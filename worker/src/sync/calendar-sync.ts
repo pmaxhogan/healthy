@@ -83,7 +83,7 @@ import { eventKeyOf, planChanges } from "./plan.ts";
 import { RANK_FHIR, sameVisitWithinHealthSystem } from "./portal-dedupe.ts";
 import { boilerplateOf } from "./portal-directions.ts";
 import { portalKeyPrefix, portalVisitView } from "./portal-mapping.ts";
-import { adoptPortalRows, runPortalPass } from "./portal-sync.ts";
+import { adoptPortalRows, readPortalPages, runPortalPass } from "./portal-sync.ts";
 import { collectEncounterReferences, resolveReferences } from "./references.ts";
 import { emptySummary, record } from "./run.ts";
 import { syncTargets } from "./targets.ts";
@@ -106,7 +106,7 @@ import type { CalendarMapping, MappingSettings } from "./mapping.ts";
 import type { PlanCandidate, PlanEntry } from "./plan.ts";
 import type { Sighting } from "./portal-dedupe.ts";
 import type { Boilerplate } from "./portal-directions.ts";
-import type { FhirSighting, PortalPassInput } from "./portal-sync.ts";
+import type { FhirSighting, PendingPortalPages, PortalPassInput } from "./portal-sync.ts";
 import type { RunState } from "./run.ts";
 import type { SyncTarget } from "./targets.ts";
 import type { RunKind, RunSummary } from "@shared/types.ts";
@@ -342,11 +342,18 @@ async function syncAllHealthSystems(
 
   // Last, and after every health system: the portal pass needs to know what the FHIR
   // pass mapped before it decides which of its visits are already calendared.
+  const portal = portalInput(run, options);
+  let pending: PendingPortalPages;
   try {
-    await runPortalPass(portalInput(run, options));
+    pending = await runPortalPass(portal);
   } finally {
     await noteGoogleOutcome(ctx, watched, deps);
   }
+  // After everything the calendar needed, and after Google's outcome: the
+  // portal's list pages are slow and their own failures are their own
+  // (`portal-pages-sync.ts`). Bounded per request, and stopped at the first
+  // refusal, so a hung portal delays what runs after this sync by one timeout.
+  await readPortalPages(portal, pending);
 }
 
 /**

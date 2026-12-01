@@ -19,6 +19,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { PAGE_GAP_REASONS } from "../../../src/ehr/mychart/index.ts";
 import { buildRules } from "../../../src/policy/rules.ts";
 
 import {
@@ -34,6 +35,7 @@ import {
   CLINICIAN,
   DEPARTMENT,
   OTHER_ORG,
+  SECOND_CLINICIAN,
   document,
   order,
   pageSync,
@@ -166,11 +168,11 @@ describe("get_referrals", () => {
       createdOn: "2026-01-10",
       validFrom: "2026-01-10",
       validThrough: "2026-07-10",
-      referredBy: { name: CLINICIAN, department: "Example Family Medicine" },
-      referredTo: { department: DEPARTMENT, departmentSpecialty: "Rehabilitation" },
-      specialty: "Physical Therapy",
+      referredBy: { name: CLINICIAN, department: "Example Clinic Department" },
+      referredTo: { department: DEPARTMENT, departmentSpecialty: "Invented Specialty" },
+      specialty: "Invented Care Line",
       services: [
-        { code: "97110", description: "THERAPEUTIC EXERCISE EXAMPLE" },
+        { code: "10001", description: "INVENTED SERVICE EXAMPLE" },
         { description: "FREE TEXT" },
       ],
       detailsRead: true,
@@ -257,8 +259,8 @@ describe("get_portal_documents", () => {
       resourceType: "DocumentReference",
       kind: "document",
       id: "doc-1",
-      docType: "Example Authorization",
-      title: "Prior Authorization Example",
+      docType: "Invented Form Type",
+      title: "Invented Paperwork Example",
       date: "2026-01-15",
       unread: true,
       contentType: "application/pdf",
@@ -316,6 +318,40 @@ describe("get_portal_documents", () => {
 });
 
 describe("coverage of the portal pages", () => {
+  it("calls a page the portal keeps answering with a web page unsupported, not failed", async () => {
+    world.state.pageSync = [
+      pageSync(HEALTH_SYSTEM_A, "orders", NOW - 600, {
+        lastErrorCode: "portal_page_unavailable",
+        lastOkAt: null,
+      }),
+    ];
+
+    const answer = await callTool(world.client, "get_portal_orders");
+
+    expect(answer.coverage?.[0]).toMatchObject({
+      healthSystemId: HEALTH_SYSTEM_A,
+      status: "unsupported",
+    });
+    expect(answer.coverage?.[0]).not.toHaveProperty("errorCode");
+  });
+
+  it("explains every gap reason a read can record", async () => {
+    world.state.pageSync = [
+      pageSync(HEALTH_SYSTEM_A, "documents", NOW - 600, {
+        complete: false,
+        gaps: PAGE_GAP_REASONS.map((reason) => ({ part: "my_documents", reason, count: 1 })),
+      }),
+    ];
+
+    const answer = await callTool(world.client, "get_portal_documents");
+
+    const parts = (answer.coverage?.[0]?.parts ?? []) as { meaning: string }[];
+    expect(parts).toHaveLength(PAGE_GAP_REASONS.length);
+    for (const part of parts) {
+      expect(part.meaning).not.toBe("A reason this server version cannot explain.");
+    }
+  });
+
   it("calls a stale read stale and a failed one failed", async () => {
     world.state.pageSync = [
       pageSync(HEALTH_SYSTEM_A, "orders", NOW - 10 * 3600),
@@ -401,8 +437,85 @@ describe("the portal pages under the owner's rules", () => {
     }
     expect(documents.items.find((item) => item.id === "let-1")).not.toHaveProperty("author");
     const open = referrals.items.find((item) => item.id === "rfl-open");
-    expect(open?.referredBy).toStrictEqual({ department: "Example Family Medicine" });
+    expect(open?.referredBy).toStrictEqual({ department: "Example Clinic Department" });
     expect(referrals.warnings).toContain("policy_reference_display_removed:Practitioner");
+  });
+
+  it("strips every clinician name the pages carry under a rule that withholds clinicians' names elsewhere", async () => {
+    // A hide rule on another record's clinician-name field restricts names everywhere.
+    world.state.rules = rules({
+      rule_type: "field",
+      target: "sig-names",
+      scope_resource: "Encounter",
+      paths_json: JSON.stringify(["practitioners"]),
+    });
+    world.state.portalReferrals = new Map([
+      [
+        HEALTH_SYSTEM_A,
+        [
+          record(
+            "rfl-named",
+            referral({
+              referredBy: { name: CLINICIAN, department: "Example Clinic Department" },
+              referredTo: { name: SECOND_CLINICIAN, department: DEPARTMENT },
+            }),
+          ),
+        ],
+      ],
+    ]);
+
+    const referrals = await callTool(world.client, "get_referrals");
+    const orders = await callTool(world.client, "get_portal_orders");
+    const documents = await callTool(world.client, "get_portal_documents");
+
+    const [named] = referrals.items;
+    expect(named?.referredBy).toStrictEqual({ department: "Example Clinic Department" });
+    expect(named?.referredTo).toStrictEqual({ department: DEPARTMENT });
+    for (const item of orders.items) expect(item).not.toHaveProperty("orderedBy");
+    expect(documents.items.find((item) => item.id === "let-1")).not.toHaveProperty("author");
+    for (const answer of [referrals, orders, documents]) {
+      expect(answer.text).not.toContain(CLINICIAN);
+      expect(answer.text).not.toContain(SECOND_CLINICIAN);
+    }
+  });
+
+  it("filters on what the policy released, so a withheld status or flag cannot be probed", async () => {
+    world.state.rules = rules(
+      {
+        rule_type: "field",
+        target: "sig-status",
+        scope_resource: "ServiceRequest",
+        paths_json: JSON.stringify(["status"]),
+      },
+      {
+        rule_type: "field",
+        target: "sig-unread",
+        scope_resource: "DocumentReference",
+        paths_json: JSON.stringify(["unread"]),
+      },
+    );
+
+    const open = await callTool(world.client, "get_referrals", { status: "open" });
+    const closed = await callTool(world.client, "get_referrals", { status: "closed" });
+    const unread = await callTool(world.client, "get_portal_documents", { unread: true });
+    const read = await callTool(world.client, "get_portal_documents", { unread: false });
+
+    // The same (empty) answer whatever the hidden value is asked to be.
+    for (const answer of [open, closed, unread, read]) {
+      expect(answer.items).toStrictEqual([]);
+      expect(answer.total).toBe(0);
+    }
+    // Unfiltered, the items are all there, without the withheld fields.
+    const all = await callTool(world.client, "get_referrals");
+    expect(all.items).toHaveLength(3);
+    for (const item of all.items) expect(item).not.toHaveProperty("status");
+  });
+
+  it("still filters on a field the policy releases", async () => {
+    const letters = await callTool(world.client, "get_portal_documents", { kind: "letter" });
+    expect(letters.items.map((item) => item.id)).toStrictEqual(["let-1"]);
+    const unread = await callTool(world.client, "get_portal_documents", { unread: true });
+    expect(unread.items.map((item) => item.id)).toStrictEqual(["doc-1"]);
   });
 
   it("removes departments where Location is withheld, and keeps the clinician", async () => {

@@ -91,7 +91,7 @@ describe("loadPortalDocuments: My Documents", () => {
         {
           n: 3,
           isNew: true,
-          docType: "Example Authorization",
+          docType: "Invented Form Type",
           docDesc: "Example certificate",
           docExt: "TIF",
         },
@@ -102,7 +102,7 @@ describe("loadPortalDocuments: My Documents", () => {
     expect(item).toMatchObject({
       kind: "document",
       title: "Example certificate",
-      docType: "Example Authorization",
+      docType: "Invented Form Type",
       date: "2026-02-04",
       unread: true,
       fileExtension: "TIF",
@@ -156,6 +156,41 @@ describe("loadPortalDocuments: My Documents", () => {
     expect(done.gaps).toContainEqual({ part: "my_documents", reason: "part_failed", count: 1 });
     expect(done.partComplete.document).toBe(false);
     expect(done.items).toHaveLength(25);
+  });
+
+  it("is part_failed when a later page repeats even one row an earlier page gave", async () => {
+    const state = documentsState();
+    // The session's position moved back under this read: page two overlaps page one.
+    state.documentPages = [
+      documentsAnswer(seeds(1, 25)),
+      documentsAnswer(seeds(20, 25)),
+      documentsAnswer(seeds(45, 3)),
+    ];
+    const done = await load(state);
+    expect(done.gaps).toContainEqual({ part: "my_documents", reason: "part_failed", count: 1 });
+    expect(done.partComplete.document).toBe(false);
+    expect(callsTo(state, PATHS.otherDocuments)).toHaveLength(2);
+  });
+
+  it("is part_failed when one page lists the same row twice", async () => {
+    const state = documentsState();
+    state.documentPages = [documentsAnswer([...seeds(1, 3), { n: 2 }])];
+    const done = await load(state);
+    expect(done.gaps).toContainEqual({ part: "my_documents", reason: "part_failed", count: 1 });
+    expect(done.partComplete.document).toBe(false);
+  });
+
+  it("does not count rows that name no portal id as repeats", async () => {
+    const state = documentsState();
+    const answer = documentsAnswer(seeds(1, 2));
+    for (const row of answer.documents as Record<string, unknown>[]) {
+      row.dcsID = "";
+      row.docID = "";
+    }
+    state.documentPages = [answer];
+    const done = await load(state);
+    expect(done.partComplete.document).toBe(true);
+    expect(done.items.filter((item) => item.kind === "document")).toHaveLength(2);
   });
 
   it("fewer than 25 documents is complete", async () => {

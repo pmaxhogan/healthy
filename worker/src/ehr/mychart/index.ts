@@ -48,8 +48,8 @@ export type { PortalDocument, PortalDocumentKind, PortalDocumentsLoad } from "./
 export type { PortalOrder } from "./orders.ts";
 export type { DetailPlan, PageGap, PageLoad } from "./pages.ts";
 export type { PortalReferral, ReferralParty } from "./referrals.ts";
-export { PORTAL_DOCUMENT_KINDS } from "./documents.ts";
-export { PAGE_GAP_REASONS } from "./pages.ts";
+export { PORTAL_DOCUMENT_KINDS, isPageUnavailable } from "./documents.ts";
+export { PAGE_GAP_REASONS, addGap, stopsThePass } from "./pages.ts";
 export { referralStatusWord } from "./referrals.ts";
 export { CookieJar } from "./cookie-jar.ts";
 

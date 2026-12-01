@@ -277,3 +277,63 @@ describe("portalFetch: an upstream 5xx", () => {
     });
   });
 });
+
+/** What `fetch` takes as its first argument. */
+type FetchInput = Parameters<typeof fetch>[0];
+
+/** A fetch that never answers until its signal aborts it, as a hung portal would. */
+function hangingFetch(_input: FetchInput, init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(new DOMException("aborted", "AbortError"));
+    });
+  });
+}
+
+/** A fetch whose headers arrive and whose body then stalls until aborted. */
+function stalledFetch(_input: FetchInput, init?: RequestInit): Promise<Response> {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{"));
+      init?.signal?.addEventListener("abort", () => {
+        controller.error(new DOMException("aborted", "AbortError"));
+      });
+    },
+  });
+  return Promise.resolve(new Response(body, { headers: { "content-type": "application/json" } }));
+}
+
+describe("portalFetch: a request deadline", () => {
+  it("gives up on a portal that never answers, as portal_unreachable", async () => {
+    const error = await errorOf(
+      portalFetch(
+        { fetchImpl: hangingFetch, logger: noopLogger, jar: undefined },
+        { url: `${SITE}/api/x`, endpoint: "Hung", timeoutMs: 5 },
+      ),
+    );
+    expect(error.code).toBe("portal_unreachable");
+  });
+
+  it("gives up on an answer whose body stalls after its headers", async () => {
+    const error = await errorOf(
+      portalFetch(
+        { fetchImpl: stalledFetch, logger: noopLogger, jar: undefined },
+        { url: `${SITE}/api/x`, endpoint: "Stalled", timeoutMs: 5 },
+      ),
+    );
+    expect(error.code).toBe("portal_unreachable");
+  });
+
+  it("is not applied to a request that names none", async () => {
+    let signalled = false;
+    const seen = (_input: FetchInput, init?: RequestInit): Promise<Response> => {
+      signalled = init?.signal !== undefined;
+      return Promise.resolve(new Response("ok"));
+    };
+    await portalFetch(
+      { fetchImpl: seen, logger: noopLogger, jar: undefined },
+      { url: `${SITE}/Home`, endpoint: "Home" },
+    );
+    expect(signalled).toBe(false);
+  });
+});

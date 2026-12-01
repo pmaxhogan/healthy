@@ -968,14 +968,37 @@ that ends mid-pass leaves the rest for the next run.
 
 ### Referrals, upcoming orders and documents: three more portal pages
 
-After the messages, the same hourly portal pass (same session, never a sign-in
-of its own, never a call that marks anything read) reads three more of the
-portal's pages and stores them in `portal_referrals`, `portal_orders` and
-`portal_documents`, sealed and padded like the messages. `portal_page_sync`
-records how each health system's last read of each page went. Each page is
-read in its own `try`: one the portal answers badly costs that page's
-freshness and nothing else. A failing page is recorded on its sync row and in
-`coverage`; it does not yet open a sync-failing alert.
+The same hourly portal pass (same session as the visits and messages, never a
+sign-in of its own, never a call that marks anything read) reads three more of
+the portal's pages and stores them in `portal_referrals`, `portal_orders` and
+`portal_documents`, sealed and padded like the messages. It reads them last,
+after every calendar write and after Google's outcome for the run is settled,
+so a slow portal costs the calendar nothing. `portal_page_sync` records how each
+health system's last read of each page went. Each page is read in its own
+`try`: one the portal answers badly costs that page's freshness and nothing
+else. A failing page is recorded on its sync row and in `coverage`; it does not
+yet open a sync-failing alert.
+
+How the pass stops asking:
+
+- Every page request has a 20-second deadline (the bound every retried
+  upstream call here gets per attempt), headers and body alike; a portal that
+  does not answer in time is `portal_unreachable`.
+- A refusal or failure of the portal itself (`portal_bot_blocked` - a 403, a
+  429, a challenge page - `portal_unreachable`, or the session gone) stops the
+  pass for that health system: no later page and no later details call is made,
+  and nothing it did not get to is held back (`portal_refused` /
+  `session_ended`). A pass whose messages read ended on one of those codes asks
+  for no page at all.
+- A page the portal answers with a web page (or a non-200 status) where its JSON
+  belongs is `failed` (`portal_parse_failed`) the first two passes in a row; the
+  third makes it `unsupported` (`portal_page_unavailable` on the sync row), and
+  it is then asked again only once a day. Three, because a maintenance page can
+  span two hourly passes, and a page a portal does not offer answers that way
+  for days. One part of the documents page answering so is that part's
+  `part_unavailable` gap, not the page's.
+- The session's cookie jar is saved afterwards only when some page answered and
+  nothing said the session was gone.
 
 - **`get_referrals`** - every referral the portal lists: `referralNumber`,
   `status` (`open`, `closed`, `code_<n>` for a numeric status the portal uses
@@ -1010,13 +1033,30 @@ Three rules shape what is there:
   read has not been observed. Such a result's scans are a standing gap,
   `unread_not_opened`, until the owner reads it in the portal. Results are
   opened fifteen a pass; the rest wait as `backfill_pending`.
-- **My Documents is read to the end.** The portal hands it out 25 at a time,
-  keeping the position in the session; the pass asks for more until a page is
-  short. A page that repeats only documents already read stops the read as
-  `part_failed`, and then nothing is marked missing from it.
+- **My Documents is read to the end, and trusted only so far.** The portal
+  hands it out 25 at a time, keeping the position in the session; the pass asks
+  for more until a page is short. Because the position is the session's, a
+  second read on the same session (the next pass, or an MCP-started sync
+  running alongside) can move it under this one - and whether asking for the
+  first page again resets it has not been observed. So: a page that repeats a
+  row an earlier page of the same read gave, or a row twice in one page, makes
+  the part `part_failed`; a read a page (25) or more shorter than the last
+  complete read, or empty where that read was not, is `shorter_than_last` (not
+  expected) and flags nothing; and a document an ordinary complete read did not
+  return is marked no longer listed only when the next complete read agrees
+  (`absence_unconfirmed`, expected, meanwhile). A genuine removal of 25 or more
+  documents at once therefore stays a visible `shorter_than_last` gap rather
+  than being trusted.
 - **A details call that fails is held back a day** for that list entry, so a
   few that always fail cannot use up every pass; they count as
-  `details_failed` meanwhile.
+  `details_failed` meanwhile. Only the item's own failure is: a refusal of the
+  portal stops the pass instead (above).
+- **The portal's fetch handles are kept apart.** A document's per-session
+  tokens (what a later download needs) are sealed beside the item, outside its
+  content hash, and replaced on every read that names different ones. Two items
+  identical in what identifies them are numbered by the rest of their content
+  (never by a read flag), so identities do not swap between sessions; only
+  twins identical in that too fall back to the portal's own order.
 - **Another organisation's items are kept, never flagged missing.** An order
   or a result scan another organisation linked to the chart placed is marked
   `firstParty: false` with `via`, as messages are.
@@ -1043,9 +1083,15 @@ referral itself carries.
 The policy reaches these items as FHIR's analogues: referrals and orders are
 `ServiceRequest`, documents `DocumentReference`, so a `resource` rule on those
 types removes the portal copies with the FHIR ones and their field rules apply.
-The referring and ordering clinicians' names are judged like every other
-clinician's name, departments and facilities as Locations, another
-organisation's name as an Organization's.
+The referring and ordering clinicians' names (and a letter's author) are
+judged like every other clinician's name, departments and facilities as
+Locations, another organisation's name as an Organization's. The `status`,
+`kind` and `unread` arguments filter what the policy released, as
+`get_messages`' `search` does: a field the policy withholds is not there to
+match, so filtering on it returns nothing whatever value is asked for. Free
+text - an order's `instructions` and `comments`, a referral's service
+descriptions and `statusText`, a document's `title` - is prose and is not
+scrubbed for names (see SECURITY.md's known limits).
 
 ### Conditions: the problem list and encounter diagnoses
 

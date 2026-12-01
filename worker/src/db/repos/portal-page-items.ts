@@ -16,7 +16,9 @@ matter:
    did not land.
  - The content hash covers a caller-chosen projection, not the whole payload:
    the portal's fetch handles are per-session tokens, and hashing them would
-   make every row look changed after every sign-in.
+   make every row look changed after every sign-in. A table that keeps them
+   (`PageItemSpec.handles`) stores them sealed apart, with a keyed digest, and
+   replaces them in one small UPDATE whenever a read names different ones.
 
 ### Never deleted, only flagged
 
@@ -25,7 +27,10 @@ deleted. A complete read marks an active first-party row it did not return as
 `missing`; an incomplete read never marks anything; a copy another organisation
 linked to the chart showed (`first_party = 0`) is never marked, because such an
 organisation can drop out of a list for a while with no error anywhere (the
-messages precedent). A missing row that is read again becomes active.
+messages precedent). A missing row that is read again becomes active. Where a
+"complete" read can still be short without any error (`PageItemSpec.confirmAbsence`),
+the first complete read that misses a row only counts it (`absent_reads`); the
+second in a row flags it, and any read that returns it clears the count.
 */
 
 import { blinderFor } from "../blind.ts";
@@ -56,12 +61,26 @@ export interface PageItemInput<P> {
   values: readonly Plain[];
   /** The fixed-vocabulary status the change registry would record, or null. */
   status: string | null;
+  /**
+  The portal's fetch handles for this item, as this read named them: stored
+  sealed beside the item, outside its content hash, and refreshed whenever a
+  read names different ones (`PageItemSpec.handles`).
+  */
+  handle?: unknown;
 }
 
 export interface PageItemSpec {
   table: PageItemTable;
   /** The table's own plaintext columns besides the shared ones. */
   columns: readonly string[];
+  /** The table keeps fetch handles (`handle_digest`, `handle_enc`). */
+  handles?: boolean;
+  /**
+  The table counts absent reads (`absent_reads`): a row this returns true for
+  is flagged missing only by the second complete read in a row that did not
+  return it. See `portal-pages.ts` on My Documents.
+  */
+  confirmAbsence?: (row: KnownItem) => boolean;
 }
 
 /** A stored row as the planner reads it: the shared columns, the table's own, the sealed payload. */
@@ -74,6 +93,10 @@ export interface KnownItem {
   fetchedAt: number;
   /** The table's own columns, by name. */
   values: ReadonlyMap<string, Plain>;
+  /** Complete reads in a row that did not return it (0 where the table does not count). */
+  absentReads: number;
+  /** The keyed digest of its stored handles, or null (none, or the table keeps none). */
+  handleDigest: string | null;
   payloadEnc: string;
 }
 
@@ -99,6 +122,10 @@ interface PageItemReport {
   written: number;
   unchanged: number;
   missing: number;
+  /** Rows not returned that wait for a second complete read before being flagged. */
+  pending: number;
+  /** Unchanged rows whose fetch handles were refreshed. */
+  handles: number;
   /** One per item this read returned. */
   observations: PageItemObservation[];
   /** The keys this read marked missing. */
@@ -166,10 +193,12 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   */
   const knownStatement = (healthSystemId: string): D1PreparedStatement => {
     const columns = spec.columns.map((column) => `, ${column}`).join("");
+    const absent = spec.confirmAbsence === undefined ? "" : ", absent_reads";
+    const handle = spec.handles === true ? ", handle_digest" : "";
     return ctx.db
       .prepare(
-        `SELECT ${keyColumn} AS item_key, content_hash, state, first_party, fetched_at${columns},
-                payload_enc
+        `SELECT ${keyColumn} AS item_key, content_hash, state, first_party,
+                fetched_at${columns}${absent}${handle}, payload_enc
            FROM ${spec.table} WHERE health_system_id = ?`,
       )
       .bind(healthSystemId);
@@ -189,6 +218,9 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         firstParty: cell("first_party") === 1,
         fetchedAt: Number(cell("fetched_at")),
         values,
+        absentReads: typeof cell("absent_reads") === "number" ? Number(cell("absent_reads")) : 0,
+        handleDigest:
+          typeof cell("handle_digest") === "string" ? String(cell("handle_digest")) : null,
         payloadEnc: String(cell("payload_enc")),
       });
     }
@@ -197,6 +229,32 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
 
   const known = async (healthSystemId: string): Promise<Map<string, KnownItem>> =>
     parseKnown(await all<Record<string, unknown>>(knownStatement(healthSystemId)));
+
+  const handleAad = (healthSystemId: string, key: string): string =>
+    aadFor(spec.table, "handle_enc", `${healthSystemId}:${key}`);
+
+  /** The keyed digest of one item's handles, or null when it has none. */
+  const handleDigestOf = (
+    healthSystemId: string,
+    key: string,
+    item: PageItemInput<unknown>,
+  ): Promise<string | null> =>
+    item.handle === undefined
+      ? Promise.resolve(null)
+      : blinder.digest(
+          `${spec.table}.handle_digest`,
+          `${healthSystemId}\u{0}${key}\u{0}${canonicalJson(item.handle)}`,
+        );
+
+  /** One item's handles, sealed, or null when it has none. */
+  const sealHandle = (
+    healthSystemId: string,
+    key: string,
+    item: PageItemInput<unknown>,
+  ): Promise<string | null> =>
+    item.handle === undefined
+      ? Promise.resolve(null)
+      : seal(ctx.env, canonicalJson(item.handle), handleAad(healthSystemId, key));
 
   const upsert = async (
     healthSystemId: string,
@@ -209,9 +267,20 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     const payloadEnc = await seal(ctx.env, JSON.stringify(item.payload), aad(healthSystemId, key), {
       pad: true,
     });
-    const own = spec.columns.map((column) => `, ${column}`).join("");
-    const ownValues = spec.columns.map(() => ", ?").join("");
-    const ownUpdates = spec.columns.map((column) => `${column} = excluded.${column},`).join(" ");
+    const extra = spec.columns.map((column, index): [string, Plain] => [
+      column,
+      item.values[index] ?? null,
+    ]);
+    if (spec.confirmAbsence !== undefined) extra.push(["absent_reads", 0]);
+    if (spec.handles === true) {
+      extra.push(
+        ["handle_digest", await handleDigestOf(healthSystemId, key, item)],
+        ["handle_enc", await sealHandle(healthSystemId, key, item)],
+      );
+    }
+    const own = extra.map(([column]) => `, ${column}`).join("");
+    const ownValues = extra.map(() => ", ?").join("");
+    const ownUpdates = extra.map(([column]) => `${column} = excluded.${column},`).join(" ");
     return ctx.db
       .prepare(
         `INSERT INTO ${spec.table}
@@ -227,16 +296,55 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
            fetched_at = excluded.fetched_at,
            payload_enc = excluded.payload_enc`,
       )
-      .bind(healthSystemId, key, ...item.values, item.firstParty ? 1 : 0, hash, now, payloadEnc);
+      .bind(
+        healthSystemId,
+        key,
+        ...extra.map(([, value]) => value),
+        item.firstParty ? 1 : 0,
+        hash,
+        now,
+        payloadEnc,
+      );
   };
 
-  const restore = (healthSystemId: string, key: string, now: number): D1PreparedStatement =>
-    ctx.db
-      .prepare(
-        `UPDATE ${spec.table} SET state = 'active', missing_since = NULL, fetched_at = ?
-          WHERE health_system_id = ? AND ${keyColumn} = ?`,
-      )
-      .bind(now, healthSystemId, key);
+  /**
+  An unchanged row's bookkeeping: back to active when it was missing, its
+  absent count cleared, its fetch handles replaced when this read named
+  others. One small UPDATE, or none when nothing moved.
+  */
+  const touch = async (
+    healthSystemId: string,
+    item: PageItemInput<unknown>,
+    prior: KnownItem,
+    now: number,
+  ): Promise<{ statement: D1PreparedStatement | null; handle: boolean }> => {
+    const sets: string[] = [];
+    const binds: Plain[] = [];
+    if (prior.state === "missing") {
+      sets.push("state = 'active'", "missing_since = NULL", "fetched_at = ?");
+      binds.push(now);
+    }
+    if (prior.absentReads > 0) sets.push("absent_reads = 0");
+    let handle = false;
+    if (spec.handles === true && item.handle !== undefined) {
+      const digest = await handleDigestOf(healthSystemId, prior.key, item);
+      if (digest !== prior.handleDigest) {
+        sets.push("handle_digest = ?", "handle_enc = ?");
+        binds.push(digest, await sealHandle(healthSystemId, prior.key, item));
+        handle = true;
+      }
+    }
+    if (sets.length === 0) return { statement: null, handle };
+    return {
+      statement: ctx.db
+        .prepare(
+          `UPDATE ${spec.table} SET ${sets.join(", ")}
+            WHERE health_system_id = ? AND ${keyColumn} = ?`,
+        )
+        .bind(...binds, healthSystemId, prior.key),
+      handle,
+    };
+  };
 
   const markMissing = (healthSystemId: string, key: string, now: number): D1PreparedStatement =>
     ctx.db
@@ -245,6 +353,63 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
           WHERE health_system_id = ? AND ${keyColumn} = ?`,
       )
       .bind(now, healthSystemId, key);
+
+  /** One more complete read that did not return the row: see `PageItemSpec.confirmAbsence`. */
+  const markAbsent = (healthSystemId: string, key: string): D1PreparedStatement =>
+    ctx.db
+      .prepare(
+        `UPDATE ${spec.table} SET absent_reads = absent_reads + 1
+          WHERE health_system_id = ? AND ${keyColumn} = ?`,
+      )
+      .bind(healthSystemId, key);
+
+  /** One returned item's statements, counted into `report`. */
+  const planOne = async (
+    healthSystemId: string,
+    key: string,
+    item: PageItemInput<unknown>,
+    prior: KnownItem | undefined,
+    report: PageItemReport,
+    now: number,
+  ): Promise<ItemGroup> => {
+    const hash = await hashOf(healthSystemId, item);
+    const current = prior?.contentHash === hash;
+    const statements: D1PreparedStatement[] = [];
+    if (prior !== undefined && current) {
+      const touched = await touch(healthSystemId, item, prior, now);
+      if (touched.statement !== null) statements.push(touched.statement);
+      if (touched.handle) report.handles += 1;
+      report.unchanged += 1;
+    } else {
+      statements.push(await upsert(healthSystemId, key, item, hash, now));
+      report.written += 1;
+    }
+    report.observations.push({
+      key,
+      status: item.status,
+      reappeared: prior?.state === "missing",
+      changed: !current,
+      content: canonicalJson(item.hashed),
+    });
+    return { key, statements };
+  };
+
+  /** One active row a complete read did not return: counted (`confirmAbsence`) or flagged. */
+  const planAbsent = (
+    healthSystemId: string,
+    row: KnownItem,
+    report: PageItemReport,
+    now: number,
+  ): ItemGroup => {
+    if (spec.confirmAbsence?.(row) === true && row.absentReads < 1) {
+      // The first complete read to disagree: counted, not flagged.
+      report.pending += 1;
+      return { key: row.key, statements: [markAbsent(healthSystemId, row.key)] };
+    }
+    report.removals.push(row.key);
+    report.missing += 1;
+    return { key: row.key, statements: [markMissing(healthSystemId, row.key, now)] };
+  };
 
   return {
     keyOf,
@@ -276,6 +441,8 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         written: 0,
         unchanged: 0,
         missing: 0,
+        pending: 0,
+        handles: 0,
         observations: [],
         removals: [],
       };
@@ -285,36 +452,15 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
         // The same item twice in one read is one row: the first sighting is it.
         if (seen.has(key)) continue;
         seen.add(key);
-        const prior = stored.get(key);
-        const hash = await hashOf(healthSystemId, item);
-        const reappeared = prior?.state === "missing";
-        const current = prior?.contentHash === hash;
-        const statements: D1PreparedStatement[] = [];
-        if (current && !reappeared) {
-          report.unchanged += 1;
-        } else if (current) {
-          statements.push(restore(healthSystemId, key, now));
-          report.unchanged += 1;
-        } else {
-          statements.push(await upsert(healthSystemId, key, item, hash, now));
-          report.written += 1;
-        }
-        groups.push({ key, statements });
-        report.observations.push({
-          key,
-          status: item.status,
-          reappeared,
-          changed: !current,
-          content: canonicalJson(item.hashed),
-        });
+        groups.push(await planOne(healthSystemId, key, item, stored.get(key), report, now));
       }
-      if (mayMarkMissing === null) return { groups, report };
-      for (const row of stored.values()) {
-        if (seen.has(row.key) || row.state !== "active" || !row.firstParty || !mayMarkMissing(row))
-          continue;
-        groups.push({ key: row.key, statements: [markMissing(healthSystemId, row.key, now)] });
-        report.removals.push(row.key);
-        report.missing += 1;
+      if (mayMarkMissing !== null) {
+        // eslint-disable-next-line unicorn/prefer-iterator-to-array -- Iterator#toArray() needs a lib newer than the ES2022 one this Worker compiles against (see `mergeCoverage` in `worker/src/mcp/coverage.ts`).
+        const unseen = [...stored.values()].filter(
+          (row) =>
+            !seen.has(row.key) && row.state === "active" && row.firstParty && mayMarkMissing(row),
+        );
+        groups.push(...unseen.map((row) => planAbsent(healthSystemId, row, report, now)));
       }
       return { groups, report };
     },
