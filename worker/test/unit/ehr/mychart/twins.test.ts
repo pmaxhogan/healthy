@@ -15,7 +15,7 @@ function rows(...refs: (string | null)[]) {
 }
 
 function stored(...refs: (string | null)[]): StoredTwin[] {
-  return refs.map((ref, index) => ({ ordinal: index + 1, ref }));
+  return refs.map((ref, index) => ({ ordinal: index + 1, ref, active: true }));
 }
 
 describe("pairTwins", () => {
@@ -40,6 +40,24 @@ describe("pairTwins", () => {
 
   it("pairs oldest first when every row id changed (a new session's)", () => {
     expect(pairTwins(rows("y", "x"), stored("a", "b"))).toStrictEqual([2, 1]);
+  });
+
+  it("never hands a twin already missed to another row by position", () => {
+    // #2 left; a new session's ids match nothing: the two rows are #1 and #3.
+    const twins = stored("a", "b", "c").map((twin) =>
+      twin.ordinal === 2 ? { ...twin, active: false } : twin,
+    );
+    expect(pairTwins(rows("y", "x"), twins)).toStrictEqual([3, 1]);
+    // Its own id still claims it back.
+    expect(pairTwins(rows("c", "b", "a"), twins)).toStrictEqual([3, 2, 1]);
+  });
+
+  it("gives a new twin a number above every one in use, gaps and all", () => {
+    const gapped: StoredTwin[] = [
+      { ordinal: 1, ref: "a", active: true },
+      { ordinal: 3, ref: "c", active: true },
+    ];
+    expect(pairTwins(rows("new", "c", "a"), gapped)).toStrictEqual([4, 3, 1]);
   });
 
   it("pairs oldest first when nothing has a row id", () => {

@@ -41,6 +41,7 @@ import { canonicalJson } from "../portal-page-changes.ts";
 
 import { changeCounts, decideChanges, makeItemChangesRepo, statusCode } from "./item-changes.ts";
 
+import type { StoredTwin } from "../../ehr/mychart/index.ts";
 import type { Ctx } from "../client.ts";
 import type { ItemRegistryRow } from "../rows.ts";
 import type { ListingGuard, Observation, RegistryState } from "./item-changes.ts";
@@ -176,6 +177,15 @@ export interface PlannedItems {
   report: PageItemReport;
 }
 
+/** An identity's twin group and ordinal (`<base>#<n>`), or null for one without an ordinal. */
+export function twinOf(identity: string): { base: string; ordinal: number } | null {
+  const at = identity.lastIndexOf("#");
+  const ordinal = at === -1 ? NaN : Number(identity.slice(at + 1));
+  return Number.isSafeInteger(ordinal) && ordinal > 0
+    ? { base: identity.slice(0, at), ordinal }
+    : null;
+}
+
 /** A stored row with its registry stamps, as `list` reads them. */
 export type StampedItem = KnownItem & {
   firstSeenAt: number | null;
@@ -196,6 +206,10 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
   const keyColumn = listing.keyColumn;
   const aad = (healthSystemId: string, key: string): string =>
     aadFor(spec.table, "payload_enc", `${healthSystemId}:${key}`);
+
+  /** The keyed blind a twin group is stored as (`twin_group`). */
+  const groupOf = (healthSystemId: string, base: string): Promise<string> =>
+    blinder.digest(`${spec.table}.twin_group`, `${healthSystemId}\u{0}${base}`);
 
   /** The keyed digest a row id is stored as: the same for every row of the table. */
   const refOf = (healthSystemId: string, rowId: string): Promise<string> =>
@@ -316,6 +330,11 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     ]);
     if (spec.confirmAbsence !== undefined) extra.push(["absent_reads", 0]);
     extra.push(["row_ref", await rowRefOf(healthSystemId, item)]);
+    const twin = twinOf(item.identity);
+    extra.push(
+      ["twin_group", twin === null ? null : await groupOf(healthSystemId, twin.base)],
+      ["twin_ordinal", twin?.ordinal ?? null],
+    );
     if (spec.handles === true) {
       extra.push(
         ["handle_digest", await handleDigestOf(healthSystemId, key, item)],
@@ -584,20 +603,42 @@ export function makePageItemStore(ctx: Ctx, spec: PageItemSpec) {
     },
 
     /**
-    The stored rows' keys and row refs, for numbering twins
-    (`worker/src/ehr/mychart/pages.ts` `pairTwins`): a light read, no payloads.
+    The stored twins of one health system, by group, for numbering twins
+    (`worker/src/ehr/mychart/pages.ts` `pairTwins`): every row's ordinal,
+    row ref and whether it is still listed. A light read, no payloads.
     */
-    async refs(healthSystemId: string): Promise<Map<string, string | null>> {
-      const rows = await all<{ item_key: string; row_ref: string | null }>(
+    async twins(healthSystemId: string): Promise<Map<string, StoredTwin[]>> {
+      const rows = await all<{
+        twin_group: string;
+        twin_ordinal: number;
+        row_ref: string | null;
+        state: string;
+        absent_reads: number | null;
+      }>(
         ctx.db
           .prepare(
-            `SELECT ${keyColumn} AS item_key, row_ref FROM ${spec.table}
-              WHERE health_system_id = ?`,
+            `SELECT twin_group, twin_ordinal, row_ref, state, ${
+              spec.confirmAbsence === undefined ? "0" : "absent_reads"
+            } AS absent_reads
+               FROM ${spec.table}
+              WHERE health_system_id = ? AND twin_group IS NOT NULL`,
           )
           .bind(healthSystemId),
       );
-      return new Map(rows.map((row) => [row.item_key, row.row_ref]));
+      const out = new Map<string, StoredTwin[]>();
+      for (const row of rows) {
+        const group = out.get(row.twin_group) ?? [];
+        group.push({
+          ordinal: row.twin_ordinal,
+          ref: row.row_ref,
+          active: row.state === "active" && (row.absent_reads ?? 0) === 0,
+        });
+        out.set(row.twin_group, group);
+      }
+      return out;
     },
+
+    groupOf,
 
     /**
     Every stored row of one health system, payloads still sealed, with the

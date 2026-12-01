@@ -71,7 +71,7 @@ import {
   steadyReferral,
 } from "../portal-page-changes.ts";
 
-import { makePageItemStore } from "./portal-page-items.ts";
+import { makePageItemStore, twinOf } from "./portal-page-items.ts";
 
 import type {
   DetailPlan,
@@ -120,26 +120,26 @@ outage is never mistaken for a permanent problem.
 export const STANDING_AFTER_SECONDS = 72 * 60 * 60;
 
 /**
-A twin book over one table's stored keys and row refs: a group's stored
-twins are its keys `<base>#1`, `#2`, ... (rows are never deleted, so the
-ordinals in use run without gaps from 1).
+A twin book over one table's stored twins, by group (`twin_group`): every
+ordinal in use, read whole, so a gap left by an interrupted commit is never
+handed out again.
 */
 function bookOf(
-  refs: ReadonlyMap<string, string | null>,
-  keyOf: (identity: string) => Promise<string>,
+  twins: ReadonlyMap<string, StoredTwin[]>,
+  groupOf: (base: string) => Promise<string>,
   refOf: (rowId: string) => Promise<string>,
 ): Pick<TwinBook, "stored"> & { ref: (rowId: string) => Promise<string> } {
   return {
-    stored: async (base) => {
-      const out: StoredTwin[] = [];
-      for (let ordinal = 1; ; ordinal += 1) {
-        const key = await keyOf(`${base}#${String(ordinal)}`);
-        if (!refs.has(key)) return out;
-        out.push({ ordinal, ref: refs.get(key) ?? null });
-      }
-    },
+    stored: async (base) => twins.get(await groupOf(base)) ?? [],
     ref: refOf,
   };
+}
+
+/** What a stored result check says about pairing: its row ref, group, and whether it is listed. */
+interface StoredCheck {
+  ref: string | null;
+  group: string | null;
+  absent: boolean;
 }
 
 /** True for a test result's twin group: its numbers live in the result checks. */
@@ -604,29 +604,19 @@ export function makePortalPagesRepo(ctx: Ctx) {
   const resultCheckStatements = async (
     healthSystemId: string,
     load: PortalDocumentsLoad,
-    refs: ReadonlyMap<string, string | null>,
+    checks: ReadonlyMap<string, StoredCheck>,
     reconfirm: ReadonlySet<string>,
   ): Promise<D1PreparedStatement[]> => {
     const now = ctx.now();
     const out: D1PreparedStatement[] = [];
+    const listed = new Set<string>();
     for (const sighting of load.results) {
       const key = await resultKey(healthSystemId, sighting.identity);
+      listed.add(key);
       const digest = await resultDigest(healthSystemId, sighting.identity, sighting.listDigest);
       const ref = sighting.rowId === "" ? null : await resultRefOf(healthSystemId, sighting.rowId);
-      if (ref !== null && (!refs.has(key) || refs.get(key) !== ref)) {
-        // Every listed result keeps the row id it was last seen with, so its
-        // twins keep their numbers (`pairTwins`), opened or not.
-        out.push(
-          ctx.db
-            .prepare(
-              `INSERT INTO portal_result_checks (health_system_id, result_key, row_ref)
-               VALUES (?, ?, ?)
-               ON CONFLICT (health_system_id, result_key) DO UPDATE SET
-                 row_ref = excluded.row_ref`,
-            )
-            .bind(healthSystemId, key, ref),
-        );
-      }
+      const pairing = await pairingStatement(healthSystemId, key, sighting.identity, ref, checks);
+      if (pairing !== null) out.push(pairing);
       if (sighting.failure !== undefined) {
         out.push(
           ctx.db
@@ -703,8 +693,69 @@ export function makePortalPagesRepo(ctx: Ctx) {
           .bind(healthSystemId, key, reconfirm.has(key) ? null : digest, sighting.scans, now),
       );
     }
+    if (load.partComplete.result_scan)
+      out.push(...absentStatements(healthSystemId, checks, listed));
     return out;
   };
+
+  /**
+  Every listed result keeps its twin group and number, the row id it was last
+  seen with, and that it is listed (`pairTwins`), opened or not: one statement
+  when any of that is not stored yet, none otherwise.
+  */
+  const pairingStatement = async (
+    healthSystemId: string,
+    key: string,
+    identity: string,
+    ref: string | null,
+    checks: ReadonlyMap<string, StoredCheck>,
+  ): Promise<D1PreparedStatement | null> => {
+    const known = checks.get(key);
+    if (known?.ref === ref && !known.absent && known.group !== null) return null;
+    const twin = twinOf(identity);
+    return ctx.db
+      .prepare(
+        `INSERT INTO portal_result_checks
+           (health_system_id, result_key, row_ref, twin_group, twin_ordinal, absent)
+         VALUES (?, ?, ?, ?, ?, 0)
+         ON CONFLICT (health_system_id, result_key) DO UPDATE SET
+           row_ref = excluded.row_ref,
+           twin_group = excluded.twin_group,
+           twin_ordinal = excluded.twin_ordinal,
+           absent = 0`,
+      )
+      .bind(
+        healthSystemId,
+        key,
+        ref,
+        twin === null ? null : await resultGroupOf(healthSystemId, twin.base),
+        twin?.ordinal ?? null,
+      );
+  };
+
+  /**
+  A result a complete list no longer names is absent: its number can then only
+  be claimed back by its own row id (`pairTwins`).
+  */
+  const absentStatements = (
+    healthSystemId: string,
+    checks: ReadonlyMap<string, StoredCheck>,
+    listed: ReadonlySet<string>,
+  ): D1PreparedStatement[] =>
+    [...checks]
+      .filter(([key, check]) => !listed.has(key) && !check.absent)
+      .map(([key]) =>
+        ctx.db
+          .prepare(
+            `UPDATE portal_result_checks SET absent = 1
+              WHERE health_system_id = ? AND result_key = ?`,
+          )
+          .bind(healthSystemId, key),
+      );
+
+  /** The keyed blind a result's twin group is stored as (`twin_group`). */
+  const resultGroupOf = (healthSystemId: string, base: string): Promise<string> =>
+    blinder.digest("portal_result_checks.twin_group", `${healthSystemId}\u{0}${base}`);
 
   /** The keyed digest a result's own key is stored as (`row_ref`). */
   const resultRefOf = (healthSystemId: string, rowId: string): Promise<string> =>
@@ -1026,16 +1077,24 @@ export function makePortalPagesRepo(ctx: Ctx) {
           .bind(healthSystemId),
         ctx.db
           .prepare(
-            "SELECT result_key, row_ref FROM portal_result_checks WHERE health_system_id = ?",
+            `SELECT result_key, row_ref, twin_group, absent FROM portal_result_checks
+              WHERE health_system_id = ?`,
           )
           .bind(healthSystemId),
       ]);
       const { stored, state } = documents.parseRead(results.slice(0, 3));
       const [syncRow] = (results[3] ?? []) as ShortfallRow[];
-      const resultRefs = new Map(
-        ((results[4] ?? []) as { result_key: string; row_ref: string | null }[]).map((row) => [
+      const checks = new Map(
+        (
+          (results[4] ?? []) as {
+            result_key: string;
+            row_ref: string | null;
+            twin_group: string | null;
+            absent: number;
+          }[]
+        ).map((row): [string, StoredCheck] => [
           row.result_key,
-          row.row_ref,
+          { ref: row.row_ref, group: row.twin_group, absent: row.absent === 1 },
         ]),
       );
       const shortfall = await judgeShortfall(healthSystemId, load, syncRow);
@@ -1064,7 +1123,7 @@ export function makePortalPagesRepo(ctx: Ctx) {
       }
       planned.groups.push({
         key: "",
-        statements: await resultCheckStatements(healthSystemId, load, resultRefs, reconfirm),
+        statements: await resultCheckStatements(healthSystemId, load, checks, reconfirm),
       });
       return { ...planned, ...shortfall };
     },
@@ -1078,22 +1137,35 @@ export function makePortalPagesRepo(ctx: Ctx) {
       const stores = { referrals, orders, documents };
       const store = stores[page];
       const items = bookOf(
-        await store.refs(healthSystemId),
-        (identity) => store.keyOf(healthSystemId, identity),
+        await store.twins(healthSystemId),
+        (base) => store.groupOf(healthSystemId, base),
         (rowId) => store.refOf(healthSystemId, rowId),
       );
-      if (page !== "documents")
+      if (page !== "documents") {
         return { stored: items.stored, refOf: (_base, id) => items.ref(id) };
-      const rows = await all<{ result_key: string; row_ref: string | null }>(
+      }
+      const rows = await all<{
+        twin_group: string;
+        twin_ordinal: number;
+        row_ref: string | null;
+        absent: number;
+      }>(
         ctx.db
           .prepare(
-            "SELECT result_key, row_ref FROM portal_result_checks WHERE health_system_id = ?",
+            `SELECT twin_group, twin_ordinal, row_ref, absent FROM portal_result_checks
+              WHERE health_system_id = ? AND twin_group IS NOT NULL`,
           )
           .bind(healthSystemId),
       );
+      const byGroup = new Map<string, StoredTwin[]>();
+      for (const row of rows) {
+        const group = byGroup.get(row.twin_group) ?? [];
+        group.push({ ordinal: row.twin_ordinal, ref: row.row_ref, active: row.absent === 0 });
+        byGroup.set(row.twin_group, group);
+      }
       const results = bookOf(
-        new Map(rows.map((row) => [row.result_key, row.row_ref])),
-        (identity) => resultKey(healthSystemId, identity),
+        byGroup,
+        (base) => resultGroupOf(healthSystemId, base),
         (rowId) => resultRefOf(healthSystemId, rowId),
       );
       return {

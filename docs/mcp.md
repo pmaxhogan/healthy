@@ -1104,8 +1104,9 @@ Three rules shape what is there:
   (`#1`, `#2`, ...) that is assigned once and remembered, never recomputed
   from anything that can change: each row is paired with its stored twin by
   the portal's own id for it (a document's, a letter's, a result's or an
-  order's id), the rest oldest first, and a new twin always takes the next
-  free number. So reading one of two twins, a new twin arriving, an old one
+  order's id), the rest with the twins still listed, oldest first (one the
+  last complete read already missed is claimed back only by its own id), and
+  a new twin always takes a number above every one in use. So reading one of two twins, a new twin arriving, an old one
   leaving, a list reordered, or a new session's ids never moves another
   twin's identity, its flags or its file.
 - **One blank read is not a change.** A live read has returned a My Documents

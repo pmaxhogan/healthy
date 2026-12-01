@@ -34,7 +34,10 @@
 -- portal's own id for the row (a document's dcsID|docID, a letter's id, an
 -- order's id, a result's key): how two content-identical twins keep their
 -- numbers from one read to the next (worker/src/ehr/mychart/pages.ts
--- `pairTwins`). A blind, never the id itself.
+-- `pairTwins`). A blind, never the id itself. `twin_group` (a keyed blind of
+-- the identity without its ordinal) and `twin_ordinal` say which group a row
+-- is a twin in and its number there, so a group's numbers in use are read
+-- whole, gaps and all, never guessed.
 --
 -- Rows are kept until the health system is deleted: an item is part of the record.
 CREATE TABLE portal_referrals (
@@ -62,6 +65,8 @@ CREATE TABLE portal_referrals (
   absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
   row_ref          TEXT,
+  twin_group       TEXT,
+  twin_ordinal     INTEGER,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, referral_key),
   CHECK (state IN ('active', 'missing')),
@@ -79,6 +84,8 @@ CREATE TABLE portal_orders (
   absent_reads     INTEGER NOT NULL DEFAULT 0,
   fetched_at       INTEGER NOT NULL,
   row_ref          TEXT,
+  twin_group       TEXT,
+  twin_ordinal     INTEGER,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, order_key),
   CHECK (state IN ('active', 'missing')),
@@ -114,6 +121,8 @@ CREATE TABLE portal_documents (
   handle_digest    TEXT,
   handle_enc       TEXT,
   row_ref          TEXT,
+  twin_group       TEXT,
+  twin_ordinal     INTEGER,
   payload_enc      TEXT NOT NULL,
   PRIMARY KEY (health_system_id, document_key),
   CHECK (kind IN ('letter', 'document', 'result_scan')),
@@ -144,6 +153,10 @@ CREATE TABLE portal_result_checks (
   strikes          INTEGER NOT NULL DEFAULT 0,
   failing_since    INTEGER,
   row_ref          TEXT,
+  twin_group       TEXT,
+  twin_ordinal     INTEGER,
+  -- 1 while the last complete results list did not include it.
+  absent           INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (health_system_id, result_key)
 );
 

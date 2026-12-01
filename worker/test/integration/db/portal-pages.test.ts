@@ -914,3 +914,60 @@ describe("content-identical twins keep their identities", () => {
     expect(await loggedKinds(repos)).toStrictEqual([]);
   });
 });
+
+describe("twins across a removal and a new session", () => {
+  it("never moves a newer twin onto the number of one that left", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    // Three twins, newest first: #3 (row 3), #2 (row 2), #1 (row 1).
+    await readTwins(repos, healthSystemId, [twinRow(3), twinRow(2), twinRow(1)]);
+    const before = await twinState(repos);
+    // Row 2 leaves: pending its second read.
+    time.advance(3600);
+    await readTwins(repos, healthSystemId, [twinRow(3), twinRow(1)]);
+    // A new session: no row id matches any more.
+    time.advance(3600);
+    await readTwins(repos, healthSystemId, [twinRow(3, { ids: "x3" }), twinRow(1, { ids: "x1" })]);
+
+    const after = await twinState(repos);
+    // The same three rows, none re-keyed: only the one that left is no longer listed.
+    expect(after.map((row) => row.document_key)).toStrictEqual(
+      before.map((row) => row.document_key),
+    );
+    expect(await loggedKinds(repos)).toStrictEqual(["no_longer_listed"]);
+    const { results } = await repos.ctx.db
+      .prepare("SELECT twin_ordinal, state FROM portal_documents ORDER BY twin_ordinal")
+      .all<{ twin_ordinal: number; state: string }>();
+    expect(results).toStrictEqual([
+      { twin_ordinal: 1, state: "active" },
+      { twin_ordinal: 2, state: "missing" },
+      { twin_ordinal: 3, state: "active" },
+    ]);
+  });
+
+  it("gives a new twin the number above a gap, and never touches the row past it", async () => {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    await readTwins(repos, healthSystemId, [twinRow(3), twinRow(2), twinRow(1)]);
+    // A commit cut short: #3 stored, #2 never written.
+    await repos.ctx.db.prepare("DELETE FROM portal_documents WHERE twin_ordinal = 2").run();
+    const third = await repos.ctx.db
+      .prepare("SELECT document_key, row_ref FROM portal_documents WHERE twin_ordinal = 3")
+      .first<{ document_key: string; row_ref: string }>();
+    time.advance(3600);
+    await readTwins(repos, healthSystemId, [twinRow(4), twinRow(3), twinRow(1)]);
+
+    const { results } = await repos.ctx.db
+      .prepare(
+        "SELECT twin_ordinal, document_key, row_ref FROM portal_documents ORDER BY twin_ordinal",
+      )
+      .all<{ twin_ordinal: number; document_key: string; row_ref: string }>();
+    expect(results.map((row) => row.twin_ordinal)).toStrictEqual([1, 3, 4]);
+    expect(results.find((row) => row.twin_ordinal === 3)).toMatchObject({
+      document_key: third?.document_key,
+      row_ref: third?.row_ref,
+    });
+  });
+});

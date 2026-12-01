@@ -296,6 +296,11 @@ row id it was last seen with (the portal's own id for the row: a document's
 export interface StoredTwin {
   ordinal: number;
   ref: string | null;
+  /**
+  False for a twin the last complete read already missed (missing, or waiting
+  for a second read to agree): only its own row id may claim it back.
+  */
+  active: boolean;
 }
 
 /**
@@ -325,13 +330,16 @@ The ordinal of each current row of one twin group (rows that share every
 identity field), in `current` order. Ordinals are persistent assignments,
 never recomputed from anything that can change:
 
- 1. A current row whose row id matches a stored twin's keeps that ordinal.
- 2. The rest are paired to the stored twins left over, oldest first on both
-    sides: the portal lists newest first, so the current rows are walked from
-    the end of the list, the stored ones by ascending ordinal (they were
-    numbered oldest first).
- 3. Any row still unpaired is new and takes the next free ordinal, oldest
-    first: never an ordinal that would shift an existing twin.
+ 1. A current row whose row id matches a stored twin's keeps that ordinal --
+    an absent twin's too, which is how it comes back.
+ 2. The rest are paired to the ACTIVE stored twins left over, oldest first on
+    both sides: the portal lists newest first, so the current rows are walked
+    from the end of the list, the stored ones by ascending ordinal (they were
+    numbered oldest first). A twin already missed is never handed to another
+    row by position.
+ 3. Any row still unpaired is new and takes the next ordinal above every
+    stored one, oldest first: never an ordinal that is in use, or one that
+    would shift an existing twin.
 
 A stored twin left unpaired is simply absent from this read.
 */
@@ -357,7 +365,9 @@ export function pairTwins(
     .map((row, index) => ({ position: row.position, index }))
     .filter(({ index }) => !out.has(index));
   unpaired.sort((a, b) => b.position - a.position);
-  const leftover = stored.map((twin) => twin.ordinal).filter((ordinal) => free.has(ordinal));
+  const leftover = stored
+    .filter((twin) => twin.active && free.has(twin.ordinal))
+    .map((twin) => twin.ordinal);
   leftover.sort((a, b) => a - b);
   let next = Math.max(0, ...stored.map((twin) => twin.ordinal));
   for (const { index } of unpaired) {
