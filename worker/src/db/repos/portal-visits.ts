@@ -38,13 +38,25 @@ start of each visit that was *not* returned, so exactly those rows are opened.
 */
 
 import { blindCsn, blinderFor } from "../blind.ts";
-import { BATCH_CHUNK, all, batch, chunk, run } from "../client.ts";
+import { all, batch, run } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
+
+import {
+  PORTAL_VISIT_TYPE,
+  changeCounts,
+  decideChanges,
+  entryKey,
+  isCurrentDigest,
+  makeItemChangesRepo,
+  packGroups,
+  statusCode,
+} from "./item-changes.ts";
 
 import type { PortalVisit } from "../../ehr/mychart/index.ts";
 import type { Blinder } from "../blind.ts";
 import type { Ctx } from "../client.ts";
-import type { PortalVisitRow, PortalVisitState } from "../rows.ts";
+import type { ItemRegistryRow, PortalVisitRow, PortalVisitState } from "../rows.ts";
+import type { Decision, Observation } from "./item-changes.ts";
 
 /** How long a visit is kept after it happens (or after it was last seen, if later). */
 const PORTAL_VISIT_RETENTION_SECONDS = 365 * 24 * 3600;
@@ -85,12 +97,30 @@ export interface StoredPortalVisit {
   /** When a future visit first stopped being returned. Null while `active`. */
   missingSince: number | null;
   fetchedAt: number;
+  /** The stored (blinded) visit number: the change registry's key. Never returned by a tool. */
+  key: string;
+  /** From the change registry: null first-seen means "there before tracking began". */
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
 }
+
+/** A visit row with its registry stamps, as the listings read it. */
+type StampedRow = PortalVisitRow & Pick<ItemRegistryRow, "first_seen_at" | "last_changed_at">;
+
+/** The listings' query: every live visit, with the registry's stamps. */
+const STAMPED_SELECT = `SELECT v.*, r.first_seen_at, r.last_changed_at
+   FROM portal_visits v
+   LEFT JOIN item_registry r
+     ON r.health_system_id = v.health_system_id
+    AND r.item_type = 'portal_visit'
+    AND r.item_key = v.csn`;
 
 export interface RecordVisitsReport {
   written: number;
   unchanged: number;
   missing: number;
+  /** Change events recorded (`item_changes`). */
+  changes: number;
 }
 
 export interface RecordVisitsOptions {
@@ -120,6 +150,7 @@ function byStart(a: StoredPortalVisit, b: StoredPortalVisit): number {
 
 export function makePortalVisitsRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
+  const changes = makeItemChangesRepo(ctx);
 
   const openPayload = async (
     row: Pick<PortalVisitRow, "health_system_id" | "csn" | "payload_enc">,
@@ -128,7 +159,7 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       await open(ctx.env, row.payload_enc, portalVisitAad(row.health_system_id, row.csn)),
     ) as PortalVisit;
 
-  const decode = async (row: PortalVisitRow): Promise<StoredPortalVisit> => {
+  const decode = async (row: StampedRow): Promise<StoredPortalVisit> => {
     const visit = await openPayload(row);
     return {
       healthSystemId: row.health_system_id,
@@ -137,6 +168,9 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       state: row.state,
       missingSince: row.missing_since,
       fetchedAt: row.fetched_at,
+      key: row.csn,
+      firstSeenAt: row.first_seen_at,
+      lastChangedAt: row.last_changed_at,
     };
   };
 
@@ -171,17 +205,22 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       options: RecordVisitsOptions,
     ): Promise<RecordVisitsReport> {
       const now = ctx.now();
-      const report: RecordVisitsReport = { written: 0, unchanged: 0, missing: 0 };
-      const known = await all<
-        Pick<PortalVisitRow, "health_system_id" | "csn" | "content_hash" | "state" | "payload_enc">
-      >(
+      const report: RecordVisitsReport = { written: 0, unchanged: 0, missing: 0, changes: 0 };
+      // One read round trip: the change registry rides with the known rows.
+      const [rows = [], registry = [], tracking = []] = await batch<unknown>(ctx.db, [
         ctx.db
           .prepare(
             `SELECT health_system_id, csn, content_hash, state, payload_enc FROM portal_visits
               WHERE health_system_id = ?`,
           )
           .bind(healthSystemId),
-      );
+        ...changes.stateStatements(healthSystemId, [PORTAL_VISIT_TYPE]),
+      ]);
+      const known = rows as Pick<
+        PortalVisitRow,
+        "health_system_id" | "csn" | "content_hash" | "state" | "payload_enc"
+      >[];
+      const state = changes.parseState(registry, tracking);
       const existing = new Map(known.map((row) => [row.csn, row]));
 
       // One row per CSN, the last sighting winning: a visit can in principle sit in
@@ -191,7 +230,8 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       for (const visit of visits)
         byCsn.set(await blindCsn(blinder, healthSystemId, visit.csn), visit);
 
-      const statements: D1PreparedStatement[] = [];
+      const items: { key: string; statements: D1PreparedStatement[] }[] = [];
+      const observations: Observation[] = [];
       for (const [storedCsn, visit] of byCsn) {
         const start = startSeconds(visit);
         if (start === null) continue;
@@ -199,17 +239,38 @@ export function makePortalVisitsRepo(ctx: Ctx) {
         const plaintext = JSON.stringify(visit);
         const hash = await portalVisitDigest(blinder, healthSystemId, plaintext);
         const prior = existing.get(storedCsn);
+        const sourceUnchanged = prior?.content_hash === hash;
+        const registered = state.entries.get(entryKey(PORTAL_VISIT_TYPE, storedCsn));
+        // The digest is the parsed visit itself (not the served view, which
+        // depends on the other visits' directions): skipped when the stored
+        // copy and the registry already agree.
+        if (!(
+          sourceUnchanged &&
+          prior.state === "active" &&
+          isCurrentDigest(registered?.digest ?? null)
+        )) {
+          observations.push({
+            type: PORTAL_VISIT_TYPE,
+            key: storedCsn,
+            status: statusCode(visit.status),
+            digest: await changes.digest(plaintext),
+            reappeared: prior?.state === "missing",
+          });
+        }
 
-        if (prior?.content_hash === hash && prior.state === "active") {
+        if (sourceUnchanged && prior.state === "active") {
           report.unchanged += 1;
-          statements.push(
-            ctx.db
-              .prepare(
-                `UPDATE portal_visits SET fetched_at = ?, expires_at = ?
-                  WHERE health_system_id = ? AND csn = ?`,
-              )
-              .bind(now, expiresAt, healthSystemId, storedCsn),
-          );
+          items.push({
+            key: storedCsn,
+            statements: [
+              ctx.db
+                .prepare(
+                  `UPDATE portal_visits SET fetched_at = ?, expires_at = ?
+                    WHERE health_system_id = ? AND csn = ?`,
+                )
+                .bind(now, expiresAt, healthSystemId, storedCsn),
+            ],
+          });
           continue;
         }
 
@@ -219,26 +280,30 @@ export function makePortalVisitsRepo(ctx: Ctx) {
           plaintext,
           portalVisitAad(healthSystemId, storedCsn),
         );
-        statements.push(
-          ctx.db
-            .prepare(
-              `INSERT INTO portal_visits
-                 (health_system_id, csn, payload_enc, content_hash, status, state,
-                  missing_since, fetched_at, expires_at)
-               VALUES (?, ?, ?, ?, ?, 'active', NULL, ?, ?)
-               ON CONFLICT (health_system_id, csn) DO UPDATE SET
-                 payload_enc = excluded.payload_enc,
-                 content_hash = excluded.content_hash,
-                 status = excluded.status,
-                 state = 'active',
-                 missing_since = NULL,
-                 fetched_at = excluded.fetched_at,
-                 expires_at = excluded.expires_at`,
-            )
-            .bind(healthSystemId, storedCsn, payloadEnc, hash, visit.status, now, expiresAt),
-        );
+        items.push({
+          key: storedCsn,
+          statements: [
+            ctx.db
+              .prepare(
+                `INSERT INTO portal_visits
+                   (health_system_id, csn, payload_enc, content_hash, status, state,
+                    missing_since, fetched_at, expires_at)
+                 VALUES (?, ?, ?, ?, ?, 'active', NULL, ?, ?)
+                 ON CONFLICT (health_system_id, csn) DO UPDATE SET
+                   payload_enc = excluded.payload_enc,
+                   content_hash = excluded.content_hash,
+                   status = excluded.status,
+                   state = 'active',
+                   missing_since = NULL,
+                   fetched_at = excluded.fetched_at,
+                   expires_at = excluded.expires_at`,
+              )
+              .bind(healthSystemId, storedCsn, payloadEnc, hash, visit.status, now, expiresAt),
+          ],
+        });
       }
 
+      const removals: { type: string; key: string }[] = [];
       if (options.complete) {
         const gone = await stillAhead(
           known.filter((row) => !byCsn.has(row.csn) && row.state === "active"),
@@ -246,27 +311,51 @@ export function makePortalVisitsRepo(ctx: Ctx) {
         );
         report.missing += gone.length;
         for (const storedCsn of gone) {
-          statements.push(
-            ctx.db
-              .prepare(
-                `UPDATE portal_visits SET state = 'missing', missing_since = ?
-                  WHERE health_system_id = ? AND csn = ?`,
-              )
-              .bind(now, healthSystemId, storedCsn),
-          );
+          removals.push({ type: PORTAL_VISIT_TYPE, key: storedCsn });
+          items.push({
+            key: storedCsn,
+            statements: [
+              ctx.db
+                .prepare(
+                  `UPDATE portal_visits SET state = 'missing', missing_since = ?
+                    WHERE health_system_id = ? AND csn = ?`,
+                )
+                .bind(now, healthSystemId, storedCsn),
+            ],
+          });
         }
       }
 
-      for (const page of chunk(statements, BATCH_CHUNK)) await batch(ctx.db, page);
-      ctx.log.info("portal_visits.recorded", { healthSystemId, ...report });
+      // Each visit's registry and log rows go in the same batch as its own
+      // write; the tracking row, which ends a baseline, goes last. One call is
+      // one whole read of the visit list, so it may end the baseline itself.
+      const decided = decideChanges(state, observations, removals);
+      const counts = changeCounts(decided);
+      report.changes = counts.changes;
+      const decisions = new Map<string, Decision>(decided.map((d) => [d.key, d]));
+      const groups = items.map(({ key, statements }) => {
+        const decision = decisions.get(key);
+        return decision === undefined
+          ? statements
+          : [...statements, ...changes.statementsFor(healthSystemId, decision, now)];
+      });
+      if (!state.tracked.has(PORTAL_VISIT_TYPE)) {
+        groups.push([changes.trackingStatement(healthSystemId, PORTAL_VISIT_TYPE, now)]);
+      }
+      for (const page of packGroups(groups)) await batch(ctx.db, page);
+      ctx.log.info("portal_visits.recorded", {
+        healthSystemId,
+        ...report,
+        registered: counts.registered,
+      });
       return report;
     },
 
     /** Every live visit for one health system, earliest first. */
     async list(healthSystemId: string): Promise<StoredPortalVisit[]> {
-      const rows = await all<PortalVisitRow>(
+      const rows = await all<StampedRow>(
         ctx.db
-          .prepare(`SELECT * FROM portal_visits WHERE health_system_id = ? AND expires_at > ?`)
+          .prepare(`${STAMPED_SELECT} WHERE v.health_system_id = ? AND v.expires_at > ?`)
           .bind(healthSystemId, ctx.now()),
       );
       const decoded = await Promise.all(rows.map((row) => decode(row)));
@@ -282,9 +371,9 @@ export function makePortalVisitsRepo(ctx: Ctx) {
     already covers (`worker/src/sync/portal-dedupe.ts`).
     */
     async listExcept(healthSystemId: string): Promise<StoredPortalVisit[]> {
-      const rows = await all<PortalVisitRow>(
+      const rows = await all<StampedRow>(
         ctx.db
-          .prepare(`SELECT * FROM portal_visits WHERE health_system_id <> ? AND expires_at > ?`)
+          .prepare(`${STAMPED_SELECT} WHERE v.health_system_id <> ? AND v.expires_at > ?`)
           .bind(healthSystemId, ctx.now()),
       );
       const decoded = await Promise.all(rows.map((row) => decode(row)));

@@ -15,7 +15,13 @@ export const MCP_INSTRUCTIONS =
   "schedule, so do not call sync_health_systems before a read as a matter of " +
   "course or in a loop: call it only when the person asks for a refresh or " +
   "`coverage` shows that what they need is stale or failed, and read its " +
-  "description first. Start with get_health_summary. For 'what conditions do I have', " +
+  "description first. Start with get_health_summary. For 'what is new or changed " +
+  "since my last look', use get_changes with `since` (or the `cursor` its last " +
+  "answer gave): it filters on when the sync DETECTED a change, never on clinical " +
+  "dates, so an old result that first appeared today is today's change; every " +
+  "item also carries `firstSeenAt` and `lastChangedAt`, and a " +
+  "`changes_window_gap` warning means a source could not be checked for that " +
+  "window. For 'what conditions do I have', " +
   'use get_conditions with category ["problem-list-item"] or collapse: true. ' +
   "Patient-portal secure messages (inbox conversations with a care team, and " +
   "the letters and notices the portal sends) come from get_messages, one item " +

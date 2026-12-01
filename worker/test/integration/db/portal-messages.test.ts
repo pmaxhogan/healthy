@@ -70,7 +70,13 @@ describe("portal_messages.record", () => {
 
     const report = await repos.portalMessages.record(healthSystemId, [thread()], COMPLETE);
 
-    expect(report).toStrictEqual({ written: 2, unchanged: 0, missing: 0, attachments: [] });
+    expect(report).toStrictEqual({
+      written: 2,
+      unchanged: 0,
+      missing: 0,
+      changes: 0,
+      attachments: [],
+    });
     const rows = await repos.ctx.db
       .prepare("SELECT * FROM portal_messages WHERE health_system_id = ?")
       .bind(healthSystemId)
@@ -132,7 +138,13 @@ describe("portal_messages.record", () => {
 
     time.advance(3600);
     const again = await repos.portalMessages.record(healthSystemId, [thread()], COMPLETE);
-    expect(again).toStrictEqual({ written: 0, unchanged: 2, missing: 0, attachments: [] });
+    expect(again).toStrictEqual({
+      written: 0,
+      unchanged: 2,
+      missing: 0,
+      changes: 0,
+      attachments: [],
+    });
     expect(await rawColumn("portal_messages", "payload_enc", "1 = 1 ORDER BY message_key")).toBe(
       before,
     );
@@ -143,7 +155,13 @@ describe("portal_messages.record", () => {
       [thread({ folder: "archive" })],
       COMPLETE,
     );
-    expect(moved).toStrictEqual({ written: 2, unchanged: 0, missing: 0, attachments: [] });
+    expect(moved).toStrictEqual({
+      written: 2,
+      unchanged: 0,
+      missing: 0,
+      changes: 0,
+      attachments: [],
+    });
     const stored = await repos.portalMessages.list(healthSystemId);
     expect(stored.every((row) => row.thread.folder === "archive")).toBe(true);
   });
@@ -266,6 +284,8 @@ describe("portal_message_sync", () => {
         gapsUnreadable: false,
         threads: 3,
         messages: 7,
+        // Nothing was recorded, so this Message Center has no tracking row yet.
+        trackingSince: null,
       },
     ]);
   });

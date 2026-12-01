@@ -46,7 +46,9 @@ import {
 } from "../sync/message-dedupe.ts";
 
 import { withinWindow } from "./collect.ts";
+import { trackingOf } from "./coverage.ts";
 import { partsOf } from "./message-gaps.ts";
+import { stampFields } from "./stamps.ts";
 
 import type { MessageAuthorRole, MessageFolder } from "../ehr/mychart/index.ts";
 import type { RawEntry } from "../policy/filter.ts";
@@ -136,6 +138,7 @@ function messageItem(healthSystem: HealthSystemInfo, record: PortalMessageRecord
     ...(record.missing && { noLongerListed: true }),
     healthSystem: healthSystem.displayName,
     healthSystemId: healthSystem.id,
+    ...stampFields(record.stamps),
   };
 }
 
@@ -257,6 +260,15 @@ type MessageCoverageFields = Pick<
 >;
 
 function coverageStatus(
+  healthSystem: HealthSystemInfo,
+  sync: PortalMessageSyncEntry | undefined,
+  now: number,
+): MessageCoverageFields & Pick<CoverageEntry, "trackingSince"> {
+  const base = baseCoverageStatus(healthSystem, sync, now);
+  return sync === undefined ? base : { ...base, ...trackingOf(sync.trackingSince) };
+}
+
+function baseCoverageStatus(
   healthSystem: HealthSystemInfo,
   sync: PortalMessageSyncEntry | undefined,
   now: number,

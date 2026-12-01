@@ -14,6 +14,7 @@ import the policy filter).
 */
 
 import { registerAppointmentTools } from "./appointments.ts";
+import { registerChangesTool } from "./changes.ts";
 import { registerClinicalTools } from "./clinical.ts";
 import { registerDocumentTools } from "./documents.ts";
 import { registerGoogleHealthTools } from "./google-health.ts";
@@ -35,6 +36,7 @@ export { TOOL_NAMES } from "../tool-names.ts";
 
 export function registerTools(server: McpServer, deps: ToolDeps): void {
   registerSummaryTool(server, deps);
+  registerChangesTool(server, deps);
   registerHealthSystemTools(server, deps);
   registerSyncTool(server, deps);
   registerAppointmentTools(server, deps);

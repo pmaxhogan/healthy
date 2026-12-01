@@ -872,6 +872,10 @@ export function syncBlinder(): Blinder {
 
 /** Every table, child before parent so the deletes never trip a foreign key. */
 const TABLES = [
+  // The change registry (0023): children of health_systems, never purged with the cache.
+  "item_changes",
+  "item_registry",
+  "item_tracking",
   "google_health_daily",
   "google_health_sync",
   "data_migrations",

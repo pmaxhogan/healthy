@@ -31,6 +31,8 @@ import type {
   CacheCount,
   CachedRow,
   DocumentTextRequest,
+  ChangeLogEntry,
+  ChangeTrackingEntry,
   DocumentTextResult,
   PortalMessageRecord,
   PortalMessageSyncEntry,
@@ -398,6 +400,10 @@ export interface FakeState {
   messageSync: PortalMessageSyncEntry[];
   counts: CacheCount[];
   syncStatus: SyncStatusEntry[];
+  /** The change log, oldest first. Empty unless a test adds some. */
+  changes: ChangeLogEntry[];
+  /** When change tracking began per (health system, item type). */
+  tracking: ChangeTrackingEntry[];
   document: DocumentTextResult;
   /** Every `documentText` request the tools made, in order. */
   documentRequests: DocumentTextRequest[];
@@ -479,6 +485,8 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
         warnings: [{ code: "4119", count: 1 }],
       },
     ],
+    changes: [],
+    tracking: [],
     document: overrides.document ?? {
       ok: true,
       documentId: "doc-1",
@@ -528,6 +536,8 @@ export function fakeDeps(state: FakeState): ToolDeps {
       resource,
       lastUpdated: null,
       fetchedAt: NOW,
+      // What the change registry would call it: `get_changes` joins on it.
+      key: `${resourceType}/${String((resource as { id?: unknown }).id)}`,
     }));
 
   return {
@@ -560,6 +570,16 @@ export function fakeDeps(state: FakeState): ToolDeps {
       Promise.resolve(state.attachmentContent.get(`${healthSystemId}:${attachmentId}`) ?? null),
     counts: () => Promise.resolve(state.counts),
     syncStatus: () => Promise.resolve(state.syncStatus),
+    changeLog: (query) => {
+      const entries = state.changes.filter((entry) =>
+        query.afterSeq === undefined
+          ? entry.at >= (query.sinceAt ?? 0)
+          : entry.seq > query.afterSeq,
+      );
+      const maxSeq = Math.max(0, ...state.changes.map((entry) => entry.seq));
+      return Promise.resolve({ entries, maxSeq });
+    },
+    changeTracking: () => Promise.resolve(state.tracking),
     timezone: () => Promise.resolve(state.hc.timezone),
     hc: fakeHcReads(state.hc),
     googleHealth: {

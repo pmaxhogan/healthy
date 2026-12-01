@@ -22,6 +22,8 @@ each item is still judged under its own health system's rules.
 Pure: no bindings, no I/O.
 */
 
+import { mergedStampFields } from "./stamps.ts";
+
 import type { ReshapeRow, Reshaped } from "./respond.ts";
 
 /** How many characters of the newest message a thread summary previews. */
@@ -206,6 +208,8 @@ function threadFields(group: Group): Json {
     noLongerListed: everyGone || undefined,
     healthSystem: own(latest, "healthSystem"),
     healthSystemId: own(latest, "healthSystemId"),
+    // The earliest message's first sighting, the latest change of any.
+    ...mergedStampFields(messages.map(({ item }) => item)),
   });
 }
 
@@ -234,6 +238,8 @@ function messageEntry(item: Json): Json {
     body: own(item, "body"),
     attachments: Object.hasOwn(item, "attachments") ? records(item, "attachments") : undefined,
     noLongerListed: own(item, "noLongerListed"),
+    firstSeenAt: own(item, "firstSeenAt"),
+    lastChangedAt: own(item, "lastChangedAt"),
   });
 }
 

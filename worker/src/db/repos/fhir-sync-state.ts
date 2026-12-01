@@ -10,8 +10,10 @@ type, and it has to survive every subsequent successful run.
 text can quote the request, and the request carries a patient id.
 */
 
-import { all, one, run } from "../client.ts";
+import { all, batch, one } from "../client.ts";
 import { parseJsonColumn, syncWarningsSchema } from "../schemas.ts";
+
+import { isTrackedType, makeItemChangesRepo } from "./item-changes.ts";
 
 import type { Ctx } from "../client.ts";
 import type { FhirSyncStateRow } from "../rows.ts";
@@ -24,6 +26,11 @@ export interface SyncState {
   lastOk: boolean;
   lastErrorCode: string | null;
   warnings: SyncWarning[];
+  /**
+  When change tracking began for this pair (`item_tracking`), or null while
+  it is in baseline mode. Only `list` reads it; the other readers leave it out.
+  */
+  trackingSince?: number | null;
 }
 
 interface RecordInput {
@@ -32,8 +39,9 @@ interface RecordInput {
   warnings?: readonly SyncWarning[];
 }
 
-function decode(row: FhirSyncStateRow): SyncState {
+function decode(row: FhirSyncStateRow & { tracking_since?: number | null }): SyncState {
   return {
+    ...(row.tracking_since !== undefined && { trackingSince: row.tracking_since }),
     healthSystemId: row.health_system_id,
     resourceType: row.resource_type,
     lastFullAt: row.last_full_at,
@@ -48,10 +56,23 @@ function decode(row: FhirSyncStateRow): SyncState {
 }
 
 export function makeFhirSyncStateRepo(ctx: Ctx) {
+  const changes = makeItemChangesRepo(ctx);
   return {
-    /** Record the outcome of one (health system, resource type) pass. */
+    /**
+    Record the outcome of one (health system, resource type) pass.
+
+    A successful pass of a tracked type also ends that pair's change-tracking
+    baseline (`item_tracking`), in the same commit: only a whole pass may, and
+    this is the one place that knows a whole pass succeeded -- including one
+    that found nothing, which never reaches `fhirCache.upsertMany`.
+    */
     async record(healthSystemId: string, resourceType: string, input: RecordInput): Promise<void> {
-      await run(
+      const now = ctx.now();
+      const tracking =
+        input.ok && isTrackedType(resourceType)
+          ? [changes.trackingStatement(healthSystemId, resourceType, now)]
+          : [];
+      await batch(ctx.db, [
         ctx.db
           .prepare(
             `INSERT INTO fhir_sync_state
@@ -66,12 +87,13 @@ export function makeFhirSyncStateRepo(ctx: Ctx) {
           .bind(
             healthSystemId,
             resourceType,
-            ctx.now(),
+            now,
             input.ok ? 1 : 0,
             input.errorCode ?? null,
             JSON.stringify(input.warnings ?? []),
           ),
-      );
+        ...tracking,
+      ]);
     },
 
     async get(healthSystemId: string, resourceType: string): Promise<SyncState | null> {
@@ -94,10 +116,16 @@ export function makeFhirSyncStateRepo(ctx: Ctx) {
       return rows.map((row) => decode(row));
     },
 
-    /** Everything, for the admin overview. */
+    /** Everything, for the admin overview and the MCP's coverage, with `trackingSince`. */
     async list(): Promise<SyncState[]> {
-      const rows = await all<FhirSyncStateRow>(
-        ctx.db.prepare("SELECT * FROM fhir_sync_state ORDER BY health_system_id, resource_type"),
+      const rows = await all<FhirSyncStateRow & { tracking_since: number | null }>(
+        ctx.db.prepare(
+          `SELECT s.*, t.tracking_since
+             FROM fhir_sync_state s
+             LEFT JOIN item_tracking t
+               ON t.health_system_id = s.health_system_id AND t.item_type = s.resource_type
+            ORDER BY s.health_system_id, s.resource_type`,
+        ),
       );
       return rows.map((row) => decode(row));
     },

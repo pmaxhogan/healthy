@@ -518,3 +518,40 @@ export interface GoogleHealthExtent {
   firstDate: string;
   lastDate: string;
 }
+
+/** `item_registry`: one item of the record ever seen (migration 0023). No content. */
+export interface ItemRegistryRow {
+  health_system_id: string;
+  item_type: string;
+  /** The source table's own stored key: a keyed blind. */
+  item_key: string;
+  /** The thread a message belongs to (its `thread_key`); null for anything ungrouped. */
+  group_key: string | null;
+  /** A short code from a fixed vocabulary, or null. */
+  status: string | null;
+  /** `<revision>:<keyed digest>`, or null until a pass has taken it. */
+  change_digest: string | null;
+  /** Null: already there when tracking began for its (health system, type). */
+  first_seen_at: number | null;
+  last_changed_at: number | null;
+}
+
+/** `item_changes`: one detected change, append-only (migration 0023). */
+export interface ItemChangeRow {
+  seq: number;
+  /** When the sync detected it. Never a clinical date. */
+  at: number;
+  health_system_id: string;
+  item_type: string;
+  item_key: string;
+  kind: string;
+  status: string | null;
+  previous_status: string | null;
+}
+
+/** `item_tracking`: when change tracking began for one (health system, type). */
+export interface ItemTrackingRow {
+  health_system_id: string;
+  item_type: string;
+  tracking_since: number;
+}

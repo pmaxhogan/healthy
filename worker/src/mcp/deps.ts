@@ -83,8 +83,30 @@ export interface PortalAccountInfo {
   needsReauthSince: number | null;
 }
 
+/**
+When an item was first seen and last changed, from the change registry
+(`worker/src/db/repos/item-changes.ts`), in unix seconds. `firstSeenAt` null
+means the item was already there when tracking began for its (health system,
+type) -- coverage's `trackingSince` says when that was -- never "unknown".
+*/
+export interface ItemStamps {
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
+}
+
+/** What every stored item carries for the change registry. Never returned as such. */
+interface Registered {
+  /**
+  The item's stored key (a keyed blind): what `item_changes.item_key` names.
+  Only `get_changes` reads it, to find the item a change is about.
+  */
+  key?: string | undefined;
+  /** Absent only from readers that predate the registry (test fakes). */
+  stamps?: ItemStamps | undefined;
+}
+
 /** One row out of the FHIR read cache, with just the metadata a tool uses. */
-export interface CachedRow {
+export interface CachedRow extends Registered {
   resource: unknown;
   /** The organisation's own `meta.lastUpdated`, in unix seconds, if it gave one. */
   lastUpdated: number | null;
@@ -97,7 +119,7 @@ One visit the patient portal reported, as the portal pass last stored it.
 `missing` is the calendar's ghost rule: a visit that stopped being returned
 while it was still ahead. Treated as cancelled.
 */
-export interface PortalVisitRecord {
+export interface PortalVisitRecord extends Registered {
   visit: PortalVisit;
   missing: boolean;
   /** Unix seconds the portal pass last saw it. A stale copy loses cross-health system ties. */
@@ -112,7 +134,7 @@ content, the same for one message whichever portal it was read from;
 `fingerprint` is the content digest two portals' copies are matched on (see
 `worker/src/sync/message-dedupe.ts`). Never returned as such.
 */
-export interface PortalMessageRecord {
+export interface PortalMessageRecord extends Registered {
   threadId: string;
   messageId: string;
   fingerprint: string;
@@ -164,6 +186,8 @@ export interface PortalMessageSyncEntry {
   gaps: { folder: string; reason: string; count: number }[];
   /** True when the stored reasons could not be read: the read was partial and nothing more is known. */
   gapsUnreadable?: boolean;
+  /** When change tracking began for these messages; null in baseline. Absent: not known. */
+  trackingSince?: number | null | undefined;
 }
 
 /** Live row counts, for `get_health_summary` and the admin overview. */
@@ -181,6 +205,46 @@ export interface SyncStatusEntry {
   lastOk: boolean;
   lastErrorCode: string | null;
   warnings: SyncWarning[];
+  /**
+  Unix seconds change tracking began for this pair, null while it is in
+  baseline. Absent: the reader does not know (coverage then leaves it out).
+  */
+  trackingSince?: number | null | undefined;
+}
+
+/** Which part of the change log to read: after a seq (exclusive), or since a time (inclusive). */
+export interface ChangeLogQuery {
+  afterSeq?: number | undefined;
+  /** Unix seconds. */
+  sinceAt?: number | undefined;
+}
+
+/** One detected change. No content: keys, a fixed-vocabulary kind and status, times. */
+export interface ChangeLogEntry {
+  seq: number;
+  /** Unix seconds the sync detected it. */
+  at: number;
+  healthSystemId: string;
+  /** A FHIR resource type, `portal_message` or `portal_visit`. */
+  itemType: string;
+  /** The item's stored key: matches the `key` its reader reports. */
+  itemKey: string;
+  kind: string;
+  status: string | null;
+  previousStatus: string | null;
+}
+
+export interface ChangeLog {
+  entries: ChangeLogEntry[];
+  /** The log's highest seq when it was read (0 when empty). */
+  maxSeq: number;
+}
+
+export interface ChangeTrackingEntry {
+  healthSystemId: string;
+  itemType: string;
+  /** Unix seconds. */
+  trackingSince: number;
 }
 
 export interface DocumentTextRequest {
@@ -437,6 +501,14 @@ export interface ToolDeps {
   portalAttachmentContent(healthSystemId: string, attachmentId: string): Promise<Uint8Array | null>;
   counts(): Promise<CacheCount[]>;
   syncStatus(): Promise<SyncStatusEntry[]>;
+  /**
+  The change log (`item_changes`) after a cursor or since a detection time,
+  oldest first, with the log's highest seq read in the same snapshot. Only
+  `get_changes` reads it.
+  */
+  changeLog(query: ChangeLogQuery): Promise<ChangeLog>;
+  /** When change tracking began, per (health system, item type). */
+  changeTracking(): Promise<ChangeTrackingEntry[]>;
   /**
   The zone the owner's days are counted in: the sealed `timezone` setting,
   or UTC when none is stored. What a Health Connect tool buckets by unless

@@ -26,6 +26,7 @@ import { mapResolver, normalizeResource } from "../fhir/normalize/index.ts";
 import { isHealthSystemDenied } from "../policy/rules.ts";
 
 import { buildCoverage } from "./coverage.ts";
+import { stampFields } from "./stamps.ts";
 import { windowBound } from "./window.ts";
 
 import type { NormalizeCtx, NormalizedResource } from "../fhir/normalize/index.ts";
@@ -122,6 +123,11 @@ export interface Collected {
   /** The health systems actually read from, by id. For the audit row. */
   healthSystemIds: string[];
   /**
+  Each item's stored key in the cache (what the change registry names it by),
+  index-aligned with `items`. Only `get_changes` reads it; never returned.
+  */
+  keys: (string | undefined)[];
+  /**
   Per (health system, resource type) freshness for every type this call's
   specs covered -- see `worker/src/mcp/coverage.ts`. What lets a caller (or
   `respond`) tell an empty `items` apart from a sync gap.
@@ -192,6 +198,7 @@ function isResource(value: unknown): value is fhir4.FhirResource {
 interface Entry {
   item: TaggedItem;
   raw: RawEntry;
+  key: string | undefined;
   /** Sort key: the spec's date as ms, or {@link NO_DATE}. */
   order: number;
 }
@@ -255,8 +262,11 @@ function entriesFor(
     if (!inWindow(order, after, before)) continue;
     const projected = current.project ? current.project(normalized) : { ...normalized };
     out.push({
-      item: { ...projected, ...tags },
+      // The registry's stamps beside the tags: after `project`, so every
+      // projection carries them.
+      item: { ...projected, ...tags, ...stampFields(row.stamps) },
       raw: { ...tags, resource: row.resource },
+      key: row.key,
       order,
     });
   }
@@ -307,6 +317,7 @@ export async function collect(
     rawItems: options.raw === true ? entries.map((entry) => entry.raw) : [],
     sources: entries.map((entry) => entry.raw),
     healthSystemIds: healthSystems.map((healthSystem) => healthSystem.id),
+    keys: entries.map((entry) => entry.key),
     coverage,
   };
 }

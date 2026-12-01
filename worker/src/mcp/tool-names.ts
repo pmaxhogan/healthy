@@ -7,6 +7,8 @@ its per-tool field shapes by it without an import cycle through the tools.
 */
 export const TOOL_NAMES = [
   "get_health_summary",
+  // What is new or changed since a time: the daily assistant's first call.
+  "get_changes",
   "list_health_systems",
   "get_sync_status",
   // The one tool that acts: it asks the sync engine for a run.

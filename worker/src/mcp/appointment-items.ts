@@ -59,6 +59,7 @@ import { boilerplateOf } from "../sync/portal-directions.ts";
 import { portalVisitView } from "../sync/portal-mapping.ts";
 
 import { collect, spec, withinWindow } from "./collect.ts";
+import { mergedStampFields, stampFields } from "./stamps.ts";
 
 import type { RawEntry } from "../policy/filter.ts";
 import type { Sighting } from "../sync/portal-dedupe.ts";
@@ -122,6 +123,20 @@ export interface Appointments {
   healthSystemIds: string[];
   /** The tool's own notes, e.g. {@link PORTAL_RAW_WARNING}. */
   warnings: string[];
+  /**
+  Every stored item each answer was made from (a FHIR Encounter, a portal
+  visit, or both when one absorbed the other), index-aligned with `items`.
+  Only `get_changes` reads it; never returned.
+  */
+  origins: AppointmentOrigin[][];
+}
+
+/** One stored item behind an appointment: what the change registry names it by. */
+interface AppointmentOrigin {
+  /** `Encounter` or `portal_visit`. */
+  itemType: string;
+  healthSystemId: string;
+  key: string;
 }
 
 interface Entry {
@@ -133,6 +148,7 @@ interface Entry {
   portal: boolean;
   /** What both dedupes compare. See `worker/src/sync/portal-dedupe.ts`. */
   sighting: Sighting;
+  origins: AppointmentOrigin[];
 }
 
 function stringOf(item: TaggedItem, key: string): string | undefined {
@@ -186,13 +202,15 @@ async function fhirEntries(
   });
   return collected.items.map((item, index) => {
     const healthSystemId = stringOf(item, "healthSystemId") ?? "";
+    const key = collected.keys.at(index);
     return {
       item,
-      raw: collected.sources[index] ?? { healthSystem: "", healthSystemId, resource: {} },
+      raw: collected.sources.at(index) ?? { healthSystem: "", healthSystemId, resource: {} },
       healthSystemId,
       start: startOf(item),
       portal: false,
       sighting: sightingOf(item, healthSystemId, RANK_FHIR),
+      origins: key === undefined ? [] : [{ itemType: "Encounter", healthSystemId, key }],
     };
   });
 }
@@ -228,6 +246,7 @@ function portalEntry(
     firstParty: external !== true,
     ...(external === true && { via: healthSystem.id }),
     ...tags,
+    ...stampFields(record.stamps),
   };
   return {
     item,
@@ -240,6 +259,10 @@ function portalEntry(
       healthSystem.id,
       portalRank(external === true, record.fetchedAt, now),
     ),
+    origins:
+      record.key === undefined
+        ? []
+        : [{ itemType: "portal_visit", healthSystemId: healthSystem.id, key: record.key }],
   };
 }
 
@@ -263,7 +286,14 @@ function enrich(fhir: Entry, portal: Entry): void {
     additions.push([key, Reflect.get(portal.item, key)]);
   }
   const telehealth = fhir.item.telehealth === true || portal.item.telehealth === true;
-  fhir.item = { ...fhir.item, ...Object.fromEntries(additions), telehealth };
+  fhir.item = {
+    ...fhir.item,
+    ...Object.fromEntries(additions),
+    telehealth,
+    // A visit the portal listed before FHIR had it keeps the portal's first sighting.
+    ...mergedStampFields([fhir.item, portal.item]),
+  };
+  fhir.origins = [...fhir.origins, ...portal.origins];
 }
 
 /**
@@ -309,10 +339,12 @@ function collapseAcrossHealthSystems(entries: readonly Entry[]): Entry[] {
   });
   const kept: Entry[] = [];
   for (const entry of byPrecedence) {
-    const covered = kept.some((winner) =>
-      sameVisitAcrossHealthSystems(winner.sighting, entry.sighting),
+    const winner = kept.find((candidate) =>
+      sameVisitAcrossHealthSystems(candidate.sighting, entry.sighting),
     );
-    if (!covered) kept.push(entry);
+    if (winner === undefined) kept.push(entry);
+    // The answer stands for this sighting too: a change to it is a change to the answer.
+    else winner.origins = [...winner.origins, ...entry.origins];
   }
   return kept;
 }
@@ -383,5 +415,6 @@ export async function collectAppointments(
     sources: kept.map((entry) => (entry.portal ? undefined : entry.raw)),
     healthSystemIds: healthSystems.map((healthSystem) => healthSystem.id),
     warnings: raw && kept.some((entry) => entry.portal) ? [PORTAL_RAW_WARNING] : [],
+    origins: kept.map((entry) => entry.origins),
   };
 }

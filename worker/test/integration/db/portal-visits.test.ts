@@ -72,7 +72,7 @@ describe("portal_visits.record", () => {
 
     const report = await repos.portalVisits.record(healthSystemId, [visit("csn-1", DAY)], COMPLETE);
 
-    expect(report).toStrictEqual({ written: 1, unchanged: 0, missing: 0 });
+    expect(report).toStrictEqual({ written: 1, unchanged: 0, missing: 0, changes: 0 });
     const [stored] = await repos.portalVisits.list(healthSystemId);
     expect(stored).toStrictEqual({
       healthSystemId,
@@ -81,6 +81,10 @@ describe("portal_visits.record", () => {
       state: "active",
       missingSince: null,
       fetchedAt: T0,
+      key: await storedCsn(healthSystemId, "csn-1"),
+      // The first visit list a health system sends is its baseline: there before tracking.
+      firstSeenAt: null,
+      lastChangedAt: null,
     });
 
     const sealed = await rawColumn(
@@ -160,7 +164,7 @@ describe("portal_visits.record", () => {
       [visit("csn-1", 5 * DAY)],
       COMPLETE,
     );
-    expect(unchanged).toStrictEqual({ written: 0, unchanged: 1, missing: 0 });
+    expect(unchanged).toStrictEqual({ written: 0, unchanged: 1, missing: 0, changes: 0 });
     expect(await rawColumn("portal_visits", "payload_enc", "csn = ?", csn1)).toBe(before);
     const touched = await storedVisit(repos, healthSystemId, "csn-1");
     expect(touched?.fetchedAt).toBe(T0 + 3600);

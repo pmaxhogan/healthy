@@ -413,6 +413,29 @@ beforeAll(async () => {
       warnings: [],
     },
   ];
+  // Two changes the sync detected an hour ago: one arrival, one status change.
+  state.changes = [
+    {
+      seq: 1,
+      at: NOW - 3600,
+      healthSystemId: HEALTH_SYSTEM_A,
+      itemType: "Condition",
+      itemKey: "Condition/cond-1",
+      kind: "new",
+      status: "active",
+      previousStatus: null,
+    },
+    {
+      seq: 2,
+      at: NOW - 3500,
+      healthSystemId: HEALTH_SYSTEM_A,
+      itemType: "Condition",
+      itemKey: "Condition/cond-1",
+      kind: "status_changed",
+      status: "active",
+      previousStatus: "inactive",
+    },
+  ];
   world.client = await connectTools(fakeDeps(state));
 });
 
@@ -425,6 +448,7 @@ const HC_RANGE = {
 /** The arguments each example runs with, beyond `jq`. */
 const EXTRA_ARGS: Partial<Record<(typeof TOOL_NAMES)[number], Record<string, unknown>>> = {
   get_document_text: { healthSystem: NAME_A, id: "doc-1" },
+  get_changes: { since: new Date((NOW - 86_400) * 1000).toISOString() },
   // A dry run: the examples are about the rows, and nothing needs starting.
   sync_health_systems: { all: true, kind: "ordinary", dryRun: true },
   get_message_thread: { threadId: "thread-1" },

@@ -67,6 +67,19 @@ import type {
 } from "@shared/types.ts";
 import type * as fhir4 from "fhir/r4";
 
+/**
+Keys every item a record tool answers with carries from the change registry
+(`worker/src/mcp/stamps.ts`): detection times on this server, never clinical
+dates. Declared once and spread into each shape that carries them.
+*/
+const STAMPS = {
+  firstSeenAt: [
+    "string",
+    "When the sync first saw it; null: already there when change tracking began",
+  ],
+  lastChangedAt: ["string", "When the sync last detected a change to it; null: none yet"],
+} as const;
+
 // --- the spec mini-language --------------------------------------------------
 //
 // A field is `"Type"` or `"Type[]"` (an array of Type), optionally with a
@@ -613,6 +626,7 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     body: ["string", "The message's full text"],
     attachments: ["N.MessageAttachment[]", "Attached files"],
     noLongerListed: ["boolean", "True when the portal stopped listing it"],
+    ...STAMPS,
   },
   "HC.BpReading": {
     id: "string",
@@ -1209,6 +1223,7 @@ const N_BASE = {
   id: ["string", "The record's id at the health system"],
   ...TAGS,
   lastUpdated: ["string", "When the health system last changed it"],
+  ...STAMPS,
 } as const;
 
 const N_ENCOUNTER = {
@@ -1234,6 +1249,7 @@ const APPOINTMENT_EXTRAS = {
   source: ["string", "fhir or portal: where this visit was read from"],
   firstParty: ["boolean", "False when another organisation's portal listed it"],
   via: ["string", "The health system whose portal listed it second-hand"],
+  ...STAMPS,
 } as const;
 
 const N_APPOINTMENT = {
@@ -1505,6 +1521,7 @@ const CONDITION_GROUP = {
   occurrences: ["integer", "How many rows it was collapsed from"],
   ids: ["string[]", "The rows' Condition ids"],
   encounterIds: ["string[]", "The visits it was recorded at"],
+  ...STAMPS,
 } as const;
 
 const CONDITION_GROUP_SHAPE = "view:ConditionGroup";
@@ -1549,6 +1566,7 @@ const MESSAGE = {
   via: ["string", "The health system whose portal showed it second-hand"],
   noLongerListed: ["boolean", "True when the portal stopped listing it"],
   ...TAGS,
+  ...STAMPS,
 } as const;
 
 const MESSAGE_SHAPE = "view:Message";
@@ -1580,6 +1598,11 @@ const THREAD_BASE = {
   via: ["string", "The health system whose portal showed it second-hand"],
   noLongerListed: ["boolean", "True when the portal stopped listing every message in it"],
   ...TAGS,
+  firstSeenAt: [
+    "string",
+    "When the sync first saw its earliest message; null: already there when tracking began",
+  ],
+  lastChangedAt: ["string", "When the sync last detected a change to any of its messages"],
 } as const;
 
 /** One conversation in `get_messages`' list. */
@@ -1709,6 +1732,32 @@ const MESSAGE_REFRESH_ROW = {
   nextAllowedAt: ["string", "When the next refresh may be asked for, when none is left"],
   capacity: "integer",
   refillSeconds: "integer",
+} as const;
+
+/**
+One change `get_changes` reports (`worker/src/mcp/changes.ts`). Built from the
+change log and the item's own policy-filtered item, so a rule on the item's
+own fields reaches its `label`, `status` and ids through that item; a rule
+here reaches the change itself.
+*/
+const CHANGE_ROW = {
+  changeId: ["string", "The change's own id, stable"],
+  type: ["string", "A FHIR resource type, portal_message or portal_visit"],
+  resourceType: ["string", "The resource type the item is served as"],
+  id: ["string", "The item's id, as `tool` takes it"],
+  threadId: ["string", "For a message: its conversation's id"],
+  ...TAGS,
+  label: ["string", "A short label from the item: its code text, subject or visit type"],
+  kind: [
+    "string",
+    "new, new_thread, new_message, status_changed, updated, now_unread, no_longer_listed or reappeared",
+  ],
+  status: ["string", "The item's status after the change"],
+  previousStatus: ["string", "Its status before"],
+  at: ["string", "When the sync detected the change (never a clinical date)"],
+  ...STAMPS,
+  tool: ["string", "The tool that returns the item in full"],
+  found: ["boolean", "False when the item is no longer stored"],
 } as const;
 
 const RESOURCE_SYNC_ROW = {
@@ -2340,6 +2389,13 @@ const SHAPES: readonly ShapeDef[] = [
     fields: HEALTH_SYSTEM_ROW,
   },
   {
+    id: "system:change",
+    label: "Change row",
+    resourceType: null,
+    vocabulary: "normalized",
+    fields: CHANGE_ROW,
+  },
+  {
     id: "system:resource_sync",
     label: "Resource sync row",
     resourceType: null,
@@ -2421,6 +2477,7 @@ const TOOL_SHAPES = {
     "normalized:Observation",
     "hc:summary",
   ],
+  get_changes: ["system:change"],
   list_health_systems: ["system:health_system"],
   get_sync_status: [
     "system:health_system",

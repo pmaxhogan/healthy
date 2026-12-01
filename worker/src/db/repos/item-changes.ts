@@ -1,0 +1,296 @@
+/**
+The change registry: when each item of the record was first seen, how it has
+changed since, and the append-only log `get_changes` answers from.
+
+Three tables (migration 0023), none of them holding anything clinical:
+
+  - `item_registry`: one row per item ever seen, keyed by the SOURCE table's own
+    stored key (a keyed blind), with its last status code, its change digest,
+    and its first-seen and last-changed times.
+  - `item_changes`: one row per change detected, with `seq` (the cursor) and
+    `at` (the server's detection time -- never a clinical date).
+  - `item_tracking`: per (health system, type), when tracking began.
+
+### Written with the source, never apart from it
+
+Nothing here commits on its own. A source repo (`fhir-cache.ts` `upsertMany`,
+`portal-messages.ts` and `portal-visits.ts` `record`) reads the registry in the
+SAME read batch as its own known-rows query ({@link makeItemChangesRepo}
+`stateStatements`), decides with {@link decideChanges}, and puts the registry
+and log statements for an item in the same `db.batch` -- the same group of
+statements -- as that item's own upsert ({@link packGroups} never splits a
+group). So an item and the record of its change commit together, and a
+replayed pass finds the registry already moved and emits nothing twice.
+
+The registry is never purged with the cache: a resource the cache dropped
+after an eight-day outage, or after a disconnect, is still registered, so its
+return is not "new". Only deleting the health system removes it.
+
+### Baseline
+
+A (health system, type) with no `item_tracking` row is in baseline mode. Its
+next successful pass registers what it sees with `first_seen_at` NULL and
+emits nothing; the tracking row is then written by whatever knows that a
+WHOLE pass succeeded -- `fhirSyncState.record(ok)` for a FHIR type (the hourly
+calendar sync's partial Encounter window must never end a baseline), the
+record call itself for a portal type, whose one call is one whole read. A
+registry status or digest that is NULL (seeded by the migration) is filled
+silently, as is a digest taken under an older {@link CHANGE_DIGEST_REVISION}.
+
+### Kinds
+
+One event per item per pass, by this precedence:
+
+  1. `new` (`new_thread` / `new_message` for a grouped type: a new key in a
+     known group is a new message, the first new key of an unknown group a new
+     thread, and the rest of that thread's messages are registered silently);
+  2. `reappeared`: the source had it flagged missing and it is listed again;
+  3. `status_changed` (or, for an `unread` type, `now_unread` when a read item
+     is unread again; unread -> read is recorded silently);
+  4. `updated`: the digest moved under the same revision.
+
+`no_longer_listed` comes from the source's own missing rule, passed in as a
+removal.
+
+### Adding a type
+
+Add one line to {@link ITEM_TYPES}, then in the type's own repo `record`:
+include `stateStatements(hs, [type])` in its read batch, `parseState` the
+results, build one {@link Observation} per item (status through
+{@link statusCode}, digest through `digest()`), `decideChanges`, push
+`statementsFor` beside each item's own upsert, and `trackingStatement` LAST
+when `!state.tracked.has(type)`. Then teach `worker/src/mcp/changes.ts` how to
+find the item `get_changes` names (a resolver beside the existing ones).
+*/
+
+import { blinderFor } from "../blind.ts";
+import { packGroups as packGroupsOf, parseState } from "../change-decisions.ts";
+import { BATCH_CHUNK, all, batch } from "../client.ts";
+import { CHANGE_DIGEST_REVISION } from "../item-vocabulary.ts";
+
+import type { Decision, RegistryState } from "../change-decisions.ts";
+import type { Ctx } from "../client.ts";
+import type { ItemChangeRow, ItemTrackingRow } from "../rows.ts";
+
+export { statusCode } from "../../fhir/change-facts.ts";
+
+export { PORTAL_MESSAGE_TYPE, PORTAL_VISIT_TYPE, isTrackedType } from "../item-vocabulary.ts";
+export { changeCounts, decideChanges, entryKey, isCurrentDigest } from "../change-decisions.ts";
+export type { Decision, Observation, RegistryState } from "../change-decisions.ts";
+
+/** {@link packGroupsOf} at the batch size every repo uses. */
+export function packGroups(
+  groups: readonly (readonly D1PreparedStatement[])[],
+): D1PreparedStatement[][] {
+  return packGroupsOf(groups, BATCH_CHUNK);
+}
+
+/** One log row, as `get_changes` reads it. */
+export interface ItemChange {
+  seq: number;
+  at: number;
+  healthSystemId: string;
+  itemType: string;
+  itemKey: string;
+  kind: string;
+  status: string | null;
+  previousStatus: string | null;
+}
+
+/** When tracking began for one (health system, type). */
+export interface ItemTracking {
+  healthSystemId: string;
+  itemType: string;
+  trackingSince: number;
+}
+
+export interface ChangeLogQuery {
+  /** Exclusive: rows after this seq. Takes precedence over `sinceAt`. */
+  afterSeq?: number | undefined;
+  /** Inclusive: rows detected at or after this unix second. */
+  sinceAt?: number | undefined;
+}
+
+export interface ChangeLog {
+  rows: ItemChange[];
+  /** The highest seq in the whole log when it was read (0 when empty): read in the same snapshot. */
+  maxSeq: number;
+}
+
+function changeOfRow(row: ItemChangeRow): ItemChange {
+  return {
+    seq: row.seq,
+    at: row.at,
+    healthSystemId: row.health_system_id,
+    itemType: row.item_type,
+    itemKey: row.item_key,
+    kind: row.kind,
+    status: row.status,
+    previousStatus: row.previous_status,
+  };
+}
+
+export function makeItemChangesRepo(ctx: Ctx) {
+  const blinder = blinderFor(ctx.env);
+
+  /**
+  The two reads one pass needs, for the caller's own read batch (one round
+  trip with its known-rows query): the registry rows of these types, and
+  which of them are tracked.
+  */
+  const stateStatements = (
+    healthSystemId: string,
+    types: readonly string[],
+  ): D1PreparedStatement[] => {
+    const marks = types.map(() => "?").join(", ");
+    return [
+      ctx.db
+        .prepare(
+          `SELECT item_type, item_key, group_key, status, change_digest FROM item_registry
+            WHERE health_system_id = ? AND item_type IN (${marks})`,
+        )
+        .bind(healthSystemId, ...types),
+      ctx.db
+        .prepare(
+          `SELECT item_type FROM item_tracking WHERE health_system_id = ? AND item_type IN (${marks})`,
+        )
+        .bind(healthSystemId, ...types),
+    ];
+  };
+
+  return {
+    stateStatements,
+    parseState,
+
+    /** Read the state on its own: one round trip. */
+    async readState(healthSystemId: string, types: readonly string[]): Promise<RegistryState> {
+      const [registry = [], tracking = []] = await batch<unknown>(
+        ctx.db,
+        stateStatements(healthSystemId, types),
+      );
+      return parseState(registry, tracking);
+    },
+
+    /** The stored digest of a digest input: keyed, prefixed with the revision. */
+    async digest(input: string): Promise<string> {
+      const value = await blinder.digest("item_registry.change_digest", input);
+      return `${String(CHANGE_DIGEST_REVISION)}:${value}`;
+    },
+
+    /** The registry and log statements one decision needs. Put them beside the item's own. */
+    statementsFor(healthSystemId: string, decision: Decision, now: number): D1PreparedStatement[] {
+      const out: D1PreparedStatement[] = [];
+      const changedAt = decision.event === null ? null : now;
+      const { write } = decision;
+      if (write?.mode === "upsert") {
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO item_registry
+                 (health_system_id, item_type, item_key, group_key, status, change_digest,
+                  first_seen_at, last_changed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (health_system_id, item_type, item_key) DO UPDATE SET
+                 group_key = excluded.group_key,
+                 status = excluded.status,
+                 change_digest = excluded.change_digest,
+                 last_changed_at = COALESCE(excluded.last_changed_at, item_registry.last_changed_at)`,
+            )
+            .bind(
+              healthSystemId,
+              decision.type,
+              decision.key,
+              write.group,
+              write.status,
+              write.digest,
+              write.firstSeen ? now : null,
+              changedAt,
+            ),
+        );
+      } else if (write?.mode === "touch") {
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO item_registry
+                 (health_system_id, item_type, item_key, group_key, status, change_digest,
+                  first_seen_at, last_changed_at)
+               VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)
+               ON CONFLICT (health_system_id, item_type, item_key) DO UPDATE SET
+                 last_changed_at = COALESCE(excluded.last_changed_at, item_registry.last_changed_at)`,
+            )
+            .bind(healthSystemId, decision.type, decision.key, write.group, changedAt),
+        );
+      }
+      if (decision.event !== null) {
+        out.push(
+          ctx.db
+            .prepare(
+              `INSERT INTO item_changes
+                 (at, health_system_id, item_type, item_key, kind, status, previous_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              now,
+              healthSystemId,
+              decision.type,
+              decision.key,
+              decision.event.kind,
+              decision.event.status,
+              decision.event.previousStatus,
+            ),
+        );
+      }
+      return out;
+    },
+
+    /**
+    Begin tracking one (health system, type): its baseline is over. Idempotent.
+    Put it LAST in the batch of the pass that proved the baseline complete.
+    */
+    trackingStatement(healthSystemId: string, type: string, now: number): D1PreparedStatement {
+      return ctx.db
+        .prepare(
+          `INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(healthSystemId, type, now);
+    },
+
+    /**
+    The log after a cursor (or since a time), oldest first, with the log's
+    highest seq read in the same batch -- one snapshot, so a cursor built from
+    it never skips a row that committed between two reads.
+    */
+    async log(query: ChangeLogQuery): Promise<ChangeLog> {
+      const rows =
+        query.afterSeq === undefined
+          ? ctx.db
+              .prepare("SELECT * FROM item_changes WHERE at >= ? ORDER BY seq")
+              .bind(query.sinceAt ?? 0)
+          : ctx.db
+              .prepare("SELECT * FROM item_changes WHERE seq > ? ORDER BY seq")
+              .bind(query.afterSeq);
+      const [found = [], top = []] = await batch<unknown>(ctx.db, [
+        rows,
+        ctx.db.prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM item_changes"),
+      ]);
+      const [maxRow] = top as { max_seq: number }[];
+      return {
+        rows: (found as ItemChangeRow[]).map((row) => changeOfRow(row)),
+        maxSeq: maxRow?.max_seq ?? 0,
+      };
+    },
+
+    /** Every tracking row. */
+    async tracking(): Promise<ItemTracking[]> {
+      const rows = await all<ItemTrackingRow>(
+        ctx.db.prepare("SELECT * FROM item_tracking ORDER BY health_system_id, item_type"),
+      );
+      return rows.map((row) => ({
+        healthSystemId: row.health_system_id,
+        itemType: row.item_type,
+        trackingSince: row.tracking_since,
+      }));
+    },
+  };
+}

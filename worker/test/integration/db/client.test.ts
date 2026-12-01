@@ -167,6 +167,7 @@ describe("reposFor", () => {
         "googleHealth",
         "hcIngestQueue",
         "hcStatus",
+        "itemChanges",
         "loginAttempts",
         "mailInbox",
         "mcpAudit",

@@ -23,6 +23,7 @@ rows it was made from.
 import { z } from "zod";
 
 import { slug } from "./match.ts";
+import { mergedStampFields } from "./stamps.ts";
 
 import type { RawEntry } from "../policy/filter.ts";
 import type { ReshapeRow, Reshaped } from "./respond.ts";
@@ -337,6 +338,8 @@ function buildGroup(group: Building): ConditionGroup {
     occurrences: items.length,
     ids: valuesOf(items, "id"),
     encounterIds: distinct(valuesOf(items, "encounterId")),
+    // The earliest row's first sighting, the latest change of any row.
+    ...mergedStampFields(items),
   };
   const raw = group.rows.flatMap((row) => (row.raw === undefined ? [] : [row.raw]));
   return { item, raw };

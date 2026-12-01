@@ -23,13 +23,25 @@ resource, and bound to the health system, so the same document under two
 organisations does not link them.
 */
 
+import { fhirDigestInput, fhirStatus } from "../../fhir/change-facts.ts";
 import { blindResourceId, blinderFor } from "../blind.ts";
-import { BATCH_CHUNK, all, batch, chunk, one, run, ttlSeconds } from "../client.ts";
+import { all, batch, one, run, ttlSeconds } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
+
+import {
+  changeCounts,
+  decideChanges,
+  entryKey,
+  isCurrentDigest,
+  isTrackedType,
+  makeItemChangesRepo,
+  packGroups,
+} from "./item-changes.ts";
 
 import type { Blinder } from "../blind.ts";
 import type { Ctx } from "../client.ts";
-import type { FhirCacheRow } from "../rows.ts";
+import type { FhirCacheRow, ItemRegistryRow } from "../rows.ts";
+import type { Decision, Observation, RegistryState } from "./item-changes.ts";
 
 /** The little a cache write needs to know about a FHIR resource. */
 export interface CacheableResource {
@@ -48,7 +60,18 @@ export interface CachedResource {
   lastUpdated: number | null;
   fetchedAt: number;
   resource: unknown;
+  /** The stored (blinded) id: the change registry's key. Never returned by a tool. */
+  storedId: string;
+  /**
+  From the change registry: when the item was first seen (null: before
+  tracking began, or a type that is not tracked) and last changed.
+  */
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
 }
+
+/** A cache row with its registry stamps, as `listByType` reads it. */
+type StampedRow = FhirCacheRow & Pick<ItemRegistryRow, "first_seen_at" | "last_changed_at">;
 
 /**
 The AAD for one cached payload.
@@ -81,6 +104,8 @@ function payloadId(resource: unknown): string | null {
 export interface UpsertReport {
   written: number;
   unchanged: number;
+  /** Change events recorded (`item_changes`). */
+  changes: number;
 }
 
 export function makeFhirCacheRepo(ctx: Ctx) {
@@ -88,7 +113,9 @@ export function makeFhirCacheRepo(ctx: Ctx) {
   const blindId = (healthSystemId: string, resourceType: string, resourceId: string) =>
     blindResourceId(blinder, healthSystemId, resourceType, resourceId);
 
-  const decode = async (row: FhirCacheRow): Promise<CachedResource> => {
+  const changes = makeItemChangesRepo(ctx);
+
+  const decode = async (row: FhirCacheRow | StampedRow): Promise<CachedResource> => {
     const resource: unknown = JSON.parse(
       await open(
         ctx.env,
@@ -104,6 +131,31 @@ export function makeFhirCacheRepo(ctx: Ctx) {
       lastUpdated: row.last_updated,
       fetchedAt: row.fetched_at,
       resource,
+      storedId: row.resource_id,
+      firstSeenAt: "first_seen_at" in row ? row.first_seen_at : null,
+      lastChangedAt: "last_changed_at" in row ? row.last_changed_at : null,
+    };
+  };
+
+  /**
+  The change registry's view of one resource, or null when the registry
+  already knows everything this pass could tell it: the cached content is
+  unchanged and the registry holds a digest of the current revision.
+  */
+  const observe = async (
+    state: RegistryState,
+    resource: CacheableResource,
+    storedId: string,
+    sourceUnchanged: boolean,
+  ): Promise<Observation | null> => {
+    const prior = state.entries.get(entryKey(resource.resourceType, storedId));
+    if (sourceUnchanged && prior !== undefined && isCurrentDigest(prior.digest)) return null;
+    const input = fhirDigestInput(resource);
+    return {
+      type: resource.resourceType,
+      key: storedId,
+      status: fhirStatus(resource),
+      digest: input === null ? null : await changes.digest(input),
     };
   };
 
@@ -136,43 +188,60 @@ export function makeFhirCacheRepo(ctx: Ctx) {
       resources: readonly CacheableResource[],
       ttlMs: number,
     ): Promise<UpsertReport> {
-      if (resources.length === 0) return { written: 0, unchanged: 0 };
+      if (resources.length === 0) return { written: 0, unchanged: 0, changes: 0 };
       const fetchedAt = ctx.now();
       const expiresAt = fetchedAt + ttlSeconds(ttlMs);
-      const report: UpsertReport = { written: 0, unchanged: 0 };
+      const report: UpsertReport = { written: 0, unchanged: 0, changes: 0 };
 
-      const known = await all<Pick<FhirCacheRow, "resource_type" | "resource_id" | "content_hash">>(
+      // One read round trip, whatever is tracked: the change registry's rows
+      // ride in the same batch as the known-rows query.
+      const tracked = [
+        ...new Set(resources.map((resource) => resource.resourceType).filter(isTrackedType)),
+      ];
+      const [known = [], registry = [], tracking = []] = await batch<unknown>(ctx.db, [
         ctx.db
           .prepare(
             "SELECT resource_type, resource_id, content_hash FROM fhir_cache WHERE health_system_id = ?",
           )
           .bind(healthSystemId),
-      );
+        ...(tracked.length > 0 ? changes.stateStatements(healthSystemId, tracked) : []),
+      ]);
       const existing = new Map<string, string>();
-      for (const row of known) {
+      for (const row of known as Pick<
+        FhirCacheRow,
+        "resource_type" | "resource_id" | "content_hash"
+      >[]) {
         existing.set(`${row.resource_type}:${row.resource_id}`, row.content_hash);
       }
+      const state = changes.parseState(registry, tracking);
 
-      const statements: D1PreparedStatement[] = [];
+      const items: { source: D1PreparedStatement; type: string; storedId: string }[] = [];
+      const observations: Observation[] = [];
       for (const resource of resources) {
         const plaintext = JSON.stringify(resource);
         const hash = await fhirCacheDigest(blinder, healthSystemId, plaintext);
         const storedId = await blindId(healthSystemId, resource.resourceType, resource.id);
         const lastUpdated = parseLastUpdated(resource.meta?.lastUpdated);
 
-        // The rule warns because the variable is called `hash`: it is a content
-        // digest for change detection, not a secret.
         // eslint-disable-next-line security/detect-possible-timing-attacks -- compares two content digests for change detection; no secret is involved
-        if (existing.get(`${resource.resourceType}:${storedId}`) === hash) {
+        const unchanged = existing.get(`${resource.resourceType}:${storedId}`) === hash;
+        if (isTrackedType(resource.resourceType)) {
+          const observed = await observe(state, resource, storedId, unchanged);
+          if (observed !== null) observations.push(observed);
+        }
+
+        if (unchanged) {
           report.unchanged += 1;
-          statements.push(
-            ctx.db
+          items.push({
+            type: resource.resourceType,
+            storedId,
+            source: ctx.db
               .prepare(
                 `UPDATE fhir_cache SET fetched_at = ?, expires_at = ?
                   WHERE health_system_id = ? AND resource_type = ? AND resource_id = ?`,
               )
               .bind(fetchedAt, expiresAt, healthSystemId, resource.resourceType, storedId),
-          );
+          });
           continue;
         }
 
@@ -182,8 +251,10 @@ export function makeFhirCacheRepo(ctx: Ctx) {
           plaintext,
           fhirCacheAad(healthSystemId, resource.resourceType, storedId),
         );
-        statements.push(
-          ctx.db
+        items.push({
+          type: resource.resourceType,
+          storedId,
+          source: ctx.db
             .prepare(
               `INSERT INTO fhir_cache
                  (health_system_id, resource_type, resource_id, payload_enc, content_hash,
@@ -206,11 +277,31 @@ export function makeFhirCacheRepo(ctx: Ctx) {
               fetchedAt,
               expiresAt,
             ),
-        );
+        });
       }
 
-      for (const page of chunk(statements, BATCH_CHUNK)) await batch(ctx.db, page);
-      ctx.log.info("fhir_cache.upserted", { healthSystemId, ...report });
+      // Each resource's registry and log rows go in the same batch as its own
+      // upsert: they commit together or not at all.
+      const decided = decideChanges(state, observations);
+      const counts = changeCounts(decided);
+      const decisions = new Map<string, Decision>();
+      for (const decision of decided)
+        decisions.set(entryKey(decision.type, decision.key), decision);
+      const groups = items.map((item) => {
+        const key = entryKey(item.type, item.storedId);
+        const decision = decisions.get(key);
+        if (decision === undefined) return [item.source];
+        // Once: a resource listed twice in one call is still one change.
+        decisions.delete(key);
+        return [item.source, ...changes.statementsFor(healthSystemId, decision, fetchedAt)];
+      });
+      for (const page of packGroups(groups)) await batch(ctx.db, page);
+      report.changes = counts.changes;
+      ctx.log.info("fhir_cache.upserted", {
+        healthSystemId,
+        ...report,
+        registered: counts.registered,
+      });
       return report;
     },
 
@@ -256,23 +347,30 @@ export function makeFhirCacheRepo(ctx: Ctx) {
       resourceType: string,
       options: { since?: number; limit?: number } = {},
     ): Promise<CachedResource[]> {
-      const clauses = ["resource_type = ?", "expires_at > ?"];
+      const clauses = ["f.resource_type = ?", "f.expires_at > ?"];
       const values: unknown[] = [resourceType, ctx.now()];
       if (healthSystemId !== null) {
-        clauses.push("health_system_id = ?");
+        clauses.push("f.health_system_id = ?");
         values.push(healthSystemId);
       }
       if (options.since !== undefined) {
-        clauses.push("COALESCE(last_updated, fetched_at) >= ?");
+        clauses.push("COALESCE(f.last_updated, f.fetched_at) >= ?");
         values.push(options.since);
       }
       const limitClause = options.limit === undefined ? "" : " LIMIT ?";
       if (options.limit !== undefined) values.push(options.limit);
-      const rows = await all<FhirCacheRow>(
+      // The registry's stamps ride along: one primary-key lookup per row.
+      const rows = await all<StampedRow>(
         ctx.db
           .prepare(
-            `SELECT * FROM fhir_cache WHERE ${clauses.join(" AND ")}
-              ORDER BY COALESCE(last_updated, fetched_at) DESC, resource_id${limitClause}`,
+            `SELECT f.*, r.first_seen_at, r.last_changed_at
+               FROM fhir_cache f
+               LEFT JOIN item_registry r
+                 ON r.health_system_id = f.health_system_id
+                AND r.item_type = f.resource_type
+                AND r.item_key = f.resource_id
+              WHERE ${clauses.join(" AND ")}
+              ORDER BY COALESCE(f.last_updated, f.fetched_at) DESC, f.resource_id${limitClause}`,
           )
           .bind(...values),
       );

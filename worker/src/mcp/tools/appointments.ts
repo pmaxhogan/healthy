@@ -29,16 +29,22 @@ bound: every upcoming visit the portal lists is returned, however far out.
 
 import { z } from "zod";
 
+import { PORTAL_VISIT_TYPE } from "../../db/item-vocabulary.ts";
 import { collectAppointments } from "../appointment-items.ts";
 import { jqArg, toolArgs, windowArgs } from "../args.ts";
 import { deniedHealthSystems, effectiveLimit, selectHealthSystems } from "../collect.ts";
-import { buildCoverage, mergeCoverage } from "../coverage.ts";
+import { buildCoverage, mergeCoverage, trackingOf } from "../coverage.ts";
 import { respond } from "../respond.ts";
 
 import { readTool } from "./register.ts";
 
 import type { CoverageEntry } from "../coverage.ts";
-import type { HealthSystemInfo, PortalAccountInfo, ToolDeps } from "../deps.ts";
+import type {
+  ChangeTrackingEntry,
+  HealthSystemInfo,
+  PortalAccountInfo,
+  ToolDeps,
+} from "../deps.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** How long since the portal last answered a signed-in read before its visits are
@@ -55,12 +61,23 @@ error) is what says whether they are current. A health system with no portal
 account reports `unsupported`. It is reported under a resource type of its
 own, `PortalVisit`, rather than folded into `Encounter`.
 */
-function portalCoverage(healthSystems: readonly HealthSystemInfo[], now: number): CoverageEntry[] {
+export function portalCoverage(
+  healthSystems: readonly HealthSystemInfo[],
+  tracking: readonly ChangeTrackingEntry[],
+  now: number,
+): CoverageEntry[] {
+  const since = new Map(
+    tracking
+      .filter((entry) => entry.itemType === PORTAL_VISIT_TYPE)
+      .map((entry) => [entry.healthSystemId, entry.trackingSince]),
+  );
   return healthSystems.map((healthSystem) => ({
     healthSystemId: healthSystem.id,
     healthSystem: healthSystem.displayName,
     resourceType: "PortalVisit",
     ...portalCoverageOf(healthSystem.portal, now),
+    // Only a health system with a portal has visits to track.
+    ...(healthSystem.portal !== null && trackingOf(since.get(healthSystem.id) ?? null)),
   }));
 }
 
@@ -146,7 +163,7 @@ export function registerAppointmentTools(server: McpServer, deps: ToolDeps): voi
           rules: run.rules,
           now: run.now,
         }),
-        encounterDenied ? [] : portalCoverage(healthSystems, run.now),
+        encounterDenied ? [] : portalCoverage(healthSystems, await deps.changeTracking(), run.now),
       );
 
       return respond({

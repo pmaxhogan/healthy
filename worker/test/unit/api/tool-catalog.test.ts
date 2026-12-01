@@ -39,6 +39,7 @@ const EXPECTED_NAMES = [
   "get_coverage",
   "get_service_requests",
   "get_health_summary",
+  "get_changes",
   "hc_coverage",
   "hc_sync_status",
   "hc_records",

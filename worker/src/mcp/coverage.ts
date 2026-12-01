@@ -89,6 +89,13 @@ export interface CoverageEntry {
   */
   parts?: CoveragePart[];
   /**
+  When change tracking began for this pair: every item's `firstSeenAt` is
+  null when it was already there by then, and `get_changes` reports nothing
+  before it. Null while the pair has not had its first successful pass since
+  tracking was added (nothing it holds is reported as new until then).
+  */
+  trackingSince?: string | null;
+  /**
   How many records are stored for this pair. Only the Health Connect device
   rows (`healthSystemId` of the form `device:<id>`) set it: a `granted` row
   with `recordCount: 0` is "permitted, no data", which the status `ok` alone
@@ -121,7 +128,7 @@ function key(healthSystemId: string, resourceType: string): string {
 /** The fields of a coverage entry that depend on the pair's sync state alone. */
 type StateFields = Pick<
   CoverageEntry,
-  "status" | "errorCode" | "errorMeaning" | "lastOkAt" | "ageHours" | "notices"
+  "status" | "errorCode" | "errorMeaning" | "lastOkAt" | "ageHours" | "notices" | "trackingSince"
 >;
 
 /**
@@ -138,7 +145,17 @@ function statusOf(state: SyncStatusEntry | undefined, now: number): StateFields 
   const notices = explainSyncWarnings(state.warnings).filter(
     (warning) => warning.severity !== "info",
   );
-  return { ...baseStatusOf(state, now), ...(notices.length > 0 && { notices }) };
+  return {
+    ...baseStatusOf(state, now),
+    ...(notices.length > 0 && { notices }),
+    ...trackingOf(state.trackingSince),
+  };
+}
+
+/** `trackingSince` as coverage carries it: present only when the reader knew it. */
+export function trackingOf(since: number | null | undefined): Pick<CoverageEntry, "trackingSince"> {
+  if (since === undefined) return {};
+  return { trackingSince: since === null ? null : toIso(since) };
 }
 
 function baseStatusOf(state: SyncStatusEntry, now: number): StateFields {

@@ -88,6 +88,7 @@ export type ToolErrorCode =
   | "invalid_range"
   | "invalid_target"
   | "invalid_health_system"
+  | "invalid_changes_window"
   | JqFailureCode;
 
 /**
@@ -127,6 +128,11 @@ const ERROR_MESSAGES = new Map<ToolErrorCode, string>([
     "`healthSystem` must name exactly one health system: its id, or a part of its name " +
       "that no other health system's name shares (list_health_systems gives both); nothing " +
       "was refreshed",
+  ],
+  [
+    "invalid_changes_window",
+    "pass exactly one of `since` (an ISO-8601 instant) or `cursor` (from a previous " +
+      "get_changes answer); nothing was read",
   ],
   ["jq_error", "the jq program failed; `detail` has jq's message"],
   ["jq_budget_exceeded", "the jq program exceeded its step budget"],
@@ -232,6 +238,13 @@ export interface RespondInput {
   of what was dropped belongs in `items` or in a warning.
   */
   extra?: Readonly<Record<string, unknown>> | undefined;
+  /**
+  For a tool that applies the caller's `limit` itself, before `jq`, because
+  its cursor must name the last item it returned (`get_changes`): how many
+  items there were before its own cut, and whether it cut. `total` reports the
+  former and `truncated` includes the latter. The tool passes no `limit` here.
+  */
+  selfLimited?: { total: number; truncated: boolean } | undefined;
   /**
   The byte budget, on the Health Connect tools. Applied last -- after the
   policy, `jq` and `limit` -- to the array that is about to become `items`.
@@ -376,9 +389,9 @@ function applyLimit(
 }
 
 /** The envelope's last fields: whether rows were cut, where to continue, when it was built. */
-function closing(shaped: Shaped, now: number): Record<string, unknown> {
+function closing(shaped: Shaped, now: number, cutBefore = false): Record<string, unknown> {
   return {
-    truncated: shaped.truncated,
+    truncated: shaped.truncated || cutBefore,
     ...(shaped.cursor !== undefined && { cursor: shaped.cursor }),
     generatedAt: toIso(now),
   };
@@ -449,7 +462,8 @@ export async function respond(input: RespondInput): Promise<ToolOutcome> {
   const limit = input.limit === undefined ? undefined : Math.max(0, Math.trunc(input.limit));
   const wantsRaw = input.rawItems !== undefined;
   const reshaped = reshapeFiltered(input, filtered, wantsRaw);
-  const { items, raw: rawItems, total } = reshaped;
+  const { items, raw: rawItems } = reshaped;
+  const total = input.selfLimited?.total ?? reshaped.total;
   const envelope = reshaped.envelope ?? {};
   // Checked on `total` -- post-policy, pre-`jq` -- so a denied pair (already
   // excluded from `coverage` itself) can never trigger this, and a `jq` program
@@ -479,7 +493,7 @@ export async function respond(input: RespondInput): Promise<ToolOutcome> {
         raw: limit === undefined ? rawItems : rawItems.slice(0, limit),
       }),
       warnings: sortedWarnings(baseWarnings),
-      ...closing(shaped, input.now),
+      ...closing(shaped, input.now, input.selfLimited?.truncated),
     };
     return {
       result: textResult(payload, false, paged),
@@ -514,7 +528,7 @@ export async function respond(input: RespondInput): Promise<ToolOutcome> {
     ...input.extra,
     ...(input.coverage !== undefined && { coverage: input.coverage }),
     warnings: sortedWarnings([...baseWarnings, ...(empty ? [JQ_RESULT_EMPTY] : [])]),
-    ...closing(shaped, input.now),
+    ...closing(shaped, input.now, input.selfLimited?.truncated),
   };
   return {
     result: textResult(payload, false, paged),

@@ -31,9 +31,17 @@ for a while, with no error anywhere, and its messages come back with it.
 */
 
 import { blinderFor } from "../blind.ts";
-import { BATCH_CHUNK, all, batch, chunk, run, sha256Hex } from "../client.ts";
+import { all, batch, run, sha256Hex } from "../client.ts";
 import { aadFor, open, seal } from "../crypto.ts";
 import { messageGapsSchema, parseJsonColumn } from "../schemas.ts";
+
+import {
+  PORTAL_MESSAGE_TYPE,
+  changeCounts,
+  decideChanges,
+  makeItemChangesRepo,
+  packGroups,
+} from "./item-changes.ts";
 
 import type {
   AttachmentHandle,
@@ -44,7 +52,8 @@ import type {
 } from "../../ehr/mychart/index.ts";
 import type { Blinder } from "../blind.ts";
 import type { Ctx } from "../client.ts";
-import type { PortalMessageRow, PortalMessageSyncRow } from "../rows.ts";
+import type { ItemRegistryRow, PortalMessageRow, PortalMessageSyncRow } from "../rows.ts";
+import type { Decision, Observation } from "./item-changes.ts";
 
 /** A thread's details as stored beside each of its messages. */
 type StoredThreadInfo = Omit<PortalThread, "messages">;
@@ -82,6 +91,11 @@ export interface StoredPortalMessage {
   /** True when the portal's own organisation stopped listing it. */
   missing: boolean;
   fetchedAt: number;
+  /** The stored key: the change registry's key. Never returned by a tool. */
+  key: string;
+  /** From the change registry: null first-seen means "there before tracking began". */
+  firstSeenAt: number | null;
+  lastChangedAt: number | null;
 }
 
 /** An attachment a read listed with a handle: what the portal pass may fetch. */
@@ -98,6 +112,8 @@ export interface RecordMessagesReport {
   written: number;
   unchanged: number;
   missing: number;
+  /** Change events recorded (`item_changes`). */
+  changes: number;
   /** Every attachment this read listed that has a file behind it. Never logged. */
   attachments: FetchableAttachment[];
 }
@@ -126,6 +142,8 @@ export interface PortalMessageSync {
   gapsUnreadable: boolean;
   threads: number;
   messages: number;
+  /** When change tracking began for this Message Center; null while in baseline. */
+  trackingSince: number | null;
 }
 
 /** What `markSync` records about one read. */
@@ -256,9 +274,10 @@ async function prepare(
   return out;
 }
 
-function syncOf(row: PortalMessageSyncRow): PortalMessageSync {
+function syncOf(row: PortalMessageSyncRow & { tracking_since: number | null }): PortalMessageSync {
   const gaps = gapsOf(row);
   return {
+    trackingSince: row.tracking_since,
     healthSystemId: row.health_system_id,
     lastAttemptAt: row.last_attempt_at,
     lastOkAt: row.last_ok_at,
@@ -295,11 +314,21 @@ function gapsOf(row: PortalMessageSyncRow): MessageGap[] | null {
 
 type KnownRow = Pick<
   PortalMessageRow,
-  "health_system_id" | "message_key" | "content_hash" | "state" | "payload_enc"
+  "health_system_id" | "message_key" | "thread_key" | "content_hash" | "state" | "payload_enc"
 >;
+
+/** A message row with its registry stamps, as `list` reads it. */
+type StampedRow = PortalMessageRow & Pick<ItemRegistryRow, "first_seen_at" | "last_changed_at">;
+
+/** A message's unread flag as the registry's status: `read`, `unread`, or null when unknown. */
+function readStatus(message: PortalMessage): string | null {
+  if (message.unread === undefined) return null;
+  return message.unread ? "unread" : "read";
+}
 
 export function makePortalMessagesRepo(ctx: Ctx) {
   const blinder = blinderFor(ctx.env);
+  const changes = makeItemChangesRepo(ctx);
 
   const openPayload = async (
     row: Pick<PortalMessageRow, "health_system_id" | "message_key" | "payload_enc">,
@@ -308,7 +337,7 @@ export function makePortalMessagesRepo(ctx: Ctx) {
       await open(ctx.env, row.payload_enc, messageAad(row.health_system_id, row.message_key)),
     ) as MessagePayload;
 
-  const decode = async (row: PortalMessageRow): Promise<StoredPortalMessage> => {
+  const decode = async (row: StampedRow): Promise<StoredPortalMessage> => {
     const payload = await openPayload(row);
     const [threadId, messageId] = await publicIds(blinder, payload);
     return {
@@ -326,6 +355,9 @@ export function makePortalMessagesRepo(ctx: Ctx) {
       ),
       missing: row.state === "missing",
       fetchedAt: row.fetched_at,
+      key: row.message_key,
+      firstSeenAt: row.first_seen_at,
+      lastChangedAt: row.last_changed_at,
     };
   };
 
@@ -461,58 +493,96 @@ export function makePortalMessagesRepo(ctx: Ctx) {
         written: 0,
         unchanged: 0,
         missing: 0,
+        changes: 0,
         attachments: [],
       };
-      const known = await all<KnownRow>(
+      // One read round trip: the change registry rides with the known rows.
+      const [rows = [], registry = [], tracking = []] = await batch<unknown>(ctx.db, [
         ctx.db
           .prepare(
-            `SELECT health_system_id, message_key, content_hash, state, payload_enc
+            `SELECT health_system_id, message_key, thread_key, content_hash, state, payload_enc
                FROM portal_messages WHERE health_system_id = ?`,
           )
           .bind(healthSystemId),
-      );
+        ...changes.stateStatements(healthSystemId, [PORTAL_MESSAGE_TYPE]),
+      ]);
+      const known = rows as KnownRow[];
+      const state = changes.parseState(registry, tracking);
       const existing = new Map(known.map((row) => [row.message_key, row]));
       const prepared = await prepare(blinder, healthSystemId, threads);
 
-      const statements: D1PreparedStatement[] = [];
+      const items: { key: string; statements: D1PreparedStatement[] }[] = [];
+      const observations: Observation[] = [];
       for (const entry of prepared.values()) {
         report.attachments.push(...entry.fetchable);
-        const statement = await upsertFor(
-          healthSystemId,
-          entry,
-          existing.get(entry.messageKey),
-          now,
-        );
+        const prior = existing.get(entry.messageKey);
+        observations.push({
+          type: PORTAL_MESSAGE_TYPE,
+          key: entry.messageKey,
+          group: entry.threadKey,
+          status: readStatus(entry.payload.message),
+          digest: null,
+          reappeared: prior?.state === "missing",
+          order: entry.payload.message.sent,
+        });
+        const statement = await upsertFor(healthSystemId, entry, prior, now);
         if (statement.write === null) {
           report.unchanged += 1;
+          items.push({ key: entry.messageKey, statements: [] });
           continue;
         }
         if (statement.sealed) report.written += 1;
         else report.unchanged += 1;
-        statements.push(statement.write);
+        items.push({ key: entry.messageKey, statements: [statement.write] });
       }
 
+      const removals: { type: string; key: string; group: string }[] = [];
       if (options.complete) {
         const gone = await noLongerListed(known, prepared);
         report.missing += gone.length;
         for (const messageKey of gone) {
-          statements.push(
-            ctx.db
-              .prepare(
-                `UPDATE portal_messages SET state = 'missing', missing_since = ?
-                  WHERE health_system_id = ? AND message_key = ?`,
-              )
-              .bind(now, healthSystemId, messageKey),
-          );
+          removals.push({
+            type: PORTAL_MESSAGE_TYPE,
+            key: messageKey,
+            group: existing.get(messageKey)?.thread_key ?? "",
+          });
+          items.push({
+            key: messageKey,
+            statements: [
+              ctx.db
+                .prepare(
+                  `UPDATE portal_messages SET state = 'missing', missing_since = ?
+                    WHERE health_system_id = ? AND message_key = ?`,
+                )
+                .bind(now, healthSystemId, messageKey),
+            ],
+          });
         }
       }
 
-      for (const page of chunk(statements, BATCH_CHUNK)) await batch(ctx.db, page);
+      // Each message's registry and log rows go in the same batch as its own
+      // write; the tracking row, which ends a baseline, goes last.
+      const decided = decideChanges(state, observations, removals);
+      const counts = changeCounts(decided);
+      report.changes = counts.changes;
+      const decisions = new Map<string, Decision>(decided.map((d) => [d.key, d]));
+      const groups = items.map(({ key, statements }) => {
+        const decision = decisions.get(key);
+        return decision === undefined
+          ? statements
+          : [...statements, ...changes.statementsFor(healthSystemId, decision, now)];
+      });
+      if (!state.tracked.has(PORTAL_MESSAGE_TYPE)) {
+        groups.push([changes.trackingStatement(healthSystemId, PORTAL_MESSAGE_TYPE, now)]);
+      }
+      for (const page of packGroups(groups)) await batch(ctx.db, page);
       ctx.log.info("portal_messages.recorded", {
         healthSystemId,
         written: report.written,
         unchanged: report.unchanged,
         missing: report.missing,
+        changes: report.changes,
+        registered: counts.registered,
         attachments: report.attachments.length,
       });
       return report;
@@ -520,9 +590,17 @@ export function makePortalMessagesRepo(ctx: Ctx) {
 
     /** Every stored message of one health system, opened, in no particular order. */
     async list(healthSystemId: string): Promise<StoredPortalMessage[]> {
-      const rows = await all<PortalMessageRow>(
+      const rows = await all<StampedRow>(
         ctx.db
-          .prepare("SELECT * FROM portal_messages WHERE health_system_id = ?")
+          .prepare(
+            `SELECT m.*, r.first_seen_at, r.last_changed_at
+               FROM portal_messages m
+               LEFT JOIN item_registry r
+                 ON r.health_system_id = m.health_system_id
+                AND r.item_type = 'portal_message'
+                AND r.item_key = m.message_key
+              WHERE m.health_system_id = ?`,
+          )
           .bind(healthSystemId),
       );
       return Promise.all(rows.map((row) => decode(row)));
@@ -535,8 +613,13 @@ export function makePortalMessagesRepo(ctx: Ctx) {
 
     /** Every health system's last Message Center read. */
     async listSync(): Promise<PortalMessageSync[]> {
-      const rows = await all<PortalMessageSyncRow>(
-        ctx.db.prepare("SELECT * FROM portal_message_sync"),
+      const rows = await all<PortalMessageSyncRow & { tracking_since: number | null }>(
+        ctx.db.prepare(
+          `SELECT s.*, t.tracking_since
+             FROM portal_message_sync s
+             LEFT JOIN item_tracking t
+               ON t.health_system_id = s.health_system_id AND t.item_type = 'portal_message'`,
+        ),
       );
       return rows.map((row) => syncOf(row));
     },

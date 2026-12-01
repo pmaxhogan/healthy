@@ -64,6 +64,9 @@ import type {
   CacheCount,
   CachedRow,
   CallerIdentity,
+  ChangeLog,
+  ChangeLogQuery,
+  ChangeTrackingEntry,
   DocumentTextRequest,
   DocumentTextResult,
   MessageAttachmentFile,
@@ -137,6 +140,7 @@ interface CallCache {
   messages: Map<string, Promise<LoadedMessages>>;
   messageSync: Promise<PortalMessageSyncEntry[]> | null;
   syncHealth: Promise<SyncHealth> | null;
+  tracking: Promise<ChangeTrackingEntry[]> | null;
   timezone: Promise<string> | null;
   /** Health Connect reads, by reader name and arguments. */
   hc: Map<string, Promise<unknown>>;
@@ -161,6 +165,7 @@ function emptyCache(): CallCache {
     messages: new Map(),
     messageSync: null,
     syncHealth: null,
+    tracking: null,
     timezone: null,
     hc: new Map(),
   };
@@ -215,6 +220,8 @@ async function loadRows(
     resource: row.resource,
     lastUpdated: row.lastUpdated,
     fetchedAt: row.fetchedAt,
+    key: row.storedId,
+    stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },
   }));
 }
 
@@ -236,6 +243,8 @@ async function loadPortalVisits(
     visit: row.visit,
     missing: row.state === "missing",
     fetchedAt: row.fetchedAt,
+    key: row.key,
+    stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },
   }));
 }
 
@@ -277,6 +286,8 @@ async function loadPortalMessages(repos: Repos, healthSystemId: string): Promise
       message: row.message,
       files: row.attachments.map((ids) => fileOf(ids.id, byKey.get(ids.key), row.message.unread)),
       missing: row.missing,
+      key: row.key,
+      stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },
     };
   });
   return { records, keys };
@@ -292,6 +303,7 @@ async function loadMessageSync(repos: Repos): Promise<PortalMessageSyncEntry[]> 
     complete: row.complete,
     gaps: row.gaps,
     gapsUnreadable: row.gapsUnreadable,
+    trackingSince: row.trackingSince,
   }));
 }
 
@@ -691,6 +703,16 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
     syncStatus(): Promise<SyncStatusEntry[]> {
       cache.syncStatus ??= repos.fhirSyncState.list();
       return cache.syncStatus;
+    },
+
+    async changeLog(query: ChangeLogQuery): Promise<ChangeLog> {
+      const log = await repos.itemChanges.log(query);
+      return { entries: log.rows, maxSeq: log.maxSeq };
+    },
+
+    changeTracking(): Promise<ChangeTrackingEntry[]> {
+      cache.tracking ??= repos.itemChanges.tracking();
+      return cache.tracking;
     },
 
     documentText(input: DocumentTextRequest): Promise<DocumentTextResult> {

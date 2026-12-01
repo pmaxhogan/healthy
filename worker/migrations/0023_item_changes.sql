@@ -1,0 +1,136 @@
+-- Healthy: remember when each item of the record was first seen and how it
+-- changed, so an assistant can ask "what is new or changed since T" and get
+-- an answer that survives a sync outage and an old clinical date.
+--
+-- Apply with `npm run migrate:local` (Miniflare) or `npm run migrate:remote`
+-- (production) BEFORE deploying code that depends on it.
+--
+-- Additive only: three new tables, filled from the existing ones by plain
+-- INSERT ... SELECT. Nothing existing is rewritten, and every statement is
+-- safe to run twice (`INSERT OR IGNORE`).
+--
+-- Why side tables and not columns on the caches: `fhir_cache` rows expire
+-- (`purgeExpired`, eight days) and are deleted on disconnect, and the next
+-- refresh re-inserts them as if new. These tables are never purged with the
+-- cache; only deleting the health system removes them (ON DELETE CASCADE).
+--
+-- Nothing here names anyone or says anything clinical. Keys are the source
+-- tables' own keyed blinds (`fhir_cache.resource_id`, `portal_messages.
+-- message_key` / `thread_key`, `portal_visits.csn`); `status` is a short code
+-- from a fixed vocabulary (a FHIR status code, a portal visit status, `read` /
+-- `unread`), guarded in code (`worker/src/db/repos/item-changes.ts`);
+-- `change_digest` is a keyed digest; the rest are times. No sealed column.
+--
+-- `item_registry`: one row per item ever seen. `first_seen_at` is NULL for an
+-- item that was already there when tracking began for its (health system,
+-- type) -- see `item_tracking` -- and is never faked. `last_changed_at` is the
+-- time of the item's latest change event, NULL until it has one.
+CREATE TABLE item_registry (
+  health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
+  item_type        TEXT NOT NULL,
+  item_key         TEXT NOT NULL,
+  group_key        TEXT,
+  status           TEXT,
+  change_digest    TEXT,
+  first_seen_at    INTEGER,
+  last_changed_at  INTEGER,
+  PRIMARY KEY (health_system_id, item_type, item_key)
+) WITHOUT ROWID;
+
+-- `item_changes`: append-only, one row per change the sync detected. `at` is
+-- the server's detection time, never a clinical date; `seq` is the cursor a
+-- caller pages by (assigned at insert, inside the commit that wrote the item,
+-- so a row is never visible before its seq is final). `kind` is not CHECKed
+-- here so a new kind does not need a rebuild of a log that must never be
+-- rebuilt; the repo writes only its own fixed vocabulary.
+CREATE TABLE item_changes (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  at               INTEGER NOT NULL,
+  health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
+  item_type        TEXT NOT NULL,
+  item_key         TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  status           TEXT,
+  previous_status  TEXT
+);
+CREATE INDEX item_changes_at ON item_changes (at);
+
+-- `item_tracking`: per (health system, type), when change tracking began. A
+-- pair with no row is in baseline mode: its next successful pass registers
+-- what it sees with no first-seen time and emits nothing, then writes the row.
+CREATE TABLE item_tracking (
+  health_system_id TEXT NOT NULL REFERENCES health_systems (id) ON DELETE CASCADE,
+  item_type        TEXT NOT NULL,
+  tracking_since   INTEGER NOT NULL,
+  PRIMARY KEY (health_system_id, item_type)
+) WITHOUT ROWID;
+
+-- Baseline: everything already cached is registered with no first-seen time
+-- and no change event. The tracked FHIR types are `TRACKED_FHIR_TYPES` in
+-- worker/src/db/repos/item-changes.ts; a unit test holds this list to it.
+-- `status` and `change_digest` start NULL and are filled silently by the next
+-- pass that sees the item.
+INSERT OR IGNORE INTO item_registry
+  (health_system_id, item_type, item_key, group_key, status, change_digest,
+   first_seen_at, last_changed_at)
+SELECT health_system_id, resource_type, resource_id, NULL, NULL, NULL, NULL, NULL
+  FROM fhir_cache
+ WHERE resource_type IN ('Patient', 'Encounter', 'Condition', 'Observation',
+                         'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
+                         'Immunization', 'Procedure', 'DiagnosticReport',
+                         'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
+                         'Coverage', 'ServiceRequest', 'Specimen');
+
+INSERT OR IGNORE INTO item_registry
+  (health_system_id, item_type, item_key, group_key, status, change_digest,
+   first_seen_at, last_changed_at)
+SELECT health_system_id, 'portal_message', message_key, thread_key, NULL, NULL, NULL, NULL
+  FROM portal_messages;
+
+INSERT OR IGNORE INTO item_registry
+  (health_system_id, item_type, item_key, group_key, status, change_digest,
+   first_seen_at, last_changed_at)
+SELECT health_system_id, 'portal_visit', csn, NULL, NULL, NULL, NULL, NULL
+  FROM portal_visits;
+
+-- Tracking begins now for every pair that has had a successful pass:
+--   - a FHIR type whose last full-refresh pass succeeded, or one with cached
+--     rows (only a successful pass writes them -- except Encounter, which the
+--     hourly calendar sync also writes from a partial window, so Encounter
+--     counts only on a successful pass);
+--   - a Message Center that has been read successfully;
+--   - a portal whose visit list has been read: the account has answered a
+--     signed-in read, or visits are stored. Not "visits are stored" alone: a
+--     portal with no upcoming visits would then treat its first one as baseline.
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT health_system_id, resource_type, CAST(strftime('%s', 'now') AS INTEGER)
+  FROM fhir_sync_state
+ WHERE last_ok = 1
+   AND resource_type IN ('Patient', 'Encounter', 'Condition', 'Observation',
+                         'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
+                         'Immunization', 'Procedure', 'DiagnosticReport',
+                         'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
+                         'Coverage', 'ServiceRequest', 'Specimen');
+
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT DISTINCT health_system_id, resource_type, CAST(strftime('%s', 'now') AS INTEGER)
+  FROM fhir_cache
+ WHERE resource_type IN ('Patient', 'Condition', 'Observation',
+                         'MedicationRequest', 'MedicationDispense', 'AllergyIntolerance',
+                         'Immunization', 'Procedure', 'DiagnosticReport',
+                         'DocumentReference', 'CarePlan', 'CareTeam', 'Goal', 'Device',
+                         'Coverage', 'ServiceRequest', 'Specimen');
+
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT health_system_id, 'portal_message', CAST(strftime('%s', 'now') AS INTEGER)
+  FROM portal_message_sync
+ WHERE last_ok_at IS NOT NULL;
+
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)
+  FROM portal_accounts
+ WHERE last_ok_at IS NOT NULL;
+
+INSERT OR IGNORE INTO item_tracking (health_system_id, item_type, tracking_since)
+SELECT DISTINCT health_system_id, 'portal_visit', CAST(strftime('%s', 'now') AS INTEGER)
+  FROM portal_visits;

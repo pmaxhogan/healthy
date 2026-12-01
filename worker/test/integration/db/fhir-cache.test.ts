@@ -54,7 +54,7 @@ describe("fhir_cache.upsertMany", () => {
 
     const report = await repos.fhirCache.upsertMany(healthSystemId, [encounter("e1")], DAY_MS);
 
-    expect(report).toStrictEqual({ written: 1, unchanged: 0 });
+    expect(report).toStrictEqual({ written: 1, unchanged: 0, changes: 0 });
 
     const cached = await repos.fhirCache.get(healthSystemId, "Encounter", "e1");
 
@@ -121,7 +121,7 @@ describe("fhir_cache.upsertMany", () => {
     time.advance(3600);
     const report = await repos.fhirCache.upsertMany(healthSystemId, [encounter("e1")], DAY_MS);
 
-    expect(report).toStrictEqual({ written: 0, unchanged: 1 });
+    expect(report).toStrictEqual({ written: 0, unchanged: 1, changes: 0 });
     expect(
       await rawColumn(
         "fhir_cache",
@@ -144,7 +144,7 @@ describe("fhir_cache.upsertMany", () => {
     const changed = { ...encounter("e1"), status: "finished" };
     const report = await repos.fhirCache.upsertMany(healthSystemId, [changed], DAY_MS);
 
-    expect(report).toStrictEqual({ written: 1, unchanged: 0 });
+    expect(report).toStrictEqual({ written: 1, unchanged: 0, changes: 0 });
     expect(await repos.fhirCache.get(healthSystemId, "Encounter", "e1")).toMatchObject({
       resource: changed,
     });
@@ -158,6 +158,7 @@ describe("fhir_cache.upsertMany", () => {
     expect(await repos.fhirCache.upsertMany(healthSystemId, many, DAY_MS)).toStrictEqual({
       written: 130,
       unchanged: 0,
+      changes: 0,
     });
     expect(
       await repos.fhirCache.listByType(healthSystemId, "Encounter", { limit: 200 }),
@@ -171,6 +172,7 @@ describe("fhir_cache.upsertMany", () => {
     expect(await repos.fhirCache.upsertMany(healthSystemId, [], DAY_MS)).toStrictEqual({
       written: 0,
       unchanged: 0,
+      changes: 0,
     });
   });
 

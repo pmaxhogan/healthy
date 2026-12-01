@@ -19,6 +19,7 @@ against -- so a name that exists here and not there is a deny-rule the owner can
 write and that will never fire, which is the failure mode worth avoiding.
 */
 
+import { TRACKED_FHIR_TYPES } from "../db/item-vocabulary.ts";
 import { GH_TYPE_NAMES, GOOGLE_HEALTH_TYPE_PREFIX } from "../google/health.ts";
 import { HC_RECORD_TYPES } from "../hc/record-types.ts";
 
@@ -169,6 +170,14 @@ export const TOOL_CATALOG: readonly McpToolInfoDto[] = [
     name: "get_health_summary",
     description: "Counts and the most recent items per category, across every health system.",
     resourceTypes: [],
+  },
+  {
+    name: "get_changes",
+    description:
+      "What is new or changed since a time, by when the sync detected it: every tracked record type, messages and visits.",
+    // A change is judged as its item's own resource type: a portal message as
+    // Communication, a portal visit as Encounter.
+    resourceTypes: [...TRACKED_FHIR_TYPES, "Communication"],
   },
   // Health Connect, from a paired phone. `hc:<Type>` is what a `resource`
   // deny-rule matches these tools' rows by.

@@ -23,6 +23,10 @@ export const JQ_EXAMPLES = {
     '.[] | select(.kind == "recent" and .section == "labs") | {code, value, effective}',
     '.[] | select(.kind == "phone") | {section, lastUploadAt, time, systolic, diastolic, asleepMin}',
   ],
+  get_changes: [
+    '.[] | select(.kind == "new" or .kind == "new_message") | {type, label, at, tool, id}',
+    '.[] | select(.kind == "status_changed") | {type, label, previousStatus, status, at}',
+  ],
   list_health_systems: [
     ".[] | {healthSystem, healthSystemId, status, lastSyncAt}",
     '.[] | select(.status != "connected" or .needsReauthSince != null)',

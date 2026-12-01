@@ -23,6 +23,7 @@ import { makeGoogleHealthRepo } from "./repos/google-health.ts";
 import { makeHcIngestQueueRepo } from "./repos/hc-ingest-queue.ts";
 import { makeHcStatusRepo } from "./repos/hc-status.ts";
 import { makeHealthSystemsRepo } from "./repos/health-systems.ts";
+import { makeItemChangesRepo } from "./repos/item-changes.ts";
 import { makeLoginAttemptsRepo } from "./repos/login-attempts.ts";
 import { makeMailInboxRepo } from "./repos/mail-inbox.ts";
 import { makeMcpAuditRepo } from "./repos/mcp-audit.ts";
@@ -50,6 +51,7 @@ export function makeRepos(ctx: Ctx) {
     oauthStates: makeOAuthStatesRepo(ctx),
     fhirCache: makeFhirCacheRepo(ctx),
     fhirSyncState: makeFhirSyncStateRepo(ctx),
+    itemChanges: makeItemChangesRepo(ctx),
     calendarEvents: makeCalendarEventsRepo(ctx),
     alerts: makeAlertsRepo(ctx),
     syncFailures: makeSyncFailuresRepo(ctx),
