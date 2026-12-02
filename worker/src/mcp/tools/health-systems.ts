@@ -77,7 +77,7 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
       name: "list_health_systems",
       description:
         "The health systems this server holds a record from, with the id and " +
-        "display name every other tool's `health_systems` argument accepts, and whether " +
+        "display name every other tool's `healthSystems` argument accepts, and whether " +
         "each connection is healthy. `healthy` is one derived boolean and `problems` " +
         "the stable codes behind a false one -- needs_reauth, portal_needs_reauth, " +
         "portal_not_signed_in, sync_failing, stale, last_sync_failed, " +

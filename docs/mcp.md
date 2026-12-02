@@ -23,7 +23,7 @@ The server registers (in `worker/src/mcp/tools/index.ts`): `get_health_summary`,
 `get_coverage`, `get_service_requests`, `get_referrals`, `get_portal_orders`,
 `get_portal_documents`, and `get_changes` (what is new or
 changed since a time; see [What changed](#what-changed-get_changes)). Most accept an optional
-`health_systems[]` filter and an optional `raw` flag that additionally returns
+`healthSystems[]` filter and an optional `raw` flag that additionally returns
 the underlying FHIR resource (filtered by the same policy as the normalised
 one). Eleven more read a paired phone's Health Connect data - `hc_coverage`,
 `hc_sync_status`, `hc_records`, `hc_aggregate`, `hr_series`, `hr_events`,
@@ -511,7 +511,7 @@ only the parts that differ are shown):
     "changes_window_gap:hs_2:Procedure",
     "changes_window_gap:hs_2:portal_message",
     "sync_failed:Procedure:hs_2:5001",
-    "sync_failed:portal_message:hs_2:session_expired"
+    "sync_failed:portal_message:hs_2:portal_session_expired"
   ]
 }
 ```
@@ -900,9 +900,9 @@ Encounters:
 
 - **Window and order.** With no arguments the window is "from now", with no
   upper bound, soonest first - every upcoming visit the portal lists is
-  returned, up to `limit` (default 50). `includePast: true` or an explicit
+  returned, up to `limit` when one is passed (no default). `includePast: true` or an explicit
   `from` widens the window into the past, and the answer is then newest
-  first. `to`, `health_systems` and `limit` apply to portal items exactly as to
+  first. `to`, `healthSystems` and `limit` apply to portal items exactly as to
   FHIR ones.
 - **Policy.** Portal items are tagged `resourceType: "Encounter"`, so a
   `resource` rule on `Encounter`, a `health_system` rule, and every
@@ -1333,7 +1333,7 @@ Connect record class without `Record`: `hc:HeartRate`, `hc:SleepSession`),
 which is what `coverage`, the warnings and the exposure policy key on. Numbers
 are numbers; a unit is declared once per field in `units`, never on a row.
 These tools take `devices` (a `device:<id>` or part of the phone's name) where
-the others take `health_systems`, and have no `raw` flag: `hc_records` is the
+the others take `healthSystems`, and have no `raw` flag: `hc_records` is the
 raw view. Without `devices`, every paired phone answers, revoked ones
 included: revoking a phone keeps its data. So a phone that was paired again
 without the old pairing's data being wiped answers twice and doubles every

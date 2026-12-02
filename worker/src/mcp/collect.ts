@@ -144,7 +144,7 @@ export interface Collected {
 Pick the health systems a call applies to.
 
 A denied health system is removed first and can never be named back in: the
-`health_systems` argument narrows the allowed set, it does not choose from the full
+`healthSystems` argument narrows the allowed set, it does not choose from the full
 one. An argument that matches nothing yields no health systems -- and so an empty
 answer -- rather than silently falling back to all of them.
 */
