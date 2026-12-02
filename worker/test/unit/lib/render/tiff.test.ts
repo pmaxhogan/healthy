@@ -25,7 +25,7 @@ async function render(
   bigEndian = false,
 ) {
   const bytes = await writeTiff(pages, { bigEndian });
-  const rendered = await renderTiffPage(bytes, index, { maxEdge: 8192, ...options });
+  const rendered = await renderTiffPage(bytes, index, { maxEdge: 2048, ...options });
   return { rendered, decoded: await decodePng(rendered.png) };
 }
 
@@ -373,8 +373,22 @@ describe("renderTiffPage: pages and geometry", () => {
     });
     const small = await renderTiffPage(bytes, 0, { maxEdge: 800 });
     expect(small).toMatchObject({ width: 618, height: 800 });
-    const large = await renderTiffPage(bytes, 0, { maxEdge: 4000 });
-    expect(large).toMatchObject({ width: 1700, height: 2200 });
+    const large = await renderTiffPage(bytes, 0, { maxEdge: 2048 });
+    expect(large).toMatchObject({ width: 1583, height: 2048 });
+    // A page smaller than the edge asked for is never enlarged.
+    const tiny = await writeTiff([
+      {
+        width: 100,
+        height: 140,
+        data: new Uint8Array(13 * 140),
+        photometric: 0,
+        bitsPerSample: 1,
+      },
+    ]);
+    expect(await renderTiffPage(tiny, 0, { maxEdge: 2048 })).toMatchObject({
+      width: 100,
+      height: 140,
+    });
   });
 
   it("shrinks a page of text-like bars so every bar survives as a dark stroke", async () => {
@@ -409,7 +423,7 @@ describe("renderTiffPage: pages and geometry", () => {
         tags: [rational(282, 204), rational(283, 98), short(296, 2)],
       },
     ]);
-    const rendered = await renderTiffPage(bytes, 0, { maxEdge: 8192 });
+    const rendered = await renderTiffPage(bytes, 0, { maxEdge: 2048 });
     expect(rendered).toMatchObject({ width: 100, height: 83, sourceWidth: 100, sourceHeight: 40 });
     // The same page with equal resolutions stays as stored.
     const square = await writeTiff([
@@ -422,7 +436,7 @@ describe("renderTiffPage: pages and geometry", () => {
         tags: [rational(282, 200), rational(283, 200)],
       },
     ]);
-    expect(await renderTiffPage(square, 0, { maxEdge: 8192 })).toMatchObject({
+    expect(await renderTiffPage(square, 0, { maxEdge: 2048 })).toMatchObject({
       width: 100,
       height: 40,
     });

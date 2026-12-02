@@ -8,8 +8,8 @@ the single-strip scans portals serve) and the small scaled output.
 */
 
 import { RenderError } from "../errors.ts";
-import { DEFAULT_MAX_EDGE, MAX_EDGE, MIN_EDGE } from "../limits.ts";
-import { encodePng } from "../png.ts";
+import { DEFAULT_MAX_EDGE, MAX_EDGE, MAX_OUTPUT_BYTES, MIN_EDGE } from "../limits.ts";
+import { encodePngRows } from "../png.ts";
 import { AreaScaler } from "../scale.ts";
 import { inflateExact } from "../zlib.ts";
 
@@ -125,66 +125,99 @@ async function decodeStrip(file: TiffFile, info: PageInfo, strip: number): Promi
   return data;
 }
 
-/** The size the page is scaled to: pixel aspect restored, longest side at most `maxEdge`. */
-function targetSize(info: PageInfo, maxEdge: number): { width: number; height: number } {
+/**
+The size the page is scaled to: pixel aspect restored, longest side at most
+`maxEdge`, and the scaled page (`width * height * channels` bytes) within
+`MAX_OUTPUT_BYTES`. A page that would be larger than that is made smaller to fit,
+all sides by the same factor; it is never refused for it.
+*/
+function targetSize(
+  info: PageInfo,
+  maxEdge: number,
+  channels: number,
+): { width: number; height: number } {
   const logicalWidth = info.width;
   const logicalHeight = info.height * info.pixelAspect;
-  const scale = Math.min(1, maxEdge / Math.max(logicalWidth, logicalHeight));
-  return {
-    width: Math.max(1, Math.round(logicalWidth * scale)),
-    height: Math.max(1, Math.round(logicalHeight * scale)),
-  };
+  let scale = Math.min(1, maxEdge / Math.max(logicalWidth, logicalHeight));
+  const bytes = logicalWidth * scale * logicalHeight * scale * channels;
+  if (bytes > MAX_OUTPUT_BYTES) scale *= Math.sqrt(MAX_OUTPUT_BYTES / bytes);
+  let width = Math.max(1, Math.round(logicalWidth * scale));
+  let height = Math.max(1, Math.round(logicalHeight * scale));
+  // Rounding up can overshoot by a row or a column; step down until it fits.
+  while (width * height * channels > MAX_OUTPUT_BYTES && (width > 1 || height > 1)) {
+    if (width >= height) width--;
+    else height--;
+  }
+  return { width, height };
 }
 
-/** Where pixel (x, y) of a `width` x `height` image lands under TIFF Orientation 2..8. */
-function destination(
+/**
+Where output pixel (tx, ty) of an oriented image comes from in the scaled
+(`width` x `height`) image, under TIFF Orientation 2..8: the inverse of the
+orientation's own mapping. Reading the oriented rows this way, as the PNG is
+written, is what avoids a second copy of the whole page.
+*/
+function source(
   orientation: number,
-  x: number,
-  y: number,
+  tx: number,
+  ty: number,
   width: number,
   height: number,
 ): [number, number] {
   switch (orientation) {
     case 2: {
-      return [width - 1 - x, y];
+      return [width - 1 - tx, ty];
     }
     case 3: {
-      return [width - 1 - x, height - 1 - y];
+      return [width - 1 - tx, height - 1 - ty];
     }
     case 4: {
-      return [x, height - 1 - y];
+      return [tx, height - 1 - ty];
     }
     case 5: {
-      return [y, x];
+      return [ty, tx];
     }
     case 6: {
-      return [height - 1 - y, x];
+      return [ty, height - 1 - tx];
     }
     case 7: {
-      return [height - 1 - y, width - 1 - x];
+      return [width - 1 - ty, height - 1 - tx];
     }
     default: {
-      return [y, width - 1 - x];
+      return [width - 1 - ty, tx];
     }
   }
 }
 
-/** Apply a TIFF Orientation (1..8) to a scaled image. */
-function orient(image: ScaledImage, orientation: number): ScaledImage {
-  if (orientation < 2 || orientation > 8) return image;
+/** The scaled page as the PNG will see it: its size after Orientation, and a way to read each row. */
+function oriented(
+  image: ScaledImage,
+  orientation: number,
+): { width: number; height: number; row: (y: number, into: Uint8Array) => void } {
   const { width, height, channels, pixels } = image;
+  if (orientation < 2 || orientation > 8) {
+    const stride = width * channels;
+    return {
+      width,
+      height,
+      row: (y, into) => {
+        into.set(pixels.subarray(y * stride, (y + 1) * stride));
+      },
+    };
+  }
   const outWidth = orientation >= 5 ? height : width;
   const outHeight = orientation >= 5 ? width : height;
-  const out = new Uint8Array(pixels.length);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const [tx, ty] = destination(orientation, x, y, width, height);
-      const from = (y * width + x) * channels;
-      const to = (ty * outWidth + tx) * channels;
-      for (let c = 0; c < channels; c++) out[to + c] = pixels[from + c] ?? 0;
-    }
-  }
-  return { width: outWidth, height: outHeight, channels, pixels: out };
+  return {
+    width: outWidth,
+    height: outHeight,
+    row: (ty, into) => {
+      for (let tx = 0; tx < outWidth; tx++) {
+        const [x, y] = source(orientation, tx, ty, width, height);
+        const from = (y * width + x) * channels;
+        for (let c = 0; c < channels; c++) into[tx * channels + c] = pixels[from + c] ?? 0;
+      }
+    },
+  };
 }
 
 /**
@@ -214,7 +247,8 @@ export async function renderTiffPage(
   }
   const info = readPage(file, readIfd(file, ifd));
   const converter = rowConverter(info, options.grayscale === true);
-  const size = targetSize(info, maxEdge);
+  // Sized, and bounded, before the first byte of output is allocated.
+  const size = targetSize(info, maxEdge, converter.channels);
   const scaler = new AreaScaler(
     info.width,
     info.height,
@@ -232,13 +266,8 @@ export async function renderTiffPage(
       scaler.push(row);
     }
   }
-  const image = orient(scaler.finish(), info.orientation);
-  const png = await encodePng({
-    width: image.width,
-    height: image.height,
-    channels: image.channels === 1 ? 1 : 3,
-    pixels: image.pixels,
-  });
+  const image = oriented(scaler.finish(), info.orientation);
+  const png = await encodePngRows(image.width, image.height, converter.channels, image.row);
   return {
     png,
     width: image.width,

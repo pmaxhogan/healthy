@@ -8,9 +8,16 @@ module exists for is at most a few thousand pixels a side (a 600 dpi A4 is
 
  - each side is at most 65,535 pixels and the page at most 100 million pixels
    (a 600 dpi A3 bilevel scan is 70 million);
- - one decoded strip is at most 64 MiB (a 1700 x 2200 RGB page in a single strip
-   is 11 MB; a 600 dpi gray letter page is 34 MB; a 600 dpi RGB one, 100 MB,
-   would not fit a Worker's 128 MB and is refused rather than attempted).
+ - the whole page decodes to at most 256 MiB (width x height x samples x bits):
+   without that, a few megabytes of LZW could buy minutes of CPU in strips that
+   each pass the next bound;
+ - one strip that has to be decoded into a buffer of its own (anything compressed,
+   or with a predictor) is at most 25 MiB: a 2550 x 3300 RGB page (300 dpi letter)
+   in a single strip is 24 MiB and fits (so does a 300 dpi A4, 24.9 MiB), a 600 dpi gray letter page in a single
+   compressed strip (34 MB) does not and is refused rather than attempted, as is a
+   single-strip RGBA page at 300 dpi. A page in many strips (what scanners write)
+   has no such limit short of the one above. An uncompressed strip is read in place
+   from the file and costs no memory of its own.
 
 These bound what is decoded from untrusted bytes. They do not limit what is
 stored: the stored file is whatever the portal served.
@@ -24,7 +31,8 @@ import type { Ifd, TiffFile } from "./parse.ts";
 
 export const MAX_SIDE = 65_535;
 export const MAX_PIXELS = 100_000_000;
-export const MAX_STRIP_BYTES = 64 * 1024 * 1024;
+export const MAX_DECODED_BYTES = 256 * 1024 * 1024;
+export const MAX_STRIP_BYTES = 25 * 1024 * 1024;
 
 export type CompressionName =
   "none" | "lzw" | "packbits" | "deflate" | "ccitt-rle" | "ccitt-g3" | "ccitt-g4";
@@ -178,6 +186,38 @@ function checkSize(width: number, height: number): void {
   );
 }
 
+/**
+Refuse a page whose whole decoded size is past the bound, before anything else is
+read from the file: the page as a whole, not one strip, is what costs CPU.
+*/
+function checkDecodedSize(
+  width: number,
+  height: number,
+  samplesPerPixel: number,
+  bitsPerSample: number,
+): void {
+  const decodedBytes = Math.ceil((width * samplesPerPixel * bitsPerSample) / 8) * height;
+  if (decodedBytes > MAX_DECODED_BYTES) {
+    throw new RenderError(
+      "too_large",
+      `a TIFF page of ${String(decodedBytes)} decoded bytes is past the decoding limit (${String(MAX_DECODED_BYTES)})`,
+    );
+  }
+}
+
+/**
+Refuse a strip too big to decode into a buffer of its own. A strip read in place from
+the file (uncompressed, no predictor) has no buffer of its own, so nothing here to protect.
+*/
+function checkStrip(stripBytes: number, inPlace: boolean): void {
+  if (!inPlace && stripBytes > MAX_STRIP_BYTES) {
+    throw new RenderError(
+      "too_large",
+      `a TIFF strip of ${String(stripBytes)} bytes is past the decoding limit (${String(MAX_STRIP_BYTES)})`,
+    );
+  }
+}
+
 /** Read and validate one IFD as a page. Throws a typed `RenderError`; never returns a half-valid page. */
 export function readPage(file: TiffFile, ifd: Ifd): PageInfo {
   if (ifd.has(322) || ifd.has(324))
@@ -197,6 +237,7 @@ export function readPage(file: TiffFile, ifd: Ifd): PageInfo {
   if (bitsList.some((bits) => bits !== bitsPerSample)) {
     throw unsupported("samples of different widths are not supported");
   }
+  checkDecodedSize(width, height, samplesPerPixel, bitsPerSample);
   if (tagOr(file, ifd, 284, 1) === 2 && samplesPerPixel > 1) {
     throw unsupported("planar (separate-plane) data is not supported");
   }
@@ -240,12 +281,6 @@ export function readPage(file: TiffFile, ifd: Ifd): PageInfo {
     throw corrupt("a palette image without a full ColorMap");
   }
   const rowBytes = Math.ceil((width * samplesPerPixel * bitsPerSample) / 8);
-  if (rowBytes * rowsPerStrip > MAX_STRIP_BYTES) {
-    const size = String(rowBytes * rowsPerStrip);
-    throw new RenderError(
-      "too_large",
-      `a TIFF strip of ${size} bytes is past the decoding limit (${String(MAX_STRIP_BYTES)})`,
-    );
-  }
+  checkStrip(rowBytes * rowsPerStrip, compression === "none" && predictorValue !== 2);
   return { ...partial, rowBytes };
 }

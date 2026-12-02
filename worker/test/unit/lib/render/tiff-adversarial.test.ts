@@ -4,7 +4,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { isRenderError, renderTiffPage, tiffPageCount } from "../../../../src/lib/render/index.ts";
-import { MAX_PIXELS, MAX_SIDE, MAX_STRIP_BYTES } from "../../../../src/lib/render/tiff/page.ts";
+import {
+  MAX_DECODED_BYTES,
+  MAX_PIXELS,
+  MAX_SIDE,
+  MAX_STRIP_BYTES,
+} from "../../../../src/lib/render/tiff/page.ts";
 
 import {
   grayPattern,
@@ -117,6 +122,25 @@ describe("TIFF structure", () => {
   });
 });
 
+/** An 8 x 8 RGB page whose declared size and strip are patched to `width` x `height` in one strip. */
+async function declared(width: number, height: number, compression: "none" | "packbits") {
+  const bytes = await writeTiff([
+    {
+      width: 8,
+      height: 8,
+      data: new Uint8Array(192),
+      photometric: 2,
+      samplesPerPixel: 3,
+      bitsPerSample: 8,
+      compression,
+    },
+  ]);
+  patchTag(bytes, 256, width);
+  patchTag(bytes, 257, height);
+  patchTag(bytes, 278, height);
+  return bytes;
+}
+
 describe("TIFF size bounds (refused before anything is allocated)", () => {
   it.each([
     ["a width past the side limit", MAX_SIDE + 1, 10],
@@ -131,23 +155,32 @@ describe("TIFF size bounds (refused before anything is allocated)", () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 
-  it("refuses a single strip that would decode to more than 64 MiB", async () => {
-    // 5000 x 5000 RGB in one strip is 75 MB, past the strip limit.
-    expect(5000 * 5000 * 3).toBeGreaterThan(MAX_STRIP_BYTES);
-    const bytes = await writeTiff([
-      {
-        width: 8,
-        height: 8,
-        data: new Uint8Array(192),
-        photometric: 2,
-        samplesPerPixel: 3,
-        bitsPerSample: 8,
-      },
-    ]);
-    patchTag(bytes, 256, 5000);
-    patchTag(bytes, 257, 5000);
-    patchTag(bytes, 278, 5000);
+  it("refuses a compressed single strip that would decode to more than 25 MiB", async () => {
+    // 3300 x 3300 RGB in one strip is 32 MB; 5000 x 5000 is 75 MB.
+    expect(3300 * 3300 * 3).toBeGreaterThan(MAX_STRIP_BYTES);
+    for (const side of [3300, 5000]) {
+      const started = performance.now();
+      const bytes = await declared(side, side, "packbits");
+      expect(await codeOf(renderTiffPage(bytes, 0))).toBe("too_large");
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it("does not apply the strip bound to an uncompressed strip, which is read in place", async () => {
+    // 4000 x 4000 RGB is 48 MB of file in real life; here the bytes are missing, so it fails on that,
+    // not on the strip bound.
+    const bytes = await declared(4000, 4000, "none");
+    expect(await codeOf(renderTiffPage(bytes, 0))).not.toBe("too_large");
+  });
+
+  it("refuses a page that would decode to more than 256 MiB in all, whatever its strips", async () => {
+    // 10000 x 10000 RGB is 300 MB (under the 100 M pixel bound, in strips that each pass).
+    expect(10_000 * 10_000 * 3).toBeGreaterThan(MAX_DECODED_BYTES);
+    const bytes = await declared(10_000, 10_000, "none");
+    patchTag(bytes, 278, 100);
+    const started = performance.now();
     expect(await codeOf(renderTiffPage(bytes, 0))).toBe("too_large");
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("accepts a page exactly at the pixel bound when the strip is bilevel and small", async () => {

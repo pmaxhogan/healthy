@@ -11,7 +11,7 @@ left) was the smallest in total (1950 KiB against 1958 for `up` and 2062 for
 for any filter to find; the other two stay so the choice can be re-measured.
 */
 
-import { deflateZlib } from "./zlib.ts";
+import { startDeflate } from "./zlib.ts";
 
 export type PngFilter = "none" | "sub" | "up";
 
@@ -46,42 +46,45 @@ function crc32(bytes: Uint8Array, start: number, end: number): number {
 
 const FILTER_BYTE: Record<PngFilter, number> = { none: 0, sub: 1, up: 2 };
 
-/** One scanline, filtered, into `raw` at `dst` (after its filter byte). */
-function filterRow(
-  input: PngInput,
+/**
+One scanline, filtered, into `out` (after its filter byte at `out[at - 1]`).
+`previous` is the scanline above, or null on the first row.
+*/
+function filterLine(
+  line: Uint8Array,
+  previous: Uint8Array | null,
   filter: PngFilter,
-  y: number,
-  raw: Uint8Array,
-  dst: number,
+  channels: number,
+  out: Uint8Array,
+  at: number,
 ): void {
-  const { width, channels, pixels } = input;
-  const stride = width * channels;
-  const src = y * stride;
+  const stride = line.length;
+  out[at - 1] = FILTER_BYTE[filter];
   if (filter === "none") {
-    raw.set(pixels.subarray(src, src + stride), dst);
+    out.set(line, at);
     return;
   }
   // `up` subtracts the byte above (nothing on the first row), `sub` the byte one pixel left.
-  const back = filter === "up" ? stride : channels;
   for (let x = 0; x < stride; x++) {
-    const reference = filter === "up" ? y > 0 : x >= channels;
-    const other = reference ? (pixels[src + x - back] ?? 0) : 0;
-    raw[dst + x] = ((pixels[src + x] ?? 0) - other) & 0xff;
+    let other = 0;
+    if (filter === "up") other = previous === null ? 0 : (previous[x] ?? 0);
+    else if (x >= channels) other = line[x - channels] ?? 0;
+    out[at + x] = ((line[x] ?? 0) - other) & 0xff;
   }
 }
 
-/** Scanlines with their leading filter byte, ready for zlib. */
-function filtered(input: PngInput, filter: PngFilter): Uint8Array {
-  const { width, height, channels } = input;
-  const stride = width * channels;
-  const raw = new Uint8Array(height * (stride + 1));
-  for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = FILTER_BYTE[filter];
-    filterRow(input, filter, y, raw, y * (stride + 1) + 1);
-  }
-  return raw;
+/** The crc32 of `bytes`, continued from `crc` (start with 0xffffffff, finish with `finishCrc`). */
+function crcUpdate(crc: number, bytes: Uint8Array): number {
+  let c = crc;
+  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
+  return c;
 }
 
+function finishCrc(crc: number): number {
+  return (crc ^ 0xff_ff_ff_ff) >>> 0;
+}
+
+/** A small chunk, whole. */
 function chunk(type: string, body: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + body.length);
   const view = new DataView(out.buffer);
@@ -89,6 +92,79 @@ function chunk(type: string, body: Uint8Array): Uint8Array {
   for (let index = 0; index < 4; index++) out[4 + index] = type.codePointAt(index) ?? 0;
   out.set(body, 8);
   view.setUint32(8 + body.length, crc32(out, 4, 8 + body.length));
+  return out;
+}
+
+/** Bytes of filtered scanlines handed to the compressor at a time. */
+const BAND_BYTES = 256 * 1024;
+
+/**
+Encode an image of 8-bit gray or RGB scanlines as a PNG, one band of rows at a time.
+
+`row(y, into)` writes scanline `y` (`width * channels` bytes) into `into`. Nothing
+holds the whole image here: a band of filtered rows goes to the compressor and is
+dropped, so beyond the caller's own pixels the memory is the compressed output,
+twice at the very end (the compressor's chunks, then the finished file).
+*/
+export async function encodePngRows(
+  width: number,
+  height: number,
+  channels: 1 | 3,
+  row: (y: number, into: Uint8Array) => void,
+  filter: PngFilter = "sub",
+): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new RangeError("a PNG needs a positive integer width and height");
+  }
+  const stride = width * channels;
+  let line: Uint8Array = new Uint8Array(stride);
+  let previous: Uint8Array | null = null;
+  const deflater = startDeflate();
+  const rowsPerBand = Math.max(1, Math.floor(BAND_BYTES / (stride + 1)));
+  for (let top = 0; top < height; top += rowsPerBand) {
+    const rows = Math.min(rowsPerBand, height - top);
+    // A fresh buffer per band: the compressor may still be reading the last one.
+    const band = new Uint8Array(rows * (stride + 1));
+    for (let r = 0; r < rows; r++) {
+      row(top + r, line);
+      filterLine(line, previous, filter, channels, band, r * (stride + 1) + 1);
+      // The line just filtered is the next one's `previous`; the older one is free to overwrite.
+      const free: Uint8Array = previous ?? new Uint8Array(stride);
+      previous = line;
+      line = free;
+    }
+    await deflater.write(band);
+  }
+  const { chunks, length } = await deflater.finish();
+
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  header[8] = 8; // bit depth
+  header[9] = channels === 1 ? 0 : 2; // colour type: grayscale, truecolour
+  // compression, filter method and interlace stay 0
+  const ihdr = chunk("IHDR", header);
+  const iend = chunk("IEND", new Uint8Array(0));
+  const out = new Uint8Array(SIGNATURE.length + ihdr.length + 12 + length + iend.length);
+  let at = 0;
+  out.set(SIGNATURE, at);
+  at += SIGNATURE.length;
+  out.set(ihdr, at);
+  at += ihdr.length;
+  // The IDAT chunk, its data placed straight from the compressor's chunks.
+  const idat = at;
+  new DataView(out.buffer).setUint32(at, length);
+  for (let index = 0; index < 4; index++) out[at + 4 + index] = "IDAT".codePointAt(index) ?? 0;
+  at += 8;
+  for (const piece of chunks) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  const crc = finishCrc(crcUpdate(0xff_ff_ff_ff, out.subarray(idat + 4, at)));
+  new DataView(out.buffer).setUint32(at, crc);
+  at += 4;
+  out.set(iend, at);
   return out;
 }
 
@@ -101,25 +177,14 @@ export async function encodePng(input: PngInput, filter: PngFilter = "sub"): Pro
   if (pixels.length !== width * height * channels) {
     throw new RangeError("pixel buffer does not match width * height * channels");
   }
-  const header = new Uint8Array(13);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, width);
-  view.setUint32(4, height);
-  header[8] = 8; // bit depth
-  header[9] = channels === 1 ? 0 : 2; // colour type: grayscale, truecolour
-  // compression, filter method and interlace stay 0
-  const data = await deflateZlib(filtered(input, filter));
-  const parts = [
-    SIGNATURE,
-    chunk("IHDR", header),
-    chunk("IDAT", data),
-    chunk("IEND", new Uint8Array(0)),
-  ];
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
+  const stride = width * channels;
+  return encodePngRows(
+    width,
+    height,
+    channels,
+    (y, into) => {
+      into.set(pixels.subarray(y * stride, (y + 1) * stride));
+    },
+    filter,
+  );
 }

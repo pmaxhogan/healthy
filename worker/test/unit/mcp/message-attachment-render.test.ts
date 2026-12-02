@@ -201,7 +201,7 @@ describe("a TIFF scan", () => {
     storeFile("image/tiff", await writeTiff([tiffPage(200, 100)]));
 
     const small = await answer({ maxEdge: 50 });
-    const large = await answer({ maxEdge: 4000 });
+    const large = await answer({ maxEdge: 2048 });
 
     expect(small.item).toMatchObject({ width: 50, height: 25 });
     expect(large.item).toMatchObject({ width: 200, height: 100 });
@@ -227,10 +227,45 @@ describe("a TIFF scan", () => {
     expect(envelope.detail).toBe("page 4 of a 3-page TIFF");
   });
 
+  it("does not say how many pages there are to a caller whose policy hides pageCount", async () => {
+    storeFile("image/tiff", await threePageTiff());
+    world.state.rules = rules({
+      rule_type: "field",
+      target: "sig-count",
+      scope_tool: "get_message_attachment",
+      paths_json: JSON.stringify(["pageCount"]),
+    });
+
+    const { raw, envelope } = await answer({ page: 4 });
+
+    expect(raw.isError).toBe(true);
+    expect(envelope.error).toBe("invalid_page");
+    expect(envelope.detail).toBe("page 4 does not exist in this TIFF");
+    expect(raw.content[0]?.text).not.toContain("3-page");
+  });
+
+  it("does not look at the page asked for when the policy hides the image", async () => {
+    storeFile("image/tiff", await threePageTiff());
+    world.state.rules = rules({
+      rule_type: "field",
+      target: "sig-img",
+      scope_tool: "get_message_attachment",
+      paths_json: JSON.stringify(["image", "pageCount"]),
+    });
+
+    const { raw, item } = await answer({ page: 9 });
+
+    // An answer, not an error: neither the count nor whether the page exists leaves.
+    expect(raw.isError).toBeUndefined();
+    expect(item).not.toHaveProperty("pageCount");
+    expect(raw.content[0]?.text).not.toContain("3-page");
+    expect(raw.content[0]?.text).not.toContain("invalid_page");
+  });
+
   it("rejects a page below 1 and a maxEdge outside the library's bounds", async () => {
     storeFile("image/tiff", await threePageTiff());
 
-    for (const args of [{ page: 0 }, { page: 1.5 }, { maxEdge: 15 }, { maxEdge: 8193 }]) {
+    for (const args of [{ page: 0 }, { page: 1.5 }, { maxEdge: 15 }, { maxEdge: 2049 }]) {
       const raw = await rawCall(args);
       expect(raw.isError, JSON.stringify(args)).toBe(true);
       expect(raw.content.map((block) => block.type)).toStrictEqual(["text"]);
@@ -359,6 +394,21 @@ describe("a PDF", () => {
     expect(raw.isError).toBe(true);
     expect(envelope.error).toBe("invalid_page");
     expect(envelope.detail).toBe("page 3 of a 2-page PDF");
+  });
+
+  it("does not say how many pages a PDF has to a caller whose policy hides pageCount", async () => {
+    storeFile("application/pdf", await two());
+    world.state.rules = rules({
+      rule_type: "field",
+      target: "sig-count",
+      scope_tool: "get_message_attachment",
+      paths_json: JSON.stringify(["pageCount"]),
+    });
+
+    const { raw, envelope } = await answer({ pages: [9] });
+
+    expect(raw.isError).toBe(true);
+    expect(envelope.detail).toBe("page 9 does not exist in this PDF");
   });
 
   it("marks a page with no text layer, and leaves the item's code off while another has text", async () => {

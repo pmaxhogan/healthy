@@ -57,10 +57,11 @@ describe("document rendering in workerd", () => {
   ])("decodes %s", async (_name, base64) => {
     const bytes = base64ToBytes(base64);
     expect(tiffPageCount(bytes)).toBe(1);
-    const rendered = await renderTiffPage(bytes, 0, { maxEdge: 8192 });
+    const rendered = await renderTiffPage(bytes, 0, { maxEdge: 2048 });
     const decoded = await decodePng(rendered.png);
-    expect(decoded.width).toBe(rendered.sourceWidth);
-    expect(decoded.height).toBe(rendered.sourceHeight);
+    // The page as it came out: its own size, or MAX_EDGE for a page wider than that.
+    expect(decoded).toMatchObject({ width: rendered.width, height: rendered.height });
+    expect(rendered.width).toBe(Math.min(rendered.sourceWidth, 2048));
     expect(decoded.pixels.some((value) => value !== decoded.pixels[0])).toBe(true);
   });
 

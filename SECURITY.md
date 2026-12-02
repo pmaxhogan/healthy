@@ -861,6 +861,15 @@ history in CI.
   and the TIFF decoder run in the Worker on bytes already stored or fetched, make
   no request, and are loaded only for the call that needs them. Logs carry codes
   and counts, never extracted text or a library's message.
+- Known limits of reading documents in the Worker. The TIFF decoder is bounded before
+  it allocates (side, pixels, total decoded bytes, one strip, the output page; see
+  docs/mcp.md), but the PDF reader (pdf.js) has no memory guard of its own: a
+  stream that inflates enormously inside a content stream is decoded whole, and
+  can take the isolate with it, which serves every MCP call. The PDF is one the
+  owner's own health system or portal served, which is why this is accepted
+  today. The structural fix, for this and for the TIFF bounds, is to do the
+  reading in a separate Worker behind a service binding, so that a runaway read
+  costs only that Worker's isolate.
 - A secure message two portals show is recognised as one only by identical
   content (instant, author role, text). A copy of a denied health system's
   message is dropped only when that system's own copy is stored, as with visits;

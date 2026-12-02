@@ -110,6 +110,25 @@ function unreadable(
   };
 }
 
+/**
+The `invalid_page` detail: the page asked for, and how many pages the file has when
+the policy releases `pageCount` (a rule that hides it hides it here too).
+*/
+function pageDetail(
+  input: RenderInput,
+  base: TaggedItem,
+  page: number,
+  kind: "TIFF" | "PDF",
+  pageCount: number | undefined,
+): string {
+  const counted =
+    pageCount !== undefined &&
+    fieldReleased(input.tool, input.rules, { ...base, pageCount }, input.source, "pageCount");
+  return counted
+    ? `page ${String(page)} of a ${String(pageCount)}-page ${kind}`
+    : `page ${String(page)} does not exist in this ${kind}`;
+}
+
 async function renderTiff(input: RenderInput, render: RenderModule): Promise<RenderedAttachment> {
   const { bytes, args } = input;
   const warnings = ignored(args, ["page", "maxEdge"]);
@@ -121,18 +140,19 @@ async function renderTiff(input: RenderInput, render: RenderModule): Promise<Ren
     return unreadable(input, error, {}, warnings);
   }
   const page = args.page ?? 1;
+  const image = { contentType: "image/png", returnedAs: "image content block" };
+  const described = { ...base, pageCount, page, image };
+  // The page is only rendered for a caller whose policy would release it. Until that is
+  // known nothing is said about the file's pages: not even that one does not exist.
+  if (!fieldReleased(input.tool, input.rules, described, input.source, "image")) {
+    return { ok: true, item: described, image: null, warnings };
+  }
   if (page > pageCount) {
     return {
       ok: false,
       code: "invalid_page",
-      detail: `page ${String(page)} of a ${String(pageCount)}-page TIFF`,
+      detail: pageDetail(input, base, page, "TIFF", pageCount),
     };
-  }
-  const image = { contentType: "image/png", returnedAs: "image content block" };
-  const described = { ...base, pageCount, page, image };
-  // The page is only rendered for a caller whose policy would release it.
-  if (!fieldReleased(input.tool, input.rules, described, input.source, "image")) {
-    return { ok: true, item: described, image: null, warnings };
   }
   try {
     const rendered = await render.renderTiffPage(
@@ -167,20 +187,21 @@ function inPageOrder(pages: readonly number[]): number[] {
 
 /** The `invalid_page` detail for a PDF that has fewer pages than were asked for. */
 async function missingPdfPage(
+  input: RenderInput,
   render: RenderModule,
-  bytes: Uint8Array,
   wanted: readonly number[],
 ): Promise<string> {
+  const base = withoutNote(input.item);
   let count: number | undefined;
   try {
-    count = await render.pdfPageCount(bytes);
+    count = await render.pdfPageCount(input.bytes);
   } catch {
     count = undefined;
   }
-  const last = String(wanted.at(-1));
-  if (count === undefined) return `page ${last} of a PDF with fewer pages`;
-  const missing = wanted.find((page) => page > count);
-  return `page ${missing === undefined ? last : String(missing)} of a ${String(count)}-page PDF`;
+  const last = wanted.at(-1) ?? 0;
+  const limit = count ?? Infinity;
+  const missing = wanted.find((page) => page > limit);
+  return pageDetail(input, base, missing ?? last, "PDF", count);
 }
 
 async function readPdf(input: RenderInput, render: RenderModule): Promise<RenderedAttachment> {
@@ -218,7 +239,7 @@ async function readPdf(input: RenderInput, render: RenderModule): Promise<Render
       return {
         ok: false,
         code: "invalid_page",
-        detail: await missingPdfPage(render, bytes, wanted),
+        detail: await missingPdfPage(input, render, wanted),
       };
     }
     return unreadable(input, error, {}, warnings);

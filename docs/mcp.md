@@ -1013,31 +1013,54 @@ that ends mid-pass leaves the rest for the next run.
   `note`, never as base64. A PDF or TIFF is told by its bytes, whatever type the
   portal reported. It reads storage only; it never talks to a portal.
   - Arguments beyond `attachmentId`: `page` (TIFF, 1-based, default 1) and
-    `maxEdge` (TIFF, the longest side in pixels, 16 to 8192, default 1600; a
-    smaller page is never enlarged) choose and size the page; `pages` (PDF, a list
-    of 1-based page numbers, default every page) limits the text. An argument
-    that does not apply to the file comes back as an `argument_ignored:<name>`
-    warning. A page past the end is an `invalid_page` error whose `detail` names
-    the page count; page through a scan by calling again with the next `page`.
-  - A TIFF answer adds `pageCount`, `page`, `width`, `height` and `rendered:
-"png"` to the item, and the image block follows it. A PDF answer adds
-    `pageCount`, `chars`, `pages` (`{page, chars, hasText}`, with `code:
-"no_text_layer"` on a page with no text) and `text` (every page asked for,
-    each behind a `--- page N of M ---` line). `code: "encrypted"` (no text) and
-    `code: "no_text_layer"` (no page has text) also appear on the item with a
-    `note`. A rule that hides `text` withholds a PDF's words without reading
-    the file, and one that hides `image` withholds a TIFF page without rendering
-    it. Rendering CPU is the only cost; nothing is cached or stored.
+    `maxEdge` (TIFF, the longest side in pixels, 16 to **2048**, default 1600; a
+    larger value is refused as an invalid argument, and a smaller page is never
+    enlarged) choose and size the page; `pages` (PDF, a list of 1-based page
+    numbers, default every page) limits the text. An argument that does not
+    apply to the file comes back as an `argument_ignored:<name>` warning. A page
+    past the end is an `invalid_page` error whose `detail` names the page count
+    (or only the page, when the policy hides `pageCount`; and when the policy hides
+    `image`, the page is not looked at and there is no error); page through a scan
+    by calling again with the next `page`.
+  - A TIFF answer adds `pageCount`, `page`, `width`, `height` and
+    `rendered: "png"` to the item, and the image block follows it. `width` and
+    `height` say what the page came out at: a colour page whose picture would pass
+    6 MiB (a letter page at `maxEdge` 2048 would) comes out smaller than asked.
+    A PDF answer adds `pageCount`, `chars`, `pages` (`{page, chars, hasText}`,
+    with `code: "no_text_layer"` on a page with no text) and `text` (every page
+    asked for, each behind a `--- page N of M ---` line). `code: "encrypted"` (no
+    text) and `code: "no_text_layer"` (no page has text) also appear on the item
+    with a `note`. A rule that hides `text` withholds a PDF's words without
+    reading the file, and one that hides `image` withholds a TIFF page without
+    rendering it. Rendering CPU is the only cost; nothing is cached or stored.
   - A file the reader cannot decode keeps its metadata and gets a `code`
     (`document_corrupt`, `document_unsupported_format`, `document_too_large`,
     `document_render_failed`), a fixed `note` and the same code as a warning.
     Logs carry the code and the tool name, never a byte of the file.
-    The TIFF decoder reads strips (none, PackBits, LZW, Deflate, CCITT Group 3 and
-  4. and refuses tiles, planar data, CMYK, JPEG-in-TIFF and BigTIFF; the PDF
-     reader reads a text layer only (a scan inside a PDF has none, and cannot be
-     shown as an image here). A conversation whose messages come from
-     two health systems' portals (one has a reply the other has not listed yet) is
-     one item per health system, in both tools.
+  - What the decoder reads and refuses. TIFF strips (none, PackBits, LZW, Deflate,
+    CCITT Group 3 and 4); tiles, planar data, CMYK, JPEG-in-TIFF and BigTIFF are
+    refused. A bilevel page from an unusual writer (CCITT with BlackIsZero
+    follows libtiff) can come out inverted; it is still legible. The PDF reader
+    reads a text layer only (a scan inside a PDF has none, and cannot be shown as
+    an image here).
+  - What rendering may cost: the Worker's isolate is about 128 MB and serves every
+    MCP call, so the work is bounded before it starts, and a refusal is always a
+    typed `document_too_large`, never a partial image. A page is at most 100
+    million pixels and 256 MiB decoded in all; a strip that must be decoded into
+    a buffer of its own (compressed, or with a predictor) is at most 25 MiB, so a
+    300 dpi letter or A4 page in one RGB strip fits and a 600 dpi gray letter
+    page in one compressed strip does not (the same page in the 8 to 64 row strips
+    scanners write has no such limit); an uncompressed strip is read in place.
+    The page that comes out is at most 2048 on a side and 6 MiB, and the PNG is
+    written a band at a time. Measured peak extra memory in Node (RSS over a
+    process that has read the file; the page renders alone): a 200 dpi letter
+    RGB LZW strip 31 to 33 MB, a 300 dpi letter RGB one-strip page 45 MB (57 MB with
+    incompressible noise), the worst admitted by the strip bound (a 300 dpi A4
+    RGB noise strip at 25 MiB) 55 to 58 MB, an 8192 x 8192 bilevel page of 1 KB
+    17 MB. Before these bounds the same files cost 41, 56 (69), 71 and 207 MB, and
+    a 4000 x 2600 RGB page 129 MB.
+    A conversation whose messages come from two health systems' portals (one has a
+    reply the other has not listed yet) is one item per health system, in both tools.
 - **One message, one item, across organisations.** Each portal also shows the
   conversations of the other organisations the chart is linked to, so one
   message can be stored twice. Two copies are one message only when they carry

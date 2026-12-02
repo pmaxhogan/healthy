@@ -104,8 +104,10 @@ const ATTACHMENT_ARGS = toolArgs({
     .optional()
     .describe(
       `A TIFF scan only: the longest side of the rendered page in pixels, ${String(MIN_EDGE)} to ` +
-        `${String(MAX_EDGE)} (default ${String(DEFAULT_MAX_EDGE)}). A page smaller than this is ` +
-        "never enlarged; raise it for small print.",
+        `${String(MAX_EDGE)} (default ${String(DEFAULT_MAX_EDGE)}); a larger value is refused. A ` +
+        "page smaller than this is never enlarged, and a colour page whose picture would pass " +
+        "6 MiB comes out smaller than asked (`width` and `height` say what it is). Raise it for " +
+        "small print.",
     ),
   pages: z
     .array(z.number().int().min(1))
