@@ -1052,7 +1052,7 @@ that ends mid-pass leaves the rest for the next run.
     MCP call, so the work is bounded before it starts, and a refusal is always a
     typed `document_too_large`, never a partial image. A page is at most 100
     million pixels and 256 MiB decoded in all; a strip that must be decoded into
-    a buffer of its own (compressed, or with a predictor) is at most 25 MiB, so a
+    a buffer of its own (compressed, with a predictor, or with FillOrder 2) is at most 25 MiB, so a
     300 dpi letter or A4 page in one RGB strip fits and a 600 dpi gray letter
     page in one compressed strip does not (the same page in the 8 to 64 row strips
     scanners write has no such limit); an uncompressed strip is read in place.

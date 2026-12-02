@@ -17,7 +17,7 @@ import { decodeCcitt } from "./ccitt.ts";
 import { rowConverter } from "./convert.ts";
 import { lzwDecode } from "./lzw.ts";
 import { packBitsDecode } from "./packbits.ts";
-import { readPage } from "./page.ts";
+import { needsStripBuffer, readPage } from "./page.ts";
 import { listIfds, openTiff, readIfd } from "./parse.ts";
 
 import type { ScaledImage } from "../scale.ts";
@@ -43,9 +43,11 @@ export interface RenderedTiffPage {
   compression: CompressionName;
 }
 
-/** Reverse the bit order of every byte (FillOrder 2), into a copy. */
-function reverseBits(bytes: Uint8Array): Uint8Array {
-  const out = new Uint8Array(bytes.length);
+/** Reverse the bit order of every byte (FillOrder 2), into `out` or a copy. */
+function reverseBits(
+  bytes: Uint8Array,
+  out: Uint8Array = new Uint8Array(bytes.length),
+): Uint8Array {
   for (const [index, value] of bytes.entries()) {
     let v = value;
     v = ((v & 0xf0) >> 4) | ((v & 0x0f) << 4);
@@ -71,8 +73,18 @@ function undoPredictor(data: Uint8Array, info: PageInfo, rows: number): void {
   }
 }
 
-/** One strip's rows as stored bytes (`rows * rowBytes`), fully decompressed. */
-async function decodeStrip(file: TiffFile, info: PageInfo, strip: number): Promise<Uint8Array> {
+/**
+One strip's rows as stored bytes (`rows * rowBytes`), fully decompressed. `scratch`
+(`rowBytes * rowsPerStrip` bytes, one buffer for the whole page) is where a strip that
+needs a buffer is decoded: the caller is done with one strip before asking for the
+next, so one buffer serves them all instead of one allocation per strip.
+*/
+async function decodeStrip(
+  file: TiffFile,
+  info: PageInfo,
+  strip: number,
+  scratch: Uint8Array,
+): Promise<Uint8Array> {
   const rows = Math.min(info.rowsPerStrip, info.height - strip * info.rowsPerStrip);
   const expected = rows * info.rowBytes;
   const offset = info.stripOffsets[strip] ?? 0;
@@ -81,29 +93,37 @@ async function decodeStrip(file: TiffFile, info: PageInfo, strip: number): Promi
     throw new RenderError("corrupt", `TIFF strip ${String(strip)} runs past the end of the file`);
   }
   let compressed = file.bytes.subarray(offset, offset + count);
-  const bitwise = info.compression === "none" || info.compression.startsWith("ccitt");
-  if (bitwise && info.fillOrder === 2) compressed = reverseBits(compressed);
+  if (info.compression.startsWith("ccitt") && info.fillOrder === 2) {
+    compressed = reverseBits(compressed);
+  }
 
   let data: Uint8Array;
   switch (info.compression) {
     case "none": {
       if (count < expected)
         throw new RenderError("corrupt", `TIFF strip ${String(strip)} is shorter than its rows`);
-      // A view of the caller's bytes: copied only if the predictor has to write into it.
-      data = compressed.subarray(0, expected);
-      if (info.predictor) data = Uint8Array.from(data);
+      const stored = compressed.subarray(0, expected);
+      if (needsStripBuffer(info)) {
+        // Bits reversed, or a predictor to undo, row by row into the strip buffer.
+        data = scratch.subarray(0, expected);
+        if (info.fillOrder === 2) reverseBits(stored, data);
+        else data.set(stored);
+      } else {
+        // A view of the caller's bytes: nothing is copied.
+        data = stored;
+      }
       break;
     }
     case "lzw": {
-      data = lzwDecode(compressed, expected);
+      data = lzwDecode(compressed, expected, scratch);
       break;
     }
     case "packbits": {
-      data = packBitsDecode(compressed, expected);
+      data = packBitsDecode(compressed, expected, scratch);
       break;
     }
     case "deflate": {
-      data = await inflateExact(compressed, expected);
+      data = await inflateExact(compressed, expected, scratch);
       break;
     }
     case "ccitt-rle":
@@ -112,12 +132,11 @@ async function decodeStrip(file: TiffFile, info: PageInfo, strip: number): Promi
       const kind = ({ "ccitt-rle": "rle", "ccitt-g3": "g3", "ccitt-g4": "g4" } as const)[
         info.compression
       ];
-      data = decodeCcitt(compressed, {
-        width: info.width,
-        rows,
-        kind,
-        twoDimensional: info.twoDimensional,
-      });
+      data = decodeCcitt(
+        compressed,
+        { width: info.width, rows, kind, twoDimensional: info.twoDimensional },
+        scratch,
+      );
       break;
     }
   }
@@ -258,8 +277,10 @@ export async function renderTiffPage(
   );
   const row = new Uint8Array(info.width * converter.channels);
   const strips = Math.ceil(info.height / info.rowsPerStrip);
+  // One buffer for every strip that is decoded rather than read in place.
+  const scratch = new Uint8Array(needsStripBuffer(info) ? info.rowBytes * info.rowsPerStrip : 0);
   for (let strip = 0; strip < strips; strip++) {
-    const data = await decodeStrip(file, info, strip);
+    const data = await decodeStrip(file, info, strip, scratch);
     const rows = Math.min(info.rowsPerStrip, info.height - strip * info.rowsPerStrip);
     for (let r = 0; r < rows; r++) {
       converter.convert(data, r * info.rowBytes, row);

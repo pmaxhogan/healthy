@@ -108,7 +108,7 @@ export async function readCached(
       ? { kind: "failure", reason: record.failure }
       : null;
   }
-  const { text, pageCount, pages, code, parts } = record;
+  const { text, pageCount, pages, code, parts, nonce } = record;
   if (typeof text !== "string") return null;
   let whole = text;
   if (typeof parts === "number" && parts > 1) {
@@ -118,10 +118,12 @@ export async function readCached(
         BINARY_TEXT_TYPE,
         `${key}#${String(index)}`,
       );
-      const piece = (next?.resource as Record<string, unknown> | undefined)?.text;
-      // A part gone (expired a moment apart, or never written) leaves no text to trust.
-      if (typeof piece !== "string") return null;
-      whole += piece;
+      const part = next?.resource as Record<string, unknown> | undefined;
+      // A part gone (expired a moment apart, or never written) leaves no text to trust, and
+      // neither does one from another write: a rewrite that was cut short leaves its new
+      // part 0 beside the old parts, and joining them would be a text nobody read.
+      if (typeof part?.text !== "string" || part.nonce !== nonce) return null;
+      whole += part.text;
     }
   }
   return {
@@ -145,6 +147,8 @@ export async function writeText(
 ): Promise<void> {
   const { text, ...summary } = body;
   const parts = splitText(text);
+  // Every part carries the same id, so parts of two writes can never be joined.
+  const nonce = crypto.randomUUID();
   await repos.fhirCache.upsertMany(
     healthSystemId,
     parts.map((part, index) =>
@@ -153,11 +157,11 @@ export async function writeText(
             resourceType: BINARY_TEXT_TYPE,
             id: key,
             text: part,
-            ...(parts.length > 1 && { parts: parts.length }),
+            ...(parts.length > 1 && { parts: parts.length, nonce }),
             ...summary,
             ...extra,
           }
-        : { resourceType: BINARY_TEXT_TYPE, id: `${key}#${String(index)}`, text: part },
+        : { resourceType: BINARY_TEXT_TYPE, id: `${key}#${String(index)}`, text: part, nonce },
     ),
     BINARY_TEXT_TTL_MS,
   );

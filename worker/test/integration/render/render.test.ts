@@ -28,6 +28,25 @@ import {
 // The render module inside real workerd: the same code the Worker bundles, with the
 // platform's CompressionStream, DecompressionStream and a dynamically imported PDF reader.
 
+/** An RGB page in Deflate strips of eight rows. */
+const deflatePage = (width: number, height: number) => ({
+  width,
+  height,
+  data: rgbPattern(width, height),
+  photometric: 2,
+  samplesPerPixel: 3,
+  bitsPerSample: 8,
+  compression: "deflate" as const,
+  rowsPerStrip: 8,
+});
+
+/** The pixels of one page of `bytes`, rendered at its own size. */
+async function pixelsOf(bytes: Uint8Array, index: number): Promise<Uint8Array> {
+  const rendered = await renderTiffPage(bytes, index, { maxEdge: 2048 });
+  const decoded = await decodePng(rendered.png);
+  return decoded.pixels;
+}
+
 describe("document rendering in workerd", () => {
   it("renders a TIFF page to a PNG, pixel for pixel", async () => {
     const data = rgbPattern(53, 30);
@@ -103,6 +122,26 @@ describe("document rendering in workerd", () => {
     ]);
     await expect(renderTiffPage(bytes, 3)).rejects.toMatchObject({ code: "page_out_of_range" });
     await expect(renderTiffPage(bytes.subarray(0, 12), 0)).rejects.toSatisfy(isRenderError);
+  });
+
+  it("reads a many-strip Deflate TIFF through workerd's DecompressionStream without detaching it", async () => {
+    // Each strip's compressed bytes go to the stream as a view of the file itself, with no
+    // copy: if the platform took ownership of (detached or transferred) that buffer, every
+    // strip after the first, and every later render from the same bytes, would read nothing.
+    const first = deflatePage(53, 30);
+    const second = deflatePage(40, 21);
+    const bytes = await writeTiff([first, second]);
+    const before = Uint8Array.from(bytes);
+
+    expect(await pixelsOf(bytes, 0)).toEqual(first.data);
+    // The caller's buffer is as it was: not detached, not emptied, not changed.
+    expect(bytes.buffer.byteLength).toBe(before.length);
+    expect(bytes).toHaveLength(before.length);
+    expect(bytes).toEqual(before);
+
+    expect(await pixelsOf(bytes, 1)).toEqual(second.data);
+    expect(await pixelsOf(bytes, 0)).toEqual(first.data);
+    expect(bytes).toEqual(before);
   });
 
   it("extracts PDF text through the dynamically imported reader", async () => {

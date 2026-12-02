@@ -142,6 +142,18 @@ describe("a text", () => {
     expect(await readCached(store, "hs", "bin")).toBeNull();
   });
 
+  it("is a miss when a part belongs to another write (a rewrite cut short)", async () => {
+    const { rows, store } = fakeStore();
+    await writeText(store, "hs", "bin", { text: "a".repeat(PART_CHARS + 1) }, extra);
+    const oldPart = rows.get("_binary_text/bin#1");
+    if (oldPart === undefined) throw new Error("the part was not stored");
+    // A second write whose parts 1.. never landed leaves its part 0 beside the old part.
+    await writeText(store, "hs", "bin", { text: "b".repeat(PART_CHARS + 1) }, extra);
+    rows.set("_binary_text/bin#1", oldPart);
+
+    expect(await readCached(store, "hs", "bin")).toBeNull();
+  });
+
   it("is a miss when a part has expired a moment before the first", async () => {
     const { clock, rows, store } = fakeStore();
     await writeText(store, "hs", "bin", { text: "x".repeat(PART_CHARS + 1) }, extra);

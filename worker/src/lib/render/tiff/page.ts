@@ -12,7 +12,7 @@ module exists for is at most a few thousand pixels a side (a 600 dpi A4 is
    without that, a few megabytes of LZW could buy minutes of CPU in strips that
    each pass the next bound;
  - one strip that has to be decoded into a buffer of its own (anything compressed,
-   or with a predictor) is at most 25 MiB: a 2550 x 3300 RGB page (300 dpi letter)
+   or with a predictor, or whose bits must be reversed) is at most 25 MiB: a 2550 x 3300 RGB page (300 dpi letter)
    in a single strip is 24 MiB and fits (so does a 300 dpi A4, 24.9 MiB), a 600 dpi gray letter page in a single
    compressed strip (34 MB) does not and is refused rather than attempted, as is a
    single-strip RGBA page at 300 dpi. A page in many strips (what scanners write)
@@ -206,11 +206,22 @@ function checkDecodedSize(
 }
 
 /**
-Refuse a strip too big to decode into a buffer of its own. A strip read in place from
-the file (uncompressed, no predictor) has no buffer of its own, so nothing here to protect.
+True when a strip is decoded in a buffer of its own: anything compressed, a predictor to
+undo, or bits to reverse (FillOrder 2). An uncompressed strip with none of those is a
+view of the file and has no buffer of its own.
 */
-function checkStrip(stripBytes: number, inPlace: boolean): void {
-  if (!inPlace && stripBytes > MAX_STRIP_BYTES) {
+export function needsStripBuffer(
+  info: Pick<PageInfo, "compression" | "predictor" | "fillOrder">,
+): boolean {
+  return info.compression !== "none" || info.predictor || info.fillOrder === 2;
+}
+
+/** Refuse a strip too big to decode into a buffer of its own; a strip read in place has none to protect. */
+function checkStrip(
+  stripBytes: number,
+  info: Pick<PageInfo, "compression" | "predictor" | "fillOrder">,
+): void {
+  if (needsStripBuffer(info) && stripBytes > MAX_STRIP_BYTES) {
     throw new RenderError(
       "too_large",
       `a TIFF strip of ${String(stripBytes)} bytes is past the decoding limit (${String(MAX_STRIP_BYTES)})`,
@@ -281,6 +292,6 @@ export function readPage(file: TiffFile, ifd: Ifd): PageInfo {
     throw corrupt("a palette image without a full ColorMap");
   }
   const rowBytes = Math.ceil((width * samplesPerPixel * bitsPerSample) / 8);
-  checkStrip(rowBytes * rowsPerStrip, compression === "none" && predictorValue !== 2);
+  checkStrip(rowBytes * rowsPerStrip, partial);
   return { ...partial, rowBytes };
 }

@@ -11,7 +11,7 @@ import { DEFAULT_MAX_EDGE, MAX_EDGE, MAX_OUTPUT_BYTES } from "../../../../src/li
 import { encodePng, encodePngRows } from "../../../../src/lib/render/png.ts";
 
 import { decodePng } from "./png-reader.ts";
-import { grayPattern, rgbPattern, seeded, writeTiff } from "./tiff-writer.ts";
+import { grayPattern, rgbPattern, seeded, short, writeTiff } from "./tiff-writer.ts";
 
 import type { PngFilter } from "../../../../src/lib/render/png.ts";
 
@@ -129,6 +129,64 @@ describe("pages that are legitimate at the strip bound", () => {
 function noRow(): void {
   // Nothing to fill.
 }
+
+describe("one strip buffer serves every strip", () => {
+  it.each(["none", "packbits", "lzw", "deflate"] as const)(
+    "%s strips decode pixel for pixel, and the file is left as it was",
+    async (compression) => {
+      // 41 rows in strips of 6: seven strips, the last one shorter, through one buffer.
+      const data = rgbPattern(97, 41);
+      const bytes = await writeTiff([
+        {
+          width: 97,
+          height: 41,
+          data,
+          photometric: 2,
+          samplesPerPixel: 3,
+          bitsPerSample: 8,
+          compression,
+          predictor: compression === "lzw" || compression === "deflate",
+          rowsPerStrip: 6,
+        },
+      ]);
+      const before = Uint8Array.from(bytes);
+
+      const rendered = await renderTiffPage(bytes, 0);
+      const decoded = await decodePng(rendered.png);
+
+      expect(decoded.pixels).toEqual(data);
+      expect(bytes).toEqual(before);
+    },
+  );
+
+  it("an uncompressed strip with bits to reverse is copied once, into that buffer, not into the file", async () => {
+    const data = grayPattern(40, 30);
+    const reversed = data.map((value) => {
+      let v = value;
+      v = ((v & 0xf0) >> 4) | ((v & 0x0f) << 4);
+      v = ((v & 0xcc) >> 2) | ((v & 0x33) << 2);
+      return ((v & 0xaa) >> 1) | ((v & 0x55) << 1);
+    });
+    const bytes = await writeTiff([
+      {
+        width: 40,
+        height: 30,
+        data: reversed,
+        photometric: 1,
+        bitsPerSample: 8,
+        rowsPerStrip: 7,
+        tags: [short(266, 2)],
+      },
+    ]);
+    const before = Uint8Array.from(bytes);
+
+    const rendered = await renderTiffPage(bytes, 0);
+    const decoded = await decodePng(rendered.png);
+
+    expect(decoded.pixels).toEqual(data);
+    expect(bytes).toEqual(before);
+  });
+});
 
 describe("the PNG is written a band at a time", () => {
   const filters: PngFilter[] = ["none", "sub", "up"];

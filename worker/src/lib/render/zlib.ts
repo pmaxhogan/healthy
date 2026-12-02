@@ -85,8 +85,12 @@ decompression bomb) never gets to allocate more than the page is declared to
 hold. Fewer bytes than declared is a truncated strip and is refused too: this
 module never hands back a partly decoded page.
 */
-export async function inflateExact(data: Uint8Array, expected: number): Promise<Uint8Array> {
-  const out = new Uint8Array(expected);
+export async function inflateExact(
+  data: Uint8Array,
+  expected: number,
+  into?: Uint8Array,
+): Promise<Uint8Array> {
+  const out = into === undefined ? new Uint8Array(expected) : into.subarray(0, expected);
   let used = 0;
   const reader = sourceOf(data).pipeThrough(new DecompressionStream("deflate")).getReader();
   try {

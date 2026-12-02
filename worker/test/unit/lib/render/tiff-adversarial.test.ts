@@ -123,7 +123,12 @@ describe("TIFF structure", () => {
 });
 
 /** An 8 x 8 RGB page whose declared size and strip are patched to `width` x `height` in one strip. */
-async function declared(width: number, height: number, compression: "none" | "packbits") {
+async function declared(
+  width: number,
+  height: number,
+  compression: "none" | "packbits",
+  tags: TestPage["tags"] = [],
+) {
   const bytes = await writeTiff([
     {
       width: 8,
@@ -133,6 +138,7 @@ async function declared(width: number, height: number, compression: "none" | "pa
       samplesPerPixel: 3,
       bitsPerSample: 8,
       compression,
+      tags,
     },
   ]);
   patchTag(bytes, 256, width);
@@ -171,6 +177,12 @@ describe("TIFF size bounds (refused before anything is allocated)", () => {
     // not on the strip bound.
     const bytes = await declared(4000, 4000, "none");
     expect(await codeOf(renderTiffPage(bytes, 0))).not.toBe("too_large");
+  });
+
+  it("does count an uncompressed strip whose bits must be reversed (FillOrder 2): that is copied", async () => {
+    const bytes = await declared(4000, 4000, "none", [short(266, 2)]);
+
+    expect(await codeOf(renderTiffPage(bytes, 0))).toBe("too_large");
   });
 
   it("refuses a page that would decode to more than 256 MiB in all, whatever its strips", async () => {

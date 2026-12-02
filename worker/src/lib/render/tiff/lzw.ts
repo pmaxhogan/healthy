@@ -135,14 +135,18 @@ function endedEarly(written: number, expected: number): RenderError {
   );
 }
 
-export function lzwDecode(data: Uint8Array, expected: number): Uint8Array {
+/**
+Decode into `into` (at least `expected` bytes, reused from strip to strip: every byte
+of the first `expected` is written or the strip is refused) or into a new buffer.
+*/
+export function lzwDecode(data: Uint8Array, expected: number, into?: Uint8Array): Uint8Array {
   if (data.length >= 2 && data[0] === 0 && ((data[1] ?? 0) & 1) === 1) {
     throw new RenderError(
       "unsupported_compression",
       "old-style (LSB-first) LZW is not supported; this strip is not MSB-first LZW",
     );
   }
-  const out = new Uint8Array(expected);
+  const out = into === undefined ? new Uint8Array(expected) : into.subarray(0, expected);
   const table = new CodeTable();
   const reader = new CodeReader(data);
   let written = 0;

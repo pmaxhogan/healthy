@@ -343,9 +343,13 @@ class FaxDecoder {
 }
 
 /** Decode `rows` rows of `width` pixels; the result is packed 1-bit rows, black = 1. */
-export function decodeCcitt(data: Uint8Array, params: CcittParams): Uint8Array {
+export function decodeCcitt(data: Uint8Array, params: CcittParams, into?: Uint8Array): Uint8Array {
   const rowBytes = (params.width + 7) >> 3;
-  const out = new Uint8Array(rowBytes * params.rows);
+  // Black runs are set into an all-white page, so a reused buffer starts cleared.
+  const out =
+    into === undefined
+      ? new Uint8Array(rowBytes * params.rows)
+      : into.subarray(0, rowBytes * params.rows).fill(0);
   const decoder = new FaxDecoder(data, params.width);
   for (let y = 0; y < params.rows; y++) decoder.line(params, out, y * rowBytes);
   return out;
