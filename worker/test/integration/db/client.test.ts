@@ -178,6 +178,7 @@ describe("reposFor", () => {
         "mcpSyncRequests",
         "oauthStates",
         "portalAccounts",
+        "portalDocumentFiles",
         "portalMessageAttachments",
         "portalMessages",
         "portalPages",
