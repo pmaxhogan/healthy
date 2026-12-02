@@ -49,6 +49,11 @@ function manyRows(count: number): Record<string, unknown>[] {
   }));
 }
 
+/** One minimal upcoming row with extra fields. */
+function rowWith(csn: string, extra: Record<string, unknown>): Record<string, unknown> {
+  return { Csn: csn, Instant: `/Date(${String(VISIT_INSTANT_MS)})/`, ...extra };
+}
+
 function codeOf(run: () => unknown): string {
   try {
     run();
@@ -333,6 +338,29 @@ describe("the key names a live capture confirmed", () => {
     const { visits } = parseUpcoming(confirmedShapePayload(), OWNER_ZONE);
 
     expect(byCsn(visits, "csn-in-person").isVideo).toBe(false);
+  });
+
+  it("reads IsLocal off the row, else off its Organization, and omits it when neither says", () => {
+    const { visits } = parseUpcoming(
+      {
+        LaterVisitsList: [
+          rowWith("csn-own", { IsLocal: true, Organization: { IsLocal: false } }),
+          rowWith("csn-linked", { IsLocal: false }),
+          rowWith("csn-nested", { Organization: { IsLocal: true } }),
+          rowWith("csn-unsaid", { Organization: { OrganizationId: "token" } }),
+        ],
+        NextNDaysVisits: [],
+        InProgressVisits: [],
+      },
+      OWNER_ZONE,
+    );
+
+    expect(byCsn(visits, "csn-own").local).toBe(true);
+    expect(byCsn(visits, "csn-linked").local).toBe(false);
+    expect(byCsn(visits, "csn-nested").local).toBe(true);
+    expect("local" in byCsn(visits, "csn-unsaid")).toBe(false);
+    // `local` is not what the dedupe ranks by: a linked visit is not `external`.
+    expect(byCsn(visits, "csn-linked").external).toBeUndefined();
   });
 });
 

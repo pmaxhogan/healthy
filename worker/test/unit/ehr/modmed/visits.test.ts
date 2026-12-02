@@ -46,6 +46,7 @@ describe("parseAppointment", () => {
       address: "1 Example Plaza, Exampletown, ZZ 00000-0000",
       phone: "(555) 010-0000",
       isVideo: false,
+      local: true,
       status: "scheduled",
       departmentId: "11",
       practitionerId: "501",

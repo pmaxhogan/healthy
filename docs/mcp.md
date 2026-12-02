@@ -382,8 +382,13 @@ exclusive.
 - `no_longer_listed` / `reappeared`: a portal message, a future visit, a
   referral, an upcoming order or a portal document the portal stopped listing,
   or listed again (a portal page item only once two complete reads agree; see
-  the portal pages section). FHIR removals are not detected (a resource that
-  disappears upstream simply expires from the cache).
+  the portal pages section). A future visit is no longer listed only after two
+  reads in a row that could see it left it out: any read for the portal's own
+  organisation's visit, and only a read right after a fresh sign-in for a
+  linked organisation's one (a portal lists those on some sessions only), so
+  it arrives one pass late, or about a day for a linked visit. FHIR removals
+  are not detected (a resource that disappears upstream simply expires from
+  the cache).
 - A portal page item's `updated` is a keyed digest of the parsed item without
   what is not a change to it: the portal's per-session tokens (a document's
   fetch handles), a referral's list bookkeeping, `detailed` flag and the
@@ -849,8 +854,9 @@ Encounters:
   `location`, `telehealth`, `csn`, `health_system`) but no `encounterId`, since
   there is no Encounter behind it. Its `status` is the portal's own word
   (`scheduled`, `confirmed`, `canceled`, ...); a future visit the portal has
-  stopped listing is reported as `canceled`, mirroring the grey "Cancelled"
-  event on the calendar.
+  stopped listing (two reads in a row that could see it, as for
+  `no_longer_listed` in `get_changes`) is reported as `canceled`, mirroring
+  the grey "Cancelled" event on the calendar.
 - **What only the portal knows.** Read each hourly pass with the session it
   already holds - the upcoming list itself, plus one read-only GET of each
   visit's details page - and stored sealed with the visit. Each field is

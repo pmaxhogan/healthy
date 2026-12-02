@@ -482,6 +482,12 @@ export interface PortalVisitRow {
   missing_since: number | null;
   fetched_at: number;
   expires_at: number;
+  /**
+  Consecutive reads that could confirm an absence and did not list the visit
+  (0027): 1 pending, 2 `missing` under that rule. A `missing` row at 0 was
+  marked by the rule before it.
+  */
+  absent_reads: number;
 }
 
 /** A `portal_messages` row's lifecycle: see `worker/migrations/0013_portal_messages.sql`. */

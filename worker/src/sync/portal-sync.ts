@@ -38,7 +38,11 @@ that vanishes after its start time is just over.** `LoadUpcoming` only ever
 returns what is ahead, so every visit eventually disappears from it. Ghosting on
 absence alone would grey out every appointment the owner ever attended, the hour
 after they attended it. So a past row is left exactly as it is, and only a
-future one that stopped being returned is ghosted.
+future one that stopped being returned is ghosted -- once `portal_visits` has
+confirmed the absence (marked it `missing`: two reads that could count it, see
+`worker/src/db/repos/portal-visits.ts`). Until then the event is left as it
+is (`heldKeys`): a linked organisation's visits are listed on some sessions
+and not on others, and ghosting on one read made those events flap.
 
 **A duplicate already on the calendar is deleted, not ghosted.** A visit
 another, higher-precedence copy speaks for -- a FHIR Encounter, or the owning
@@ -67,8 +71,9 @@ would leave a cancelled appointment on the owner's calendar looking live. Only a
 row with no stored copy at all gets the row-only ghost, with the calendar entry
 left as it is rather than rewritten from guesses.
 
-Every visit this pass reads is also written to `portal_visits`, with the same
-"missing only if still ahead" rule, because that table -- not the calendar -- is
+Every visit this pass reads is also written to `portal_visits` first, which
+decides the "missing only if still ahead, and confirmed" rule above, because
+that table -- not the calendar -- is
 what `get_appointments` serves upcoming visits from. The same session then reads
 the portal's secure messages into `portal_messages` (`syncMessages`), which is
 what `get_messages` serves, and last its referrals, upcoming orders and
@@ -81,7 +86,7 @@ identifier and is treated exactly like an Encounter id (see
 `worker/src/db/repos/calendar-events.ts`'s `logSafeKey`).
 */
 
-import { blindCsn } from "../db/blind.ts";
+import { blindCsn, blindEventKey } from "../db/blind.ts";
 import { encounterRef } from "../db/repos/calendar-events.ts";
 import { buildEventBody } from "../google/calendar.ts";
 import { isAppError } from "../lib/errors.ts";
@@ -91,7 +96,7 @@ import { fromIso, toIso } from "../lib/time.ts";
 import { noteSyncFailure, noteSyncOk, resolveReconnectAlert } from "./alerts.ts";
 import { mergeDescription } from "./description.ts";
 import { isCalendarFault } from "./google-watch.ts";
-import { buildCalendarModel, connectedPortalOf, ghostModel } from "./mapping.ts";
+import { buildCalendarModel, connectedPortalOf, eventKey, ghostModel } from "./mapping.ts";
 import { planChanges } from "./plan.ts";
 import {
   matchAcrossHealthSystems,
@@ -105,6 +110,7 @@ import {
   DEDUPE_WINDOW_SECONDS,
   csnOfEncounterId,
   isOffSchedule,
+  portalEncounterId,
   portalKeyPrefix,
   portalVisitView,
 } from "./portal-mapping.ts";
@@ -370,8 +376,12 @@ async function loadPortalVisits(
   healthSystemId: string,
 ): Promise<LoadedPortal | null> {
   const { ctx, repos } = input;
+  const triedBefore = input.signedIn?.has(healthSystemId) === true;
   const session = await ensureSession(input, healthSystemId);
   if (session === null) return null;
+  // A session `ensureSession` returned after trying a sign-in is the one that
+  // sign-in made: the read that lists a linked organisation's visits too.
+  const freshSession = !triedBefore && input.signedIn?.has(healthSystemId) === true;
 
   const listed = await session.client.loadUpcoming(input.timezone);
   const visits = await withVisitDetails(input, healthSystemId, session, listed);
@@ -382,7 +392,7 @@ async function loadPortalVisits(
   ctx.log.info("portal.upcoming", { healthSystemId, visits: visits.length });
 
   if ((await repos.healthSystems.get(healthSystemId)) === null) return null;
-  await recordVisits(input, healthSystemId, visits);
+  await recordVisits(input, healthSystemId, visits, freshSession);
   const { read, session: current } = await readMessagesOnce(input, healthSystemId, session);
   if (read.ok) input.state.summary.portalMessages += read.messages;
   // Referrals, orders and documents are read later, after every calendar
@@ -794,6 +804,7 @@ async function syncPortalCalendar(
   };
   const builds = await buildPortalCandidates(input, healthSystem, visits, target, boilerplate);
   const vanished = await vanishedMappings(input, known, target, boilerplate);
+  const held = await heldKeys(input, healthSystemId, known);
   const stored = await repos.calendarEvents.list({ healthSystemId, source: "portal" });
   // Narrowed to the window before the diff sees them, exactly as the FHIR pass
   // narrows its own: a row older than the window would be ghosted for being old.
@@ -805,7 +816,7 @@ async function syncPortalCalendar(
     input,
     builds,
     rows,
-    vanished,
+    { vanished, held },
   );
   // Portal keys only, not every key this health system owns: the FHIR pass's events
   // have no candidate here, and handing them to the diff would report each one as
@@ -869,7 +880,9 @@ Keep this run's visits for the MCP, before the calendar diff can fail.
 calendar, so this is what makes a visit the portal knows about answerable at
 all. The parse never truncates, so every visit `LoadUpcoming` returned is here
 and absence from it is a real signal -- `complete: true` is what lets a future
-visit that stopped coming back be marked missing. A failure here costs the MCP
+visit that stopped coming back be marked missing. A linked organisation's
+visit is listed only on a freshly signed-in session, so only such a read
+(`freshSession`) counts its absence. A failure here costs the MCP
 one run's freshness and is logged; it must not cost the owner their calendar,
 so it does not throw.
 */
@@ -877,9 +890,13 @@ async function recordVisits(
   input: PortalPassInput,
   healthSystemId: string,
   visits: readonly PortalVisit[],
+  freshSession: boolean,
 ): Promise<void> {
   try {
-    await input.repos.portalVisits.record(healthSystemId, visits, { complete: true });
+    await input.repos.portalVisits.record(healthSystemId, visits, {
+      complete: true,
+      freshSession,
+    });
   } catch (error) {
     input.ctx.log.warn("portal.visits_store_failed", { healthSystemId, ...errorFields(error) });
   }
@@ -1007,8 +1024,9 @@ function portalMapping(
 
 /**
 The stored visits the portal stopped returning while they were still ahead,
-mapped from their last copy and keyed by event key -- what the ghost of a
-vanished visit is rendered from (see the module comment).
+and that `portal_visits` has marked `missing` (an absence it confirmed), mapped
+from their last copy and keyed by event key -- what the ghost of a vanished
+visit is rendered from (see the module comment).
 
 The copy is stamped `canceled`: that is what its absence means, and what the
 MCP already reports for it, so the description's status line agrees with the
@@ -1031,6 +1049,29 @@ async function vanishedMappings(
     mappings.set(mapping.model.key, mapping);
   }
   return mappings;
+}
+
+/**
+The event keys of the stored visits still ahead and still `active`: a row among
+them that this read did not list is an absence `portal_visits` has not
+confirmed (pending, or one this read could not count -- a linked
+organisation's visit on a reused session), so its event is left exactly as it
+is rather than ghosted. The calendar's "Cancelled:" follows the store's rule,
+and lags it by nothing.
+*/
+async function heldKeys(
+  input: PortalPassInput,
+  healthSystemId: string,
+  known: readonly StoredPortalVisit[],
+): Promise<Set<string>> {
+  const now = input.ctx.now();
+  const keys = new Set<string>();
+  for (const stored of known) {
+    if (stored.state !== "active" || fromIso(stored.visit.start) <= now) continue;
+    const logical = eventKey(healthSystemId, portalEncounterId(stored.visit.csn));
+    keys.add(await blindEventKey(input.blinder, logical));
+  }
+  return keys;
 }
 
 /** Map every visit, and decide which ones the FHIR pass has already covered. */
@@ -1138,7 +1179,11 @@ async function portalPlanInputs(
   input: PortalPassInput,
   builds: readonly PortalCandidateBuild[],
   rows: readonly CalendarEventRow[],
-  vanished: ReadonlyMap<string, CalendarMapping>,
+  absent: {
+    vanished: ReadonlyMap<string, CalendarMapping>;
+    /** Rows whose absence is not confirmed: see `heldKeys`. */
+    held: ReadonlySet<string>;
+  },
 ): Promise<{
   candidates: PlanCandidate[];
   models: Map<string, CalendarEventModel>;
@@ -1192,11 +1237,13 @@ async function portalPlanInputs(
     if (present.has(row.event_key)) continue;
     // See the module comment: the portal only ever reports what is ahead, so a row
     // whose visit has already started is over rather than cancelled.
-    if (row.start_at !== null && row.start_at <= now) {
+    // Nor is one whose stored visit is still `active` (see `heldKeys`): its
+    // absence is not confirmed yet, so the event is kept as it is, untouched.
+    if ((row.start_at !== null && row.start_at <= now) || absent.held.has(row.event_key)) {
       touched.push(row.event_key);
       continue;
     }
-    const mapping = vanished.get(row.event_key);
+    const mapping = absent.vanished.get(row.event_key);
     if (mapping !== undefined) {
       // Ghosted on the calendar from the stored copy: grey, free, "Cancelled:".
       candidates.push(

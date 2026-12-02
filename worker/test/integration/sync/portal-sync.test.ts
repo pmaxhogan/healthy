@@ -292,11 +292,23 @@ describe("portal visits on the calendar", () => {
   });
 
   it("ghosts the calendar entry from the stored copy when a future visit vanishes", async () => {
-    const fix = await fixture({ portal: { visits: [portalVisit({ csn: "csn-1" })] } });
+    const fix = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1", local: true })] },
+    });
     await portalRun(fix);
     const key = await portalKey(fix.healthSystem, "csn-1");
 
     fix.portal.visits = [];
+    // One read without it is not yet a cancellation (0027): the event is left
+    // exactly as it was, without a write.
+    const patchesBeforePending = fix.upstreams.calendar.patches;
+    const pending = await portalRun(fix);
+    expect(pending.eventsGhosted).toBe(0);
+    expect(fix.upstreams.calendar.patches).toBe(patchesBeforePending);
+    const kept = await syncRepos(fix.ctx).calendarEvents.getByKey(key);
+    expect(kept?.state).toBe("active");
+    expect(fix.upstreams.calendar.byKey().get(key)?.summary).toBe("Follow-up · A. Example, MD");
+
     const summary = await portalRun(fix);
 
     expect(summary.eventsGhosted).toBe(1);
@@ -321,7 +333,9 @@ describe("portal visits on the calendar", () => {
   });
 
   it("repairs a vanished visit an earlier build ghosted in the row only", async () => {
-    const fix = await fixture({ portal: { visits: [portalVisit({ csn: "csn-1" })] } });
+    const fix = await fixture({
+      portal: { visits: [portalVisit({ csn: "csn-1", local: true })] },
+    });
     await portalRun(fix);
     const key = await portalKey(fix.healthSystem, "csn-1");
     const repos = syncRepos(fix.ctx);
@@ -331,6 +345,8 @@ describe("portal visits on the calendar", () => {
     const before = await repos.calendarEvents.getByKey(key);
 
     fix.portal.visits = [];
+    // The first read without it only counts the absence (0027).
+    await portalRun(fix);
     const summary = await portalRun(fix);
 
     expect(summary.eventsGhosted).toBe(1);
@@ -609,11 +625,15 @@ describe("portal visits stored for the MCP", () => {
 
   it("stores a canceled visit with its status, and marks a vanished future one missing", async () => {
     const fix = await fixture({
-      portal: { visits: [portalVisit({ csn: "csn-1" }), portalVisit({ csn: "csn-2" })] },
+      portal: {
+        visits: [portalVisit({ csn: "csn-1" }), portalVisit({ csn: "csn-2", local: true })],
+      },
     });
     await portalRun(fix);
 
+    // Two reads without it (0027): the first only counts the absence.
     fix.portal.visits = [portalVisit({ csn: "csn-1", status: "canceled" })];
+    await portalRun(fix);
     await portalRun(fix);
 
     const stored = await syncRepos(fix.ctx).portalVisits.list(fix.healthSystem.healthSystemId);
@@ -633,6 +653,49 @@ describe("portal visits stored for the MCP", () => {
 
     const [row] = await syncRepos(fix.ctx).portalVisits.list(fix.healthSystem.healthSystemId);
     expect(row).toMatchObject({ csn: "csn-1", state: "active" });
+  });
+
+  it("counts a linked visit's absence only on a pass that signed in fresh", async () => {
+    const own = portalVisit({ csn: "csn-own", local: true });
+    const linked = portalVisit({
+      csn: "csn-linked",
+      start: "2026-06-21T14:30:00+00:00",
+      local: false,
+    });
+    const fix = await fixture({ portal: { loginStatus: "signed_in", visits: [own, linked] } });
+    await portalRun(fix);
+    const key = await portalKey(fix.healthSystem, "csn-linked");
+    const stateOf = async (csn: string) => {
+      const rows = await syncRepos(fix.ctx).portalVisits.list(fix.healthSystem.healthSystemId);
+      return rows.find((row) => row.csn === csn)?.state;
+    };
+    fix.portal.visits = [own];
+
+    // The stored session is alive: reused, twice. Its silence counts for
+    // nothing, in the store or on the calendar: no ghost, no restore, no write.
+    const patchesBefore = fix.upstreams.calendar.patches;
+    for (let pass = 0; pass < 2; pass += 1) {
+      const summary = await portalRun(fix);
+      expect(summary).toMatchObject({ eventsGhosted: 0, eventsRestored: 0 });
+    }
+    expect(fix.upstreams.calendar.patches).toBe(patchesBefore);
+    expect(fix.portal.calls.logins).toBe(0);
+    expect(await stateOf("csn-linked")).toBe("active");
+    const kept = await syncRepos(fix.ctx).calendarEvents.getByKey(key);
+    expect(kept?.state).toBe("active");
+
+    // Two passes that each sign in on the trusted device: only those count,
+    // and the second greys the event out.
+    fix.portal.alive = false;
+    await portalRun(fix);
+    expect(await stateOf("csn-linked")).toBe("active");
+    fix.portal.alive = false;
+    const confirmed = await portalRun(fix);
+    expect(fix.portal.calls.logins).toBe(2);
+    expect(confirmed.eventsGhosted).toBe(1);
+    expect(await stateOf("csn-linked")).toBe("missing");
+    expect(await stateOf("csn-own")).toBe("active");
+    expect(fix.upstreams.calendar.byKey().get(key)?.summary).toMatch(/^Cancelled: /u);
   });
 });
 

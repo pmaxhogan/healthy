@@ -431,6 +431,24 @@ appointment must never be turned into a ghost because an organisation's own
 API had a temporary filtering problem, so inserts and patches still
 proceed on such a run, but nothing is ghosted until a run comes back clean.
 
+A future visit a patient portal stops listing is ghosted only once
+`portal_visits` has confirmed the absence: two reads in a row without it that
+could count it (`absent_reads`, migration 0027). A MyChart portal linked to
+another organisation's record lists that organisation's visits (`IsLocal`
+false) after a fresh sign-in and not on a session reused from an earlier
+pass, so for those visits only a read right after the pass's own sign-in
+counts; a sign-in from the owner's "Sign in now" button does not. A
+cancellation of the portal's own visit therefore greys out one pass late, and
+a linked organisation's one after two scheduled sign-ins, about a day.
+Until then the event is left exactly as it was. `portal_visits.recorded` logs
+`pending` (absences counted, not yet confirmed) beside `missing`.
+
+Known limit: which copy of a visit two organisations' portals both list gets
+the calendar event (`portal-dedupe.ts`) is still decided by the older
+`external` heuristic, whose payload keys are guesses, not by `IsLocal`.
+Switching the dedupe to `IsLocal` could move a calendar event from one
+portal's copy to the other once; that is an owner decision, not yet made.
+
 A **duplicate** is not a ghost. When a visit already on the calendar turns
 out to be a second copy of one a higher-precedence source speaks for (a FHIR
 Encounter, or the owning organisation's own portal listing of a visit

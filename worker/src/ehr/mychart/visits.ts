@@ -80,6 +80,15 @@ export interface PortalVisit {
   */
   external?: true;
   /**
+  Whether the portal listing the visit calls it its own organisation's: the
+  row's `IsLocal` (or its nested organisation's), read off the wire. False for
+  a linked organisation's visit shown through a shared record, which a portal
+  lists only on some sessions; absent when the payload says neither. What
+  `portal_visits` judges an absence by (`worker/src/db/repos/portal-visits.ts`).
+  Deliberately not what the dedupe ranks copies by: that is still `external`.
+  */
+  local?: boolean;
+  /**
   The portal's own ids for the visit's department and primary practitioner:
   opaque tokens, deterministic like `csn`. What the directions boilerplate rule
   counts distinct places and people by (`worker/src/sync/portal-directions.ts`).
@@ -330,6 +339,7 @@ function toVisit(record: object, fallbackTimeZone: string): PortalVisit | null {
     visitType: visitType ?? "Appointment",
     isVideo: isVideoVisit(fields),
     ...(isExternalVisit(fields) && { external: true as const }),
+    ...localOf(fields),
     status: statusOf(fields),
     ...optional,
     ...identitiesOf(fields),
@@ -369,6 +379,16 @@ const BOOLEANS: ReadonlyMap<unknown, boolean> = new Map<unknown, boolean>([
 /** A boolean field, or undefined when the key is absent or not a boolean. */
 function bool(fields: ReadonlyMap<string, unknown>, key: string): boolean | undefined {
   return BOOLEANS.get(fields.get(key));
+}
+
+/**
+`IsLocal` on the row, else on its nested organisation, as `{ local }`; nothing
+when neither carries a boolean.
+*/
+function localOf(fields: ReadonlyMap<string, unknown>): { local?: boolean } {
+  const local =
+    bool(fields, "IsLocal") ?? bool(nested(fields, ["Organization"]) ?? new Map(), "IsLocal");
+  return local === undefined ? {} : { local };
 }
 
 /** A finite number field, numeric strings included; undefined otherwise. */

@@ -35,6 +35,22 @@ the portal stops returning while it is still ahead is marked `missing` (as far
 as anyone can tell, it was cancelled); one that stops being returned after its
 start time is simply over and is left exactly as it was. Deciding that needs the
 start of each visit that was *not* returned, so exactly those rows are opened.
+
+One read without a visit is not enough (0027). A portal linked to another
+organisation's record lists that organisation's visits on some sessions and
+not on others -- in practice, after a fresh sign-in and not on a session
+reused from an earlier pass -- so a visit is marked `missing` only after
+`ABSENCES_TO_MISS` consecutive reads that could have confirmed its absence:
+
+  - its own organisation's visit (`local: true`): any complete read;
+  - a linked organisation's visit, or one stored before `local` was read: only
+    a complete read on a session the pass signed in to fresh
+    (`freshSession`). Any other read neither counts its absence nor clears it.
+
+A read that lists the visit clears the count. `absent_reads` keeps it: 1 is
+pending, `ABSENCES_TO_MISS` is `missing` under this rule, and a `missing` row
+at 0 was marked by the rule before it, which flapped; that row's return is
+recorded silently (no `reappeared`), because its absence was never news.
 */
 
 import { blindCsn, blinderFor } from "../blind.ts";
@@ -67,6 +83,9 @@ the column no longer dates the visit, fine enough that the purge still runs
 within a month of when it would have.
 */
 export const EXPIRY_BUCKET_SECONDS = 30 * 24 * 3600;
+
+/** Consecutive confirming reads without a visit before it is marked `missing`. */
+const ABSENCES_TO_MISS = 2;
 
 /** The AAD for one stored visit, by the id the row is stored under. */
 const portalVisitAad = (healthSystemId: string, storedCsn: string): string =>
@@ -119,6 +138,8 @@ export interface RecordVisitsReport {
   written: number;
   unchanged: number;
   missing: number;
+  /** Visits this read did not list whose absence is counted but not yet confirmed. */
+  pending: number;
   /** Change events recorded (`item_changes`). */
   changes: number;
 }
@@ -131,6 +152,13 @@ export interface RecordVisitsOptions {
   never truncates, so every call it makes has the whole answer.
   */
   complete: boolean;
+  /**
+  True when the list was read on a session this pass signed in to itself,
+  just before: the only read on which a linked organisation's visit is sure
+  to be listed, and so the only one whose silence about it counts. Absent:
+  false.
+  */
+  freshSession?: boolean | undefined;
 }
 
 /**
@@ -139,8 +167,8 @@ change to the appointment -- when, how long, where, with whom, what kind, by
 video or not, and its own instructions. Left out on purpose, because they flip
 on their own and would each read as `updated`: `status` (reported as
 `status_changed` instead), `confirmed`, `getReady` (pre-visit tasks), `payment`,
-`waitlist`, `phone`, `directions` (the department's boilerplate), `external`
-and the portal's own ids. A change to this list moves every visit's digest and
+`waitlist`, `phone`, `directions` (the department's boilerplate), `external`,
+`local` and the portal's own ids. A change to this list moves every visit's digest and
 needs CHANGE_DIGEST_REVISION raised.
 */
 function visitDigestInput(visit: PortalVisit): string {
@@ -203,29 +231,79 @@ export function makePortalVisitsRepo(ctx: Ctx) {
   };
 
   /**
-  The stored numbers of the rows whose visit is still ahead. Only the rows that
-  went quiet are opened: their start decides between "cancelled" and "over",
-  and it is nowhere but in the payload.
+  The rows whose visit is still ahead and whose absence this read can count.
+  Only the rows that went quiet are opened: their start decides between
+  "cancelled" and "over", and whose visit it is decides whether this read's
+  silence about it means anything; both are nowhere but in the payload.
   */
-  const stillAhead = async (
-    rows: readonly Pick<PortalVisitRow, "health_system_id" | "csn" | "payload_enc">[],
+  const countableAbsences = async <
+    Row extends Pick<PortalVisitRow, "health_system_id" | "csn" | "payload_enc">,
+  >(
+    rows: readonly Row[],
     now: number,
-  ): Promise<string[]> => {
-    const ahead: string[] = [];
+    freshSession: boolean,
+  ): Promise<Row[]> => {
+    const countable: Row[] = [];
     for (const row of rows) {
-      const start = startSeconds(await openPayload(row));
-      if (start !== null && start > now) ahead.push(row.csn);
+      const visit = await openPayload(row);
+      const start = startSeconds(visit);
+      if (start === null || start <= now) continue;
+      if (freshSession || visit.local === true) countable.push(row);
     }
-    return ahead;
+    return countable;
+  };
+
+  /**
+  The absences one complete read counts, as writes: each guarded on the count
+  this pass read, so two overlapping passes count one absence once. The rows
+  it confirms (`ABSENCES_TO_MISS`) are marked missing and returned as removals.
+  */
+  const absenceWrites = async (
+    healthSystemId: string,
+    quiet: readonly Pick<
+      PortalVisitRow,
+      "health_system_id" | "csn" | "absent_reads" | "payload_enc"
+    >[],
+    now: number,
+    freshSession: boolean,
+  ): Promise<{
+    items: { key: string; statements: D1PreparedStatement[] }[];
+    removals: { type: string; key: string }[];
+    pending: number;
+  }> => {
+    const items: { key: string; statements: D1PreparedStatement[] }[] = [];
+    const removals: { type: string; key: string }[] = [];
+    const countable = await countableAbsences(quiet, now, freshSession);
+    for (const row of countable) {
+      const count = row.absent_reads + 1;
+      const confirmed = count >= ABSENCES_TO_MISS;
+      const statement = confirmed
+        ? ctx.db
+            .prepare(
+              `UPDATE portal_visits SET state = 'missing', missing_since = ?, absent_reads = ?
+                WHERE health_system_id = ? AND csn = ? AND state = 'active' AND absent_reads = ?`,
+            )
+            .bind(now, ABSENCES_TO_MISS, healthSystemId, row.csn, row.absent_reads)
+        : ctx.db
+            .prepare(
+              `UPDATE portal_visits SET absent_reads = ?
+                WHERE health_system_id = ? AND csn = ? AND state = 'active' AND absent_reads = ?`,
+            )
+            .bind(count, healthSystemId, row.csn, row.absent_reads);
+      if (confirmed) removals.push({ type: PORTAL_VISIT_TYPE, key: row.csn });
+      items.push({ key: row.csn, statements: [statement] });
+    }
+    return { items, removals, pending: items.length - removals.length };
   };
 
   return {
     /**
-    Store every visit one `LoadUpcoming` returned, and mark the future ones it
-    stopped returning as missing.
+    Store every visit one `LoadUpcoming` returned, and count an absence for
+    each future one it did not return, when this read can (see the module
+    comment): the second in a row marks it missing.
 
     A visit that is back after being missing is `active` again. An unchanged
-    visit only has its timestamps moved.
+    visit only has its timestamps moved (and any pending absence cleared).
     */
     async record(
       healthSystemId: string,
@@ -233,20 +311,26 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       options: RecordVisitsOptions,
     ): Promise<RecordVisitsReport> {
       const now = ctx.now();
-      const report: RecordVisitsReport = { written: 0, unchanged: 0, missing: 0, changes: 0 };
+      const report: RecordVisitsReport = {
+        written: 0,
+        unchanged: 0,
+        missing: 0,
+        pending: 0,
+        changes: 0,
+      };
       // One read round trip: the change registry rides with the known rows.
       const [rows = [], registry = [], tracking = []] = await batch<unknown>(ctx.db, [
         ctx.db
           .prepare(
-            `SELECT health_system_id, csn, content_hash, state, payload_enc FROM portal_visits
-              WHERE health_system_id = ?`,
+            `SELECT health_system_id, csn, content_hash, state, absent_reads, payload_enc
+               FROM portal_visits WHERE health_system_id = ?`,
           )
           .bind(healthSystemId),
         ...changes.stateStatements(healthSystemId, [PORTAL_VISIT_TYPE]),
       ]);
       const known = rows as Pick<
         PortalVisitRow,
-        "health_system_id" | "csn" | "content_hash" | "state" | "payload_enc"
+        "health_system_id" | "csn" | "content_hash" | "state" | "absent_reads" | "payload_enc"
       >[];
       const state = changes.parseState(registry, tracking);
       const existing = new Map(known.map((row) => [row.csn, row]));
@@ -282,7 +366,9 @@ export function makePortalVisitsRepo(ctx: Ctx) {
             key: storedCsn,
             status: statusCode(visit.status),
             digest: await changes.digest(visitDigestInput(visit)),
-            reappeared: prior?.state === "missing",
+            // A row the old rule marked missing (count 0) comes back silently:
+            // that rule flapped, so its absence was never news.
+            reappeared: prior?.state === "missing" && prior.absent_reads > 0,
           });
         }
 
@@ -293,7 +379,7 @@ export function makePortalVisitsRepo(ctx: Ctx) {
             statements: [
               ctx.db
                 .prepare(
-                  `UPDATE portal_visits SET fetched_at = ?, expires_at = ?
+                  `UPDATE portal_visits SET fetched_at = ?, expires_at = ?, absent_reads = 0
                     WHERE health_system_id = ? AND csn = ?`,
                 )
                 .bind(now, expiresAt, healthSystemId, storedCsn),
@@ -323,6 +409,7 @@ export function makePortalVisitsRepo(ctx: Ctx) {
                    status = excluded.status,
                    state = 'active',
                    missing_since = NULL,
+                   absent_reads = 0,
                    fetched_at = excluded.fetched_at,
                    expires_at = excluded.expires_at`,
               )
@@ -333,25 +420,16 @@ export function makePortalVisitsRepo(ctx: Ctx) {
 
       const removals: { type: string; key: string }[] = [];
       if (options.complete) {
-        const gone = await stillAhead(
-          known.filter((row) => !byCsn.has(row.csn) && row.state === "active"),
+        const absences = await absenceWrites(
+          healthSystemId,
+          known.filter((row) => row.state === "active" && !byCsn.has(row.csn)),
           now,
+          options.freshSession === true,
         );
-        report.missing += gone.length;
-        for (const storedCsn of gone) {
-          removals.push({ type: PORTAL_VISIT_TYPE, key: storedCsn });
-          items.push({
-            key: storedCsn,
-            statements: [
-              ctx.db
-                .prepare(
-                  `UPDATE portal_visits SET state = 'missing', missing_since = ?
-                    WHERE health_system_id = ? AND csn = ?`,
-                )
-                .bind(now, healthSystemId, storedCsn),
-            ],
-          });
-        }
+        items.push(...absences.items);
+        removals.push(...absences.removals);
+        report.missing += absences.removals.length;
+        report.pending += absences.pending;
       }
 
       // Each visit's registry and log rows go in the same batch as its own

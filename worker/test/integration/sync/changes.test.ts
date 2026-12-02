@@ -694,12 +694,15 @@ describe("a raced reappearance", () => {
       timeZone: "UTC",
       visitType: "Example visit",
       isVideo: false,
+      local: true,
       status: "scheduled",
     };
     await repos.portalVisits.record(h.healthSystemId, [visit], { complete: true });
-    h.time.advance(3600);
-    // A complete read without it while it is still ahead: no longer listed.
-    await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    // Two complete reads without it while it is still ahead: no longer listed.
+    for (let read = 0; read < 2; read += 1) {
+      h.time.advance(3600);
+      await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    }
     h.time.advance(3600);
     // Both passes read the registry while the source row is still missing...
     await Promise.all([
@@ -727,11 +730,14 @@ describe("a raced reappearance", () => {
       timeZone: "UTC",
       visitType: "Example visit",
       isVideo: false,
+      local: true,
       status: "scheduled",
     };
     await repos.portalVisits.record(h.healthSystemId, [visit], { complete: true });
-    h.time.advance(3600);
-    await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    for (let read = 0; read < 2; read += 1) {
+      h.time.advance(3600);
+      await repos.portalVisits.record(h.healthSystemId, [], { complete: true });
+    }
     const read = await repos.itemChanges.readState(h.healthSystemId, ["portal_visit"]);
     const [entry] = read.entries.keys();
     if (entry === undefined) throw new Error("a registry row");

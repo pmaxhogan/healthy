@@ -191,6 +191,8 @@ export function parseAppointment(row: unknown, fallbackTimeZone: string): Portal
     ...(address !== undefined && { address }),
     ...(phone !== undefined && { phone }),
     isVideo: isVideoReason(visitType),
+    // One practice's own portal: it lists no other organisation's visits.
+    local: true,
     status: child(row, "visit") === undefined ? "scheduled" : "arrived",
     ...(departmentId !== undefined && { departmentId }),
     ...(practitionerId !== undefined && { practitionerId }),
