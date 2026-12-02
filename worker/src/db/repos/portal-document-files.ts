@@ -1,5 +1,5 @@
 /**
-`portal_document_files` and `portal_document_file_chunks` (migration 0028): the
+`portal_document_files` and `portal_document_file_chunks` (migration 0029): the
 file behind a patient-portal document, fetched on demand by the MCP tool
 `get_portal_document_content` and sealed, so it is fetched once.
 
@@ -56,7 +56,14 @@ const CLAIM_STALE_SECONDS = 3 * 60;
 
 /** What is stored about one document's file. Bookkeeping only. */
 export type DocumentFileHeader =
-  | { state: "stored"; size: number; chunks: number; fetchedAt: number }
+  | {
+      state: "stored";
+      size: number;
+      chunks: number;
+      fetchedAt: number;
+      /** Unix seconds after which the file is fetched again; null: kept for good. */
+      expiresAt: number | null;
+    }
   | { state: "failed"; errorCode: string; attemptedAt: number }
   | { state: "fetching"; claimedAt: number };
 
@@ -68,6 +75,7 @@ interface FileRow {
   claimed_at: number | null;
   attempted_at: number;
   fetched_at: number | null;
+  expires_at: number | null;
 }
 
 const chunkAad = (healthSystemId: string, key: string, seq: number): string =>
@@ -86,7 +94,8 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
     const row = await one<FileRow>(
       ctx.db
         .prepare(
-          `SELECT state, error_code, size, chunks, claimed_at, attempted_at, fetched_at
+          `SELECT state, error_code, size, chunks, claimed_at, attempted_at, fetched_at,
+                  expires_at
              FROM portal_document_files WHERE health_system_id = ? AND document_key = ?`,
         )
         .bind(healthSystemId, key),
@@ -99,6 +108,7 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
           size: row.size,
           chunks: row.chunks,
           fetchedAt: row.fetched_at ?? row.attempted_at,
+          expiresAt: row.expires_at,
         };
       }
       case "failed": {
@@ -115,8 +125,8 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
 
     /**
     Take the fetch for one document. True: this call holds it and must end it
-    with `store` or `fail`. False: a file is stored, or another call holds a
-    live claim. Whether a remembered failure should be answered instead is the
+    with `store` or `fail`. False: a file is stored (and not expired), or
+    another call holds a live claim. Whether a remembered failure should be answered instead is the
     caller's decision, made before (`portal-document-fetch.ts`). Clears any
     chunks a claim that died left behind.
     */
@@ -134,12 +144,24 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
                size = 0,
                chunks = 0,
                claimed_at = excluded.claimed_at,
-               attempted_at = excluded.attempted_at
+               attempted_at = excluded.attempted_at,
+               fetched_at = NULL,
+               expires_at = NULL
              WHERE portal_document_files.state = 'failed'
                 OR (portal_document_files.state = 'fetching'
-                    AND portal_document_files.claimed_at <= ?)`,
+                    AND portal_document_files.claimed_at <= ?)
+                OR (portal_document_files.state = 'stored'
+                    AND portal_document_files.expires_at IS NOT NULL
+                    AND portal_document_files.expires_at <= ?)`,
           )
-          .bind(healthSystemId, key, claimedAt, claimedAt, claimedAt - CLAIM_STALE_SECONDS),
+          .bind(
+            healthSystemId,
+            key,
+            claimedAt,
+            claimedAt,
+            claimedAt - CLAIM_STALE_SECONDS,
+            claimedAt,
+          ),
       );
       if (changes === 0) return false;
       await run(
@@ -155,14 +177,19 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
 
     /**
     Seal and store a fetched file under the claim taken at `claimedAt`, every
-    byte, a few chunks per batch, the row marked stored last. False when the
-    claim was lost meanwhile (taken over as stale): nothing is marked stored.
+    byte, a few chunks per batch, the row marked stored last. Every chunk write
+    is itself guarded on the claim, so a holder that stalled past
+    `CLAIM_STALE_SECONDS` and lost its claim writes nothing over the newer
+    holder's file. False when the claim was lost: nothing is marked stored.
+    `expiresAt` gives the file a life (a web page served at a download URL is
+    not trusted for good); without it the file is kept.
     */
     async store(
       healthSystemId: string,
       key: string,
       claimedAt: number,
       bytes: Uint8Array,
+      expiresAt: number | null = null,
     ): Promise<{ stored: boolean; chunks: number }> {
       const chunks = chunkCount(bytes.length);
       let pending: D1PreparedStatement[] = [];
@@ -180,9 +207,13 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
           ctx.db
             .prepare(
               `INSERT OR REPLACE INTO portal_document_file_chunks
-                 (health_system_id, document_key, seq, data_enc) VALUES (?, ?, ?, ?)`,
+                 (health_system_id, document_key, seq, data_enc)
+               SELECT ?, ?, ?, ?
+                WHERE EXISTS (SELECT 1 FROM portal_document_files
+                               WHERE health_system_id = ? AND document_key = ?
+                                 AND state = 'fetching' AND claimed_at = ?)`,
             )
-            .bind(healthSystemId, key, seq, sealed),
+            .bind(healthSystemId, key, seq, sealed, healthSystemId, key, claimedAt),
         );
         if (!(pending.length >= CHUNKS_PER_BATCH && seq < chunks - 1)) {
           continue;
@@ -197,11 +228,11 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
           .prepare(
             `UPDATE portal_document_files
                 SET state = 'stored', error_code = NULL, size = ?, chunks = ?, claimed_at = NULL,
-                    fetched_at = ?
+                    fetched_at = ?, expires_at = ?
               WHERE health_system_id = ? AND document_key = ?
                 AND state = 'fetching' AND claimed_at = ?`,
           )
-          .bind(bytes.length, chunks, now, healthSystemId, key, claimedAt),
+          .bind(bytes.length, chunks, now, expiresAt, healthSystemId, key, claimedAt),
       );
       await batch(ctx.db, pending);
       const after = await header(healthSystemId, key);

@@ -402,6 +402,16 @@ describe("get_portal_document_content", () => {
     expect(busy.items[0]).toMatchObject({ status: "not_fetched", code: "fetch_in_progress" });
     expect(world.stub.requests).toHaveLength(0);
 
+    // A holder that lost its claim writes nothing over the new holder's file.
+    const takeover = await threePageTiff();
+    world.advance(3 * 60 + 1);
+    const later = world.repos().ctx.now();
+    expect(await files.claim(world.healthSystemId, id, later)).toBe(true);
+    const lost = await files.store(world.healthSystemId, id, now, takeover);
+    expect(lost.stored).toBe(false);
+    const rows = await fileRows();
+    expect(rows).toMatchObject({ chunks: 0, states: ["fetching"] });
+
     // A claim abandoned for three minutes is taken over.
     world.advance(3 * 60 + 1);
     const taken = await call(world.client, TOOL, { id });

@@ -64,7 +64,8 @@ export async function portalDocumentContent(
   const files = repos.portalDocumentFiles;
   const head = await files.header(healthSystemId, documentKey);
   const now = ctx.now();
-  if (head?.state === "stored") {
+  const live = head?.state === "stored" && (head.expiresAt === null || head.expiresAt > now);
+  if (live) {
     const bytes = await files.content(healthSystemId, documentKey);
     if (bytes !== null) {
       return {
@@ -94,6 +95,9 @@ export async function portalDocumentContent(
     ? fetchUnderClaim(ctx, repos, request, now, deps)
     : { status: "not_fetched", code: "fetch_in_progress" };
 }
+
+/** How long a web page served at a document's download URL is kept before it is fetched again. */
+const HTML_DOCUMENT_LIFE_SECONDS = 24 * 60 * 60;
 
 /**
 Failures of the portal or its session rather than of one document: remembered
@@ -194,11 +198,16 @@ async function fetchUnderClaim(
   }
   const judged = await judgeContent(content, kind, handle.fileExtension);
   if ("code" in judged) return failed(judged.code);
+  // A web page served at a download URL cannot be told from an error page by its
+  // bytes, so it is kept a day, not for good. A letter's body (JSON) is kept.
+  const expiresAt =
+    kind !== "letter" && judged.kind === "html" ? ctx.now() + HTML_DOCUMENT_LIFE_SECONDS : null;
   const { stored, chunks } = await files.store(
     healthSystemId,
     documentKey,
     claimedAt,
     judged.bytes,
+    expiresAt,
   );
   ctx.log.info("mcp.portal_document_fetch", {
     healthSystemId,

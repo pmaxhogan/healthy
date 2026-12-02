@@ -22,6 +22,10 @@
 --   - `size` (bytes) and `chunks`: what a reader needs to rebuild the file
 --     without first reading every chunk.
 --   - `attempted_at`, `fetched_at`, `claimed_at`: unix seconds.
+--   - `expires_at`: unix seconds after which a stored file is fetched again, or
+--     NULL to keep it. Only a web page the portal served at a document's download
+--     URL gets one (a day): unlike a TIFF or a PDF, a page cannot be told from an
+--     error page by its bytes, so it is not trusted for good.
 --
 -- `portal_document_file_chunks` holds a stored file's bytes, as
 -- `portal_message_attachment_chunks` (0014) does: each chunk is 576 KiB of the
@@ -45,6 +49,7 @@ CREATE TABLE portal_document_files (
   claimed_at       INTEGER,
   attempted_at     INTEGER NOT NULL,
   fetched_at       INTEGER,
+  expires_at       INTEGER,
   PRIMARY KEY (health_system_id, document_key),
   FOREIGN KEY (health_system_id, document_key)
     REFERENCES portal_documents (health_system_id, document_key) ON DELETE CASCADE,

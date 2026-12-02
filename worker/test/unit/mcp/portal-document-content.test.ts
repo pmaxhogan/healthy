@@ -311,6 +311,36 @@ describe("get_portal_document_content", () => {
     expect(toolDenied.documentFetches).toHaveLength(0);
   });
 
+  it("says nothing a refusal code would reveal of a field the rules withhold", async () => {
+    const unread = record("doc-1", document({ unread: true, fileExtension: "TIF" }));
+    const plain = worldWith({ portalDocuments: new Map([[HEALTH_SYSTEM_A, [unread]]]) });
+    const told = await ask(plain, { id: "doc-1" });
+    expect(told.items[0]).toMatchObject({ code: "unread_not_opened" });
+
+    const hidden = worldWith({
+      portalDocuments: new Map([[HEALTH_SYSTEM_A, [unread]]]),
+      rules: buildRules([{ rule_type: "field", target: "DocumentReference.unread" }]),
+    });
+    const quiet = await ask(hidden, { id: "doc-1" });
+    expect(quiet.items[0]).toMatchObject({
+      status: "not_fetched",
+      code: "not_fetchable",
+      note: "Not fetched.",
+    });
+    expect(quiet.items[0]).not.toHaveProperty("unread");
+    expect(quiet.warnings).not.toContain("unread_not_opened");
+    expect(hidden.documentFetches).toHaveLength(0);
+
+    const preview = record("doc-1", document({ unread: false, previewOnly: true }));
+    const fetchableHidden = worldWith({
+      portalDocuments: new Map([[HEALTH_SYSTEM_A, [preview]]]),
+      rules: buildRules([{ rule_type: "field", target: "DocumentReference.previewOnly" }]),
+    });
+    const neutral = await ask(fetchableHidden, { id: "doc-1" });
+    expect(neutral.items[0]).toMatchObject({ code: "not_fetchable", note: "Not fetched." });
+    expect(fetchableHidden.documentFetches).toHaveLength(0);
+  });
+
   it("withholds the fetch when the rules hide the only content the document holds", async () => {
     const state = worldWith({
       rules: buildRules([{ rule_type: "field", target: "DocumentReference.image" }]),
@@ -343,7 +373,7 @@ describe("the rule builder's preview of get_portal_document_content", () => {
       },
     });
 
-    expect(structure.items).toBe(1);
+    expect(structure?.items).toBe(1);
     expect(preview.tools[0]).toMatchObject({ tool: TOOL, affected: 1 });
     expect(state.documentFetches.length).toBeGreaterThan(0);
     for (const request of state.documentFetches) {

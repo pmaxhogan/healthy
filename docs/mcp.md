@@ -1366,7 +1366,12 @@ What it does, and never does:
   marks unread -- or whose list entry carries no read flag at all -- is never
   fetched: `not_fetched`, `unread_not_opened`, and no request. The owner opens it
   in the portal first; once the next hourly pass has seen it read, it can be read
-  here. There is no override. (Result scans are only ever stored for results the
+  here. There is no override. The flag is the one the last hourly pass stored, so
+  it can be up to an hour old: a document the portal marked unread again since (an
+  amended letter under the same identity, say) could still be fetched in that
+  window. A refusal whose reason is a field the owner's rules withhold (`unread`,
+  `fetchable`, `previewOnly`, `signaturePending`) is a plain `not_fetchable` with a
+  note that says nothing more. (Result scans are only ever stored for results the
   owner already opened.)
 - **It never signs in.** It uses the session the hourly pass left, as a read-only
   copy: the cookie jar is never saved back, no liveness probe is spent, and the
@@ -1403,6 +1408,8 @@ What it does, and never does:
   the portal reported or its extension. A web page is accepted as the document
   only for a letter, or for a My Documents entry the list names as HTML served at
   the download URL itself (inferred: no HTML document download has been captured).
+  Such a page cannot be told from an error page by its bytes, so it is kept for a
+  day and then fetched again, where every other file is kept for good.
   Nothing refused is stored, and neither logs nor answers carry a byte of it or a
   library's message: logs have the health system id, codes, sizes and durations.
 - **Handles.** A letter's and a My Documents entry's handles are replaced by every

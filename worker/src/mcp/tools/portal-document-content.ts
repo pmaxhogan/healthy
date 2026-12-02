@@ -232,10 +232,36 @@ function contentWithheld(
   return isImage && !isText ? !released.image : isText && !isImage && !released.text;
 }
 
+/** The note for a refusal whose reason is a field the owner's rules withhold. */
+const WITHHELD_REFUSAL_NOTE = "Not fetched.";
+
+/** The item fields each refusal code tells the caller about. */
+const REFUSAL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  unread_not_opened: ["unread"],
+  not_fetchable: ["fetchable", "previewOnly", "signaturePending"],
+};
+
+/**
+True when the caller may see every field a refusal code tells about: each one
+the document carries is released, by `get_portal_documents`' rules (it is in
+`meta`) and by this tool's. Otherwise the code would undo the rule.
+*/
+function refusalExplained(
+  rules: PolicyRules,
+  found: FoundDocument,
+  meta: TaggedItem,
+  code: string,
+): boolean {
+  return (REFUSAL_FIELDS[code] ?? []).every(
+    (field) =>
+      found.item[field] === undefined || fieldReleased(TOOL, rules, meta, found.source, field),
+  );
+}
+
 /** The item for a document whose content did not come back: its metadata, a code, a sentence. */
 function withoutContent(
   meta: TaggedItem,
-  result: { status: "not_fetched" | "failed"; code: string; retryAfter?: number },
+  result: { status: "not_fetched" | "failed"; code: string; retryAfter?: number; note?: string },
   args: RenderArgs,
 ): Prepared {
   return {
@@ -243,7 +269,7 @@ function withoutContent(
       ...meta,
       status: result.status,
       code: result.code,
-      note: noteOf(result.code),
+      note: result.note ?? noteOf(result.code),
       ...(result.retryAfter !== undefined && { retryAfter: toIso(result.retryAfter) }),
     },
     image: null,
@@ -310,7 +336,15 @@ async function prepare(
   const { record, healthSystem } = found;
   const refusal = documentFetchRefusal(record.item, record.handle);
   if (refusal !== null || record.handle === null) {
-    return withoutContent(meta, { status: "not_fetched", code: refusal ?? "not_fetchable" }, args);
+    const code = refusal ?? "not_fetchable";
+    // A code that would say what a withheld field holds says nothing instead.
+    return withoutContent(
+      meta,
+      refusalExplained(rules, found, meta, code)
+        ? { status: "not_fetched", code }
+        : { status: "not_fetched", code: "not_fetchable", note: WITHHELD_REFUSAL_NOTE },
+      args,
+    );
   }
   const released = {
     image: fieldReleased(TOOL, rules, { ...meta, image: {} }, found.source, "image"),
@@ -422,7 +456,9 @@ export function registerPortalDocumentContentTool(server: McpServer, deps: ToolD
         "`failed`, each of the last two with a `code` and a `note` (`retryAfter` too when a " +
         "failure is remembered). A document the portal still marks unread is never fetched " +
         "(`unread_not_opened`): this server never changes a read flag, so the owner opens it " +
-        "in the portal first. `not_fetchable` matches get_portal_documents' `fetchable: " +
+        "in the portal first; the read flag is the one the last hourly pass saw. The first " +
+        "read costs 3 portal requests (a token page, the details, the download; 2 for a " +
+        "letter). `not_fetchable` matches get_portal_documents' `fetchable: " +
         "false`; `portal_not_signed_in` and `portal_session_expired` mean only the owner can " +
         "help; `handle_stale` clears after the next hourly pass. A TIFF scan comes back one " +
         "page at a time as a PNG image content block: `page` picks the page (default 1), " +

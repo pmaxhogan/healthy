@@ -80,5 +80,15 @@ describe("get_portal_document_content on a PDF", () => {
     expect(answer.items[0]).toMatchObject({ status: "stored", detectedType: "text/html" });
     expect(String(answer.items[0]?.text)).toContain("Plain words.");
     expect(String(answer.items[0]?.text)).not.toContain("<p>");
+    expect(world.stub.requests).toHaveLength(3);
+
+    // Read again within the day: from storage. After it: fetched again, because a
+    // page served at a download URL is not trusted for good.
+    const soon = await call(world.client, TOOL, { id });
+    expect(soon.items[0]).toMatchObject({ servedFrom: "store" });
+    world.advance(24 * 60 * 60 + 1);
+    const later = await call(world.client, TOOL, { id });
+    expect(later.items[0]).toMatchObject({ servedFrom: "portal" });
+    expect(world.stub.requests).toHaveLength(6);
   });
 });
