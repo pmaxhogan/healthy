@@ -46,11 +46,13 @@ function hasPdfHeader(bytes: Uint8Array): boolean {
 }
 
 function kindOf(bytes: Uint8Array): DocumentKind {
-  if (startsWith(bytes, [0x49, 0x49, 0x2a, 0x00]) || startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2a])) {
-    return "tiff";
-  }
-  // BigTIFF: recognised so a caller can say "unsupported", not "unknown".
-  if (startsWith(bytes, [0x49, 0x49, 0x2b, 0x00]) || startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2b])) {
+  // Classic TIFF, and BigTIFF: recognised so a caller can say "unsupported", not "unknown".
+  if (
+    startsWith(bytes, [0x49, 0x49, 0x2a, 0x00]) ||
+    startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2a]) ||
+    startsWith(bytes, [0x49, 0x49, 0x2b, 0x00]) ||
+    startsWith(bytes, [0x4d, 0x4d, 0x00, 0x2b])
+  ) {
     return "tiff";
   }
   if (hasPdfHeader(bytes)) return "pdf";
