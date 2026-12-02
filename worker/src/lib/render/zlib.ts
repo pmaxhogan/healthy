@@ -19,31 +19,6 @@ function streamable(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return copy;
 }
 
-/** Everything a stream yields, joined once. */
-async function drain(readable: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const reader = readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.length;
-  }
-  return join(chunks, total);
-}
-
-/** The chunks as one buffer. */
-export function join(chunks: readonly Uint8Array[], total: number): Uint8Array {
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 /** The bytes as a one-chunk stream. */
 function sourceOf(bytes: Uint8Array): ReadableStream<Uint8Array<ArrayBuffer>> {
   return new ReadableStream<Uint8Array<ArrayBuffer>>({
@@ -52,11 +27,6 @@ function sourceOf(bytes: Uint8Array): ReadableStream<Uint8Array<ArrayBuffer>> {
       controller.close();
     },
   });
-}
-
-/** zlib-compress `bytes` (default level; the encoder in this module measures, it does not tune). */
-export async function deflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
-  return drain(sourceOf(bytes).pipeThrough(new CompressionStream("deflate")));
 }
 
 /**
