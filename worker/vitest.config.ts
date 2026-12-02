@@ -166,6 +166,19 @@ function integrationProject(options: {
       // test that caused them. Drop this once the pool flushes held lines
       // by itself.
       disableConsoleIntercept: true,
+      // Off for the workerd projects, on purpose. With Vitest's on-disk module
+      // cache on (its default), a worker that starts after the graph is warm
+      // asks once for every module its files import (`fetchWarmModules`), and
+      // the Workers pool, whose isolate cannot read the cache directory, inlines
+      // all of that code into ONE WebSocket message. workerd refuses a message
+      // over 32 MiB (close code 1009, "Message is too large") and the whole
+      // pool dies ("Worker exited unexpectedly"). The integration graph alone
+      // is about 30 MB, and with the PDF reader (7.4 MB) it is about 38 MB, so
+      // whichever file happened to start late enough crashed: it took down CI
+      // on 2026-12-02 and passed on a faster machine by timing alone. Without
+      // the cache, every module is its own message (the largest, the PDF
+      // reader, about 7.4 MB).
+      fsModuleCache: false,
     },
   };
 }
