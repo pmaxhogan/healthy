@@ -85,7 +85,9 @@ export interface CoverageEntry {
   /**
   Present for a `partial` read whose reasons were recorded (portal messages): why
   it was partial, by folder, each with a plain meaning and whether it is a known
-  standing limitation (`expected`) or not. Absent when none was recorded.
+  standing limitation (`expected`) or not. Absent when none was recorded. Also
+  on a `PortalVisit` row of any status, for `absence_unconfirmed` (visits whose
+  absence is counted but not confirmed), which is expected and lowers nothing.
   */
   parts?: CoveragePart[];
   /**

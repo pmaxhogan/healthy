@@ -268,6 +268,7 @@ async function loadPortalVisits(
   return rows.map((row) => ({
     visit: row.visit,
     missing: row.state === "missing",
+    absencePending: row.state === "active" && row.absentReads > 0,
     fetchedAt: row.fetchedAt,
     key: row.key,
     stamps: { firstSeenAt: row.firstSeenAt, lastChangedAt: row.lastChangedAt },

@@ -7,6 +7,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { nowSeconds } from "../../../src/lib/time.ts";
+import { afterSignIn, syncOptionsFor } from "../../../src/sync/portal-runner.ts";
 
 import { resetSyncDb } from "./helpers.ts";
 
@@ -61,5 +62,40 @@ describe("PortalSignInRunner", () => {
     expect(await storedJob(stub)).toBeUndefined();
     expect(await stub.state()).toMatchObject({ phase: "failed" });
     expect(await stub.acquireSignIn("cron")).toBe(true);
+  });
+});
+
+describe("the sync after a sign-in", () => {
+  const job = {
+    healthSystemId: HEALTH_SYSTEM,
+    kind: "sync" as const,
+    step: "begin" as const,
+    sendCodeAt: null,
+    polls: 0,
+    startedAt: 0,
+    thenSync: true,
+  };
+
+  it("tells the sync its session is fresh only after the job's own sign-in", () => {
+    const signedIn = afterSignIn(job);
+    expect(signedIn).toMatchObject({ step: "sync", signedIn: true });
+    if (signedIn === null) throw new Error("a sync step");
+    expect(syncOptionsFor(signedIn)).toMatchObject({
+      healthSystemIds: [HEALTH_SYSTEM],
+      portalOnly: true,
+      signInWaitSeconds: 0,
+      freshlySignedIn: [HEALTH_SYSTEM],
+    });
+  });
+
+  it("never calls a session the job found alive, or did not sign in to, fresh", () => {
+    // What `begin` hands on when the stored session answered, or a recent one
+    // was left alone: the job, at the sync step, with no sign-in of its own.
+    const options = syncOptionsFor({ ...job, step: "sync" });
+    expect("freshlySignedIn" in options).toBe(false);
+  });
+
+  it("ends a sign-in with nothing queued after it", () => {
+    expect(afterSignIn({ ...job, kind: "sign_in", thenSync: false })).toBeNull();
   });
 });

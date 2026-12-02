@@ -211,6 +211,12 @@ export interface PortalPassInput {
   Filled in as the pass goes; absent until the first sign-in.
   */
   signedIn?: Set<string> | undefined;
+  /**
+  Health systems whose session the caller signed in to just before this pass
+  (`CalendarSyncOptions.freshlySignedIn`): a visits read on it is fresh even
+  though this pass did not sign in itself.
+  */
+  freshlySignedIn?: ReadonlySet<string> | undefined;
 }
 
 /** One visit, with the event it would produce and whether it is a duplicate. */
@@ -381,7 +387,11 @@ async function loadPortalVisits(
   if (session === null) return null;
   // A session `ensureSession` returned after trying a sign-in is the one that
   // sign-in made: the read that lists a linked organisation's visits too.
-  const freshSession = !triedBefore && input.signedIn?.has(healthSystemId) === true;
+  // So is one the caller signed in to just before this pass (the runner's
+  // then-sync after the owner's "Sign in now").
+  const freshSession =
+    (!triedBefore && input.signedIn?.has(healthSystemId) === true) ||
+    input.freshlySignedIn?.has(healthSystemId) === true;
 
   const listed = await session.client.loadUpcoming(input.timezone);
   const visits = await withVisitDetails(input, healthSystemId, session, listed);

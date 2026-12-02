@@ -112,6 +112,7 @@ describe("portal_visits.record", () => {
       visit: visit("csn-1", DAY),
       state: "active",
       missingSince: null,
+      absentReads: 0,
       fetchedAt: T0,
       key: await storedCsn(healthSystemId, "csn-1"),
       // The first visit list a health system sends is its baseline: there before tracking.

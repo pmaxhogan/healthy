@@ -204,6 +204,27 @@ describe("upcoming portal visits", () => {
 
     expect(portalItems(answer.items)[0]?.status).toBe("canceled");
   });
+
+  it("marks a visit whose absence is counted but not confirmed, and keeps it live", async () => {
+    world.state.portalVisits.set(HEALTH_SYSTEM_A, [
+      {
+        ...stored(visit({ csn: "csn-pending", start: "2026-06-10T15:00:00+00:00" })),
+        absencePending: true,
+      },
+      stored(visit({ csn: "csn-listed", start: "2026-06-11T15:00:00+00:00" })),
+    ]);
+
+    const answer = await callTool(world.client, "get_appointments");
+
+    const [pending, listed] = portalItems(answer.items);
+    expect(pending).toMatchObject({
+      csn: "csn-pending",
+      status: "scheduled",
+      absencePending: true,
+    });
+    expect(listed?.csn).toBe("csn-listed");
+    expect(listed && "absencePending" in listed).toBe(false);
+  });
 });
 
 describe("one visit, one item", () => {
@@ -749,6 +770,42 @@ describe("coverage", () => {
     const { entry, warnings } = await portalEntryFor({ portal: null });
     expect(entry).toMatchObject({ status: "unsupported" });
     expect(warnings.some((warning) => warning.includes("PortalVisit"))).toBe(false);
+  });
+
+  it("says how many visits have an unconfirmed absence, as an expected part that lowers nothing", async () => {
+    world.state.portalVisits.set(HEALTH_SYSTEM_A, [
+      {
+        ...stored(visit({ csn: "csn-pending", start: "2026-06-10T15:00:00+00:00" })),
+        absencePending: true,
+      },
+      // A visit already confirmed missing is not pending.
+      {
+        ...stored(visit({ csn: "csn-gone", start: "2026-06-12T15:00:00+00:00" }), true),
+        absencePending: true,
+      },
+    ]);
+
+    const { entry } = await portalEntryFor({});
+
+    expect(entry?.status).toBe("ok");
+    expect(entry?.parts).toStrictEqual([
+      expect.objectContaining({
+        folder: "visits",
+        reason: "absence_unconfirmed",
+        count: 1,
+        expected: true,
+      }),
+    ]);
+  });
+
+  it("carries no parts when nothing is pending", async () => {
+    world.state.portalVisits.set(HEALTH_SYSTEM_A, [
+      stored(visit({ csn: "csn-listed", start: "2026-06-10T15:00:00+00:00" })),
+    ]);
+
+    const { entry } = await portalEntryFor({});
+
+    expect(entry && "parts" in entry).toBe(false);
   });
 
   it("drops the synthetic PortalVisit row along with Encounter when Encounter is denied", async () => {

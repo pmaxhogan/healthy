@@ -152,6 +152,14 @@ export interface CalendarSyncOptions {
   start the whole wait over inside one alarm.
   */
   signInWaitSeconds?: number;
+  /**
+  Health systems whose portal session a sign-in completed just before this run,
+  for this run: the Durable Object's own sign-in, which then syncs with no code
+  wait. The visits read on such a session counts as fresh (see
+  `RecordVisitsOptions.freshSession`), exactly like one after the pass's own
+  sign-in. An explicit fact from the caller, never inferred from a timestamp.
+  */
+  freshlySignedIn?: readonly string[];
   /** Test seams; production omits it. See `deps.ts`. */
   deps?: SyncDeps;
 }
@@ -401,6 +409,9 @@ function portalInput(run: RunContext, options: CalendarSyncOptions): PortalPassI
     ...(options.healthSystemIds !== undefined && { healthSystemIds: options.healthSystemIds }),
     ...(options.signInWaitSeconds !== undefined && {
       signInWaitSeconds: options.signInWaitSeconds,
+    }),
+    ...(options.freshlySignedIn !== undefined && {
+      freshlySignedIn: new Set(options.freshlySignedIn),
     }),
     // "calendar" is the scheduled run's own kind (see `trigger`): the one run no
     // one is watching, whose sign-ins are held to the unattended limits.

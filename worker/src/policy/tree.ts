@@ -1279,6 +1279,10 @@ const APPOINTMENT_EXTRAS = {
   source: ["string", "fhir or portal: where this visit was read from"],
   firstParty: ["boolean", "False when another organisation's portal listed it"],
   via: ["string", "The health system whose portal listed it second-hand"],
+  absencePending: [
+    "boolean",
+    "The portal did not list this visit on the last read that could tell; one more such read marks it no longer listed",
+  ],
   ...STAMPS,
 } as const;
 

@@ -697,6 +697,40 @@ describe("portal visits stored for the MCP", () => {
     expect(await stateOf("csn-own")).toBe("active");
     expect(fix.upstreams.calendar.byKey().get(key)?.summary).toMatch(/^Cancelled: /u);
   });
+
+  it("counts a linked visit's absence on the runner's sync right after its own sign-in", async () => {
+    // The owner's "Sign in now": the runner signs in, then syncs on the live
+    // session it made, with no code wait. The session is alive, so this pass
+    // signs in to nothing itself; the runner says the session is fresh.
+    const own = portalVisit({ csn: "csn-own", local: true });
+    const linked = portalVisit({
+      csn: "csn-linked",
+      start: "2026-06-21T14:30:00+00:00",
+      local: false,
+    });
+    const fix = await fixture({ portal: { visits: [own, linked] } });
+    await portalRun(fix);
+    fix.portal.visits = [own];
+    const afterOwnerSignIn = (): Promise<RunSummary> =>
+      runCalendarSync(fix.ctx, {
+        trigger: "manual",
+        portalOnly: true,
+        signInWaitSeconds: 0,
+        freshlySignedIn: [fix.healthSystem.healthSystemId],
+        deps: { ...fix.upstreams.deps, portalAdapter: fix.portal.adapter },
+      });
+    const stored = async () => {
+      const rows = await syncRepos(fix.ctx).portalVisits.list(fix.healthSystem.healthSystemId);
+      return rows.find((row) => row.csn === "csn-linked");
+    };
+
+    await afterOwnerSignIn();
+    expect(await stored()).toMatchObject({ state: "active", absentReads: 1 });
+    await afterOwnerSignIn();
+
+    expect(fix.portal.calls.logins).toBe(0);
+    expect(await stored()).toMatchObject({ state: "missing", absentReads: 2 });
+  });
 });
 
 async function secondOrganisation(

@@ -65,6 +65,7 @@ export function portalCoverage(
   healthSystems: readonly HealthSystemInfo[],
   tracking: readonly ChangeTrackingEntry[],
   now: number,
+  pendingAbsences: ReadonlyMap<string, number> = new Map(),
 ): CoverageEntry[] {
   const since = new Map(
     tracking
@@ -76,9 +77,36 @@ export function portalCoverage(
     healthSystem: healthSystem.displayName,
     resourceType: "PortalVisit",
     ...portalCoverageOf(healthSystem.portal, now),
+    ...absenceParts(pendingAbsences.get(healthSystem.id) ?? 0),
     // Only a health system with a portal has visits to track.
     ...(healthSystem.portal !== null && trackingOf(since.get(healthSystem.id) ?? null)),
   }));
+}
+
+/**
+The `absence_unconfirmed` part, when any stored visit has an absence counted
+but not confirmed (`absencePending`; `worker/src/db/repos/portal-visits.ts`).
+Expected, like the portal pages' part of the same name: the status is not
+lowered for it. Only absences a read could confirm are counted -- a reused
+session's silence about a linked organisation's visit never is -- so this is
+not every linked visit all day.
+*/
+function absenceParts(count: number): Pick<CoverageEntry, "parts"> {
+  if (count === 0) return {};
+  return {
+    parts: [
+      {
+        folder: "visits",
+        reason: "absence_unconfirmed",
+        count,
+        meaning:
+          "This many upcoming visits were missing from the last portal read that could tell; " +
+          "each is marked no longer listed (and cancelled) only if the next such read agrees. " +
+          "They are served as live visits with `absencePending: true` until then.",
+        expected: true,
+      },
+    ],
+  };
 }
 
 /**
@@ -163,7 +191,14 @@ export function registerAppointmentTools(server: McpServer, deps: ToolDeps): voi
           rules: run.rules,
           now: run.now,
         }),
-        encounterDenied ? [] : portalCoverage(healthSystems, await deps.changeTracking(), run.now),
+        encounterDenied
+          ? []
+          : portalCoverage(
+              healthSystems,
+              await deps.changeTracking(),
+              run.now,
+              collected.pendingAbsences,
+            ),
       );
 
       return respond({

@@ -129,6 +129,12 @@ export interface Appointments {
   Only `get_changes` reads it; never returned.
   */
   origins: AppointmentOrigin[][];
+  /**
+  Per health system, how many of its stored portal visits have an absence
+  counted but not confirmed (`absencePending`), window or not: what the
+  portal coverage's `absence_unconfirmed` part reports. Never returned as such.
+  */
+  pendingAbsences: Map<string, number>;
 }
 
 /** One stored item behind an appointment: what the change registry names it by. */
@@ -240,6 +246,9 @@ function portalEntry(
     // A future visit the portal stopped listing is the calendar's ghost: as far
     // as anyone can tell, it was cancelled.
     ...(record.missing && { status: "canceled" }),
+    // The last read that could tell did not list it: one more such read marks
+    // it no longer listed (and cancelled). Until then it is still a live visit.
+    ...(record.absencePending === true && !record.missing && { absencePending: true }),
     source: "portal",
     // A copy another organisation's visit arrived through: which portal it was
     // seen in, so a caller can tell it is second-hand.
@@ -298,17 +307,23 @@ function enrich(fhir: Entry, portal: Entry): void {
 
 /**
 Add the portal's visits to the FHIR entries, merging the ones that are the
-same appointment. Mutates `entries` (only this module's own array).
+same appointment. Mutates `entries` (only this module's own array), and counts
+each health system's pending absences into `pendingAbsences` (its caller's own map).
 */
 async function mergePortal(
   deps: ToolDeps,
   healthSystems: readonly HealthSystemInfo[],
   entries: Entry[],
   now: number,
+  pendingAbsences: Map<string, number>,
 ): Promise<void> {
   const claimed = new Set<Entry>();
   for (const healthSystem of healthSystems) {
     const records = await deps.portalVisits(healthSystem.id);
+    const pending = records.filter(
+      (record) => record.absencePending === true && !record.missing,
+    ).length;
+    if (pending > 0) pendingAbsences.set(healthSystem.id, pending);
     // Over every stored visit of this health system, as the calendar does.
     const boilerplate = boilerplateOf(records.map((record) => record.visit));
     for (const record of records) {
@@ -397,7 +412,8 @@ export async function collectAppointments(
   const raw = options.raw === true;
   const now = deps.now();
   const entries = await fhirEntries(deps, healthSystems);
-  await mergePortal(deps, healthSystems, entries, now);
+  const pendingAbsences = new Map<string, number>();
+  await mergePortal(deps, healthSystems, entries, now, pendingAbsences);
   const denied = await deniedSightings(deps, options.denied, now);
 
   // After the collapse, and regardless of rank: a denied organisation's own
@@ -416,5 +432,6 @@ export async function collectAppointments(
     healthSystemIds: healthSystems.map((healthSystem) => healthSystem.id),
     warnings: raw && kept.some((entry) => entry.portal) ? [PORTAL_RAW_WARNING] : [],
     origins: kept.map((entry) => entry.origins),
+    pendingAbsences,
   };
 }

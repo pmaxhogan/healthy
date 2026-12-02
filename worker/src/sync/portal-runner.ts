@@ -75,6 +75,7 @@ import {
 
 import type { Ctx } from "../db/client.ts";
 import type { Env } from "../env.ts";
+import type { CalendarSyncOptions } from "./calendar-sync.ts";
 import type { PortalDeps } from "./portal-signin.ts";
 import type { PortalSignInPhase, PortalSignInState } from "@shared/types.ts";
 
@@ -130,7 +131,7 @@ type PortalJobKind = "sign_in" | "sync";
 /** Where in the flow the next alarm picks up. */
 type PortalJobStep = "begin" | "poll" | "sync";
 
-interface PortalJob {
+export interface PortalJob {
   healthSystemId: string;
   kind: PortalJobKind;
   step: PortalJobStep;
@@ -148,6 +149,40 @@ interface PortalJob {
   time. Absent on a job that has not reached the login.
   */
   loginStartedAt?: number;
+  /**
+  True once this job's own sign-in has completed: the sync step that follows
+  reads on the session it made, which `portal_visits` counts as a fresh read
+  (a linked organisation's visits are listed on it). Absent on a job that found
+  the session already alive, or skipped the sign-in.
+  */
+  signedIn?: true;
+}
+
+/**
+The job once its own sign-in has completed: on to the sync step, carrying the
+fact that the session it will read on is the one this job just made, or done
+when nothing was queued after the sign-in.
+*/
+export function afterSignIn(job: PortalJob): PortalJob | null {
+  return job.thenSync ? { ...job, step: "sync", signedIn: true } : null;
+}
+
+/**
+The portal-only calendar run the sync step makes, with the code wait disabled:
+the session is live by the time this step is reached, and this invocation must
+not be the one that starts waiting for an email if it turns out not to be.
+`freshlySignedIn` only when this job's own sign-in made the session, so the
+visits read counts as fresh (`portal_visits`' absence rule) -- never for a job
+that found the session alive, or skipped the sign-in.
+*/
+export function syncOptionsFor(job: PortalJob): CalendarSyncOptions {
+  return {
+    healthSystemIds: [job.healthSystemId],
+    trigger: "manual",
+    portalOnly: true,
+    signInWaitSeconds: 0,
+    ...(job.signedIn === true && { freshlySignedIn: [job.healthSystemId] }),
+  };
 }
 
 /** What one step decided: the job to keep, and how long to wait for it. */
@@ -206,15 +241,7 @@ export class PortalSignInRunner extends DurableObject<Env> {
         // The portal-only calendar run, with the code wait disabled: the session is
         // live by the time this step is reached, and this invocation must not be the
         // one that starts waiting for an email.
-        await runCalendarSync(dbCtx, {
-          healthSystemIds: [job.healthSystemId],
-          trigger: "manual",
-          portalOnly: true,
-          // Zero, not the default: the session is live by the time this step runs,
-          // and this invocation must not be the one that starts waiting for an
-          // email if it turns out not to be.
-          signInWaitSeconds: 0,
-        });
+        await runCalendarSync(dbCtx, syncOptionsFor(job));
         return { job: null, delayMs: 0 };
       }
     }
@@ -270,7 +297,7 @@ export class PortalSignInRunner extends DurableObject<Env> {
     if (sendCodeAt === null) {
       await markSessionActive(dbCtx, job.healthSystemId, opened.session);
       await this.setPhase(job, "signed_in", null);
-      return { job: job.thenSync ? { ...job, step: "sync" } : null, delayMs: 0 };
+      return { job: afterSignIn(job), delayMs: 0 };
     }
     await this.setPhase(job, "awaiting_code", null);
     return {
@@ -303,7 +330,7 @@ export class PortalSignInRunner extends DurableObject<Env> {
     const opened = await openPortalSession(dbCtx, job.healthSystemId, deps);
     await completeSignIn(dbCtx, job.healthSystemId, opened.session, claimed);
     await this.setPhase(job, "signed_in", null);
-    return { job: job.thenSync ? { ...job, step: "sync" } : null, delayMs: 0 };
+    return { job: afterSignIn(job), delayMs: 0 };
   }
 
   /** Record a failed job: the phase, the account's state, and maybe a Trello card. */

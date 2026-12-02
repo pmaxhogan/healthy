@@ -436,12 +436,22 @@ A future visit a patient portal stops listing is ghosted only once
 could count it (`absent_reads`, migration 0027). A MyChart portal linked to
 another organisation's record lists that organisation's visits (`IsLocal`
 false) after a fresh sign-in and not on a session reused from an earlier
-pass, so for those visits only a read right after the pass's own sign-in
-counts; a sign-in from the owner's "Sign in now" button does not. A
-cancellation of the portal's own visit therefore greys out one pass late, and
-a linked organisation's one after two scheduled sign-ins, about a day.
+pass, so for those visits only a read right after a sign-in counts: the
+scheduled pass's own, or the sync the sign-in runner makes right after the
+owner's "Sign in now" (the runner tells the sync so explicitly). A
+cancellation of the portal's own visit therefore greys out one pass late.
 Until then the event is left exactly as it was. `portal_visits.recorded` logs
-`pending` (absences counted, not yet confirmed) beside `missing`.
+`pending` (absences counted, not yet confirmed) beside `missing`, and
+`get_appointments` marks such a visit `absencePending: true`, with an
+`absence_unconfirmed` part on its health system's `PortalVisit` coverage.
+
+Known limit: a visit only a linked organisation's portal shows can stay on
+the calendar, live, after it was cancelled, until two reads right after a
+sign-in have confirmed it - about one to two days, since a session is signed
+in afresh only when the old one has died, or sooner with "Sign in now" twice -
+or until its start time passes, whichever comes first. A parked account
+(`needs_reauth`) confirms nothing until the owner signs in. The first of the
+two reads shows as `absencePending`.
 
 Known limit: which copy of a visit two organisations' portals both list gets
 the calendar event (`portal-dedupe.ts`) is still decided by the older

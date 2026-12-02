@@ -115,6 +115,11 @@ export interface StoredPortalVisit {
   state: PortalVisitState;
   /** When a future visit first stopped being returned. Null while `active`. */
   missingSince: number | null;
+  /**
+  Consecutive confirmable reads that did not list it (0027): above 0 on an
+  `active` row, an absence counted but not yet confirmed.
+  */
+  absentReads: number;
   fetchedAt: number;
   /** The stored (blinded) visit number: the change registry's key. Never returned by a tool. */
   key: string;
@@ -223,6 +228,7 @@ export function makePortalVisitsRepo(ctx: Ctx) {
       visit,
       state: row.state,
       missingSince: row.missing_since,
+      absentReads: row.absent_reads,
       fetchedAt: row.fetched_at,
       key: row.csn,
       firstSeenAt: row.first_seen_at,

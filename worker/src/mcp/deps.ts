@@ -132,6 +132,12 @@ while it was still ahead. Treated as cancelled.
 export interface PortalVisitRecord extends Registered {
   visit: PortalVisit;
   missing: boolean;
+  /**
+  Still listed as far as the store knows, but the last read that could tell
+  did not list it: one more such read marks it no longer listed (0027).
+  Absent means false.
+  */
+  absencePending?: boolean;
   /** Unix seconds the portal pass last saw it. A stale copy loses cross-health system ties. */
   fetchedAt: number;
 }

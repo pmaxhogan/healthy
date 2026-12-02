@@ -384,9 +384,10 @@ exclusive.
   or listed again (a portal page item only once two complete reads agree; see
   the portal pages section). A future visit is no longer listed only after two
   reads in a row that could see it left it out: any read for the portal's own
-  organisation's visit, and only a read right after a fresh sign-in for a
-  linked organisation's one (a portal lists those on some sessions only), so
-  it arrives one pass late, or about a day for a linked visit. FHIR removals
+  organisation's visit, and only a read right after a sign-in for a linked
+  organisation's one (a portal lists those on some sessions only), so it
+  arrives one pass late, or one to two days for a linked visit (see
+  `absencePending` under get_appointments). FHIR removals
   are not detected (a resource that disappears upstream simply expires from
   the cache).
 - A portal page item's `updated` is a keyed digest of the parsed item without
@@ -848,6 +849,19 @@ Encounters:
   live visit at the same time. The answer then carries the FHIR item, with any
   field it lacks (practitioner, department, location, end, visit type)
   filled from the portal's copy, and never both.
+- **`absencePending: true`** (portal visits only; absent otherwise): the
+  portal did not list this visit on the last read that could tell; one more
+  such read marks it no longer listed (and `canceled`). Until then it is
+  served as the live visit it was. A read that could tell is any complete read
+  for the portal's own organisation's visit, and only one right after a
+  sign-in for a linked organisation's (a portal lists those on some sessions
+  only; a reused session's silence about them is never counted). The
+  health system's `PortalVisit` coverage row then carries a part with reason
+  `absence_unconfirmed`, its `count` the number of such visits, and
+  `expected: true`; the row's status is not lowered for it. Limit: a visit only a linked
+  organisation's portal shows can stay live after a cancellation until two
+  such reads confirm it (about one to two days, or sooner after the owner's
+  "Sign in now") or its start time passes.
 - **Every item says where it came from**: `source: "fhir"` or
   `source: "portal"`. A portal item has the same flat shape as a FHIR one
   (`start`, `end`, `status`, `visitType`, `practitioner`, `department`,
