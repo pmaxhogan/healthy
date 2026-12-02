@@ -35,6 +35,7 @@ import {
 } from "./helpers.ts";
 
 import type { Ctx } from "../../../src/db/client.ts";
+import type { CacheableResource } from "../../../src/db/repos/fhir-cache.ts";
 import type { PlannedItems } from "../../../src/db/repos/portal-page-items.ts";
 import type {
   PageGap,
@@ -1248,5 +1249,155 @@ describe("a field one read leaves blank, on every list page", () => {
       ["portal_referral", "no_longer_listed"],
       ["portal_document", "no_longer_listed"],
     ]);
+  });
+});
+
+/** A pre-signed object-store link: the same object, a query minted afresh per read. */
+function signedUrl(path: string, signature: string): string {
+  return `https://files.example.com/bucket/${path}?X-Example-Date=${signature}&X-Example-Signature=${signature}`;
+}
+
+function signedDocument(url: string): CacheableResource {
+  return {
+    resourceType: "DocumentReference",
+    id: "doc-signed",
+    status: "current",
+    type: { text: "Example note" },
+    content: [{ attachment: { contentType: "application/pdf", url } }],
+  };
+}
+
+describe("a document whose attachment url is re-signed on every read", () => {
+  it("logs no change when only the query moves, and an update when the path does", async () => {
+    const h = await setup();
+    const cache = syncRepos(h.ctx).fhirCache;
+    const ttl = 8 * DAY * 1000;
+    await cache.upsertMany(
+      h.healthSystemId,
+      [signedDocument(signedUrl("doc-1.pdf", "first"))],
+      ttl,
+    );
+    // The baseline ends, as a whole successful pass would end it.
+    await env.DB.prepare(
+      "INSERT INTO item_tracking (health_system_id, item_type, tracking_since) VALUES (?, 'DocumentReference', ?)",
+    )
+      .bind(h.healthSystemId, h.time.now())
+      .run();
+
+    h.time.advance(4 * 3600);
+    await cache.upsertMany(
+      h.healthSystemId,
+      [signedDocument(signedUrl("doc-1.pdf", "second"))],
+      ttl,
+    );
+    expect(await changeRows()).toStrictEqual([]);
+
+    h.time.advance(4 * 3600);
+    await cache.upsertMany(
+      h.healthSystemId,
+      [signedDocument(signedUrl("doc-2.pdf", "third"))],
+      ttl,
+    );
+    expect(await changeRows()).toMatchObject([
+      { item_type: "DocumentReference", kind: "updated", at: h.time.now() },
+    ]);
+  });
+});
+
+const WINDOW_START = 1_796_178_000;
+const FALSE_AT = 1_796_178_300;
+const AFTER = 1_796_191_200;
+
+/** Migration 0028, run again over rows seeded after it was first applied. */
+async function migrate0028(): Promise<void> {
+  const migration = env.TEST_MIGRATIONS.find((entry) => entry.name.startsWith("0028_"));
+  if (migration === undefined) throw new Error("migration 0028 is missing");
+  for (const query of migration.queries) await env.DB.prepare(query).run();
+}
+
+async function seedChange(
+  healthSystemId: string,
+  type: string,
+  key: string,
+  kind: string,
+  at: number,
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO item_changes (at, health_system_id, item_type, item_key, kind, status, previous_status)
+     VALUES (?, ?, ?, ?, ?, 'current', 'current')`,
+  )
+    .bind(at, healthSystemId, type, key, kind)
+    .run();
+}
+
+async function seedRegistry(
+  healthSystemId: string,
+  type: string,
+  key: string,
+  firstSeenAt: number | null,
+  lastChangedAt: number | null,
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO item_registry
+       (health_system_id, item_type, item_key, group_key, status, change_digest, first_seen_at, last_changed_at)
+     VALUES (?, ?, ?, NULL, 'current', '2:x', ?, ?)`,
+  )
+    .bind(healthSystemId, type, key, firstSeenAt, lastChangedAt)
+    .run();
+}
+
+async function lastChanged(healthSystemId: string, key: string): Promise<number | null> {
+  const row = await env.DB.prepare(
+    "SELECT last_changed_at FROM item_registry WHERE health_system_id = ? AND item_key = ?",
+  )
+    .bind(healthSystemId, key)
+    .first<{ last_changed_at: number | null }>();
+  return row?.last_changed_at ?? null;
+}
+
+describe("migration 0028", () => {
+  it("drops only the false document updates, and puts each item's last change back", async () => {
+    const ctx = syncCtx({ now: () => T0 });
+    const modmed = await seedConnectedHealthSystem(ctx, {
+      host: "fhir.m.example.test",
+      vendor: "modmed",
+    });
+    const epic = await seedConnectedHealthSystem(ctx, { host: "fhir.e.example.test" });
+    const m = modmed.healthSystemId;
+
+    // The false rows, and the registry stamps they set.
+    await seedChange(m, "DocumentReference", "baseline-doc", "updated", FALSE_AT);
+    await seedRegistry(m, "DocumentReference", "baseline-doc", null, FALSE_AT);
+    await seedChange(m, "DocumentReference", "new-doc", "new", WINDOW_START - DAY);
+    await seedChange(m, "DocumentReference", "new-doc", "updated", FALSE_AT);
+    await seedRegistry(m, "DocumentReference", "new-doc", WINDOW_START - DAY, FALSE_AT);
+    // What stays: a status change in the window, later updates, other types, other vendors.
+    await seedChange(m, "DocumentReference", "status-doc", "status_changed", FALSE_AT + 1);
+    await seedRegistry(m, "DocumentReference", "status-doc", null, FALSE_AT + 1);
+    await seedChange(m, "DocumentReference", "later-doc", "updated", AFTER);
+    await seedRegistry(m, "DocumentReference", "later-doc", null, AFTER);
+    await seedChange(m, "DiagnosticReport", "report", "updated", FALSE_AT);
+    await seedRegistry(m, "DiagnosticReport", "report", null, FALSE_AT);
+    await seedChange(epic.healthSystemId, "DocumentReference", "epic-doc", "updated", FALSE_AT);
+    await seedRegistry(epic.healthSystemId, "DocumentReference", "epic-doc", null, FALSE_AT);
+
+    await migrate0028();
+
+    const { results } = await env.DB.prepare(
+      "SELECT item_key, kind FROM item_changes ORDER BY item_key, kind",
+    ).all<{ item_key: string; kind: string }>();
+    expect(results).toStrictEqual([
+      { item_key: "epic-doc", kind: "updated" },
+      { item_key: "later-doc", kind: "updated" },
+      { item_key: "new-doc", kind: "new" },
+      { item_key: "report", kind: "updated" },
+      { item_key: "status-doc", kind: "status_changed" },
+    ]);
+    expect(await lastChanged(m, "baseline-doc")).toBeNull();
+    expect(await lastChanged(m, "new-doc")).toBe(WINDOW_START - DAY);
+    expect(await lastChanged(m, "status-doc")).toBe(FALSE_AT + 1);
+    expect(await lastChanged(m, "later-doc")).toBe(AFTER);
+    expect(await lastChanged(m, "report")).toBe(FALSE_AT);
+    expect(await lastChanged(epic.healthSystemId, "epic-doc")).toBe(FALSE_AT);
   });
 });

@@ -81,6 +81,92 @@ describe("fhirDigestInput", () => {
   });
 });
 
+/** A pre-signed object-store link: the same object, a query minted afresh per read. */
+function signed(path: string, query: string): string {
+  return `https://files.example.com/bucket/${path}?${query}`;
+}
+const FIRST_SIGNATURE =
+  "X-Example-Algorithm=HMAC-SHA256&X-Example-Date=20261202T021000Z&X-Example-Expires=300&X-Example-Signature=aaaa";
+const SECOND_SIGNATURE =
+  "X-Example-Algorithm=HMAC-SHA256&X-Example-Date=20261202T061000Z&X-Example-Expires=300&X-Example-Signature=bbbb#page=2";
+
+function signedDocument(url: string): Record<string, unknown> {
+  return {
+    resourceType: "DocumentReference",
+    id: "doc-signed",
+    status: "current",
+    type: { text: "Example note" },
+    date: "2026-01-05T00:00:00Z",
+    content: [{ attachment: { contentType: "application/pdf", url, title: "Example" } }],
+  };
+}
+
+function signedReport(url: string): Record<string, unknown> {
+  return {
+    resourceType: "DiagnosticReport",
+    id: "dr-signed",
+    status: "final",
+    code: { text: "Example panel" },
+    presentedForm: [{ url, contentType: "application/pdf" }],
+  };
+}
+
+/** A DocumentReference no normalizer can read: `content` holds a null. */
+function unreadableDocument(url: string): Record<string, unknown> {
+  return {
+    resourceType: "DocumentReference",
+    id: "doc-broken",
+    status: "current",
+    content: [{ attachment: { url } }, null],
+    presentedForm: [{ url }],
+  };
+}
+
+function digestOf(make: (url: string) => unknown, url: string): string | null {
+  return fhirDigestInput(make(url));
+}
+
+describe("fhirDigestInput on an attachment url re-signed on every read", () => {
+  const docOne = signed("doc-1.pdf", FIRST_SIGNATURE);
+  const docOneAgain = signed("doc-1.pdf", SECOND_SIGNATURE);
+  const docTwo = signed("doc-2.pdf", FIRST_SIGNATURE);
+
+  it("does not move a DocumentReference's digest input when only the query moves", () => {
+    const first = digestOf(signedDocument, docOne);
+    expect(first).toBe(digestOf(signedDocument, docOneAgain));
+    expect(first).toContain('"url":"https://files.example.com/bucket/doc-1.pdf"');
+    expect(first).not.toContain("X-Example");
+  });
+
+  it("moves it when the path does", () => {
+    expect(digestOf(signedDocument, docOne)).not.toBe(digestOf(signedDocument, docTwo));
+  });
+
+  it("leaves a relative Binary reference and a string that is no url whole", () => {
+    expect(digestOf(signedDocument, "Binary/x?y=1")).toContain('"url":"Binary/x?y=1"');
+    expect(digestOf(signedDocument, "Binary/x")).not.toBe(digestOf(signedDocument, "Binary/y"));
+    expect(digestOf(signedDocument, "not a url?at=all")).toContain('"url":"not a url?at=all"');
+  });
+
+  it("does the same for a DiagnosticReport's presentedForm and its refs", () => {
+    const first = digestOf(signedReport, docOne);
+    expect(first).toBe(digestOf(signedReport, docOneAgain));
+    expect(first).not.toContain("X-Example");
+    expect(first).not.toBe(digestOf(signedReport, docTwo));
+    expect(digestOf(signedReport, "Binary/bin-9")).toContain(
+      '"presentedFormRefs":["Binary/bin-9"]',
+    );
+  });
+
+  it("does the same in the fallback for a resource no normalizer can read", () => {
+    const first = digestOf(unreadableDocument, docOne);
+    expect(first).toContain("unnormalized");
+    expect(first).not.toContain("X-Example");
+    expect(first).toBe(digestOf(unreadableDocument, docOneAgain));
+    expect(first).not.toBe(digestOf(unreadableDocument, docTwo));
+  });
+});
+
 /**
 One synthetic resource per normalizer whose output feeds a digest, and the
 SHA-256 of its digest input under {@link PINNED_REVISION}. When a normalizer
@@ -227,7 +313,7 @@ const FIXTURES: Record<string, unknown> = {
   },
 };
 
-const PINNED_REVISION = 1;
+const PINNED_REVISION = 2;
 const pinnedRevision: number = PINNED_REVISION;
 const PINNED: Record<string, string> = {
   Condition: "562bfbe2710a2d504a712a5a8f990e425b4151cc25fb603532770116b03f439b",

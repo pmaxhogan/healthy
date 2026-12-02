@@ -26,6 +26,15 @@ record changing:
     being cached (or expiring from the cache) would change the digest of every
     item that points at it.
   - the health system's display name, which the owner can rename.
+  - the query string and fragment of an absolute http(s) attachment url
+    (DocumentReference `attachments[].url`, DiagnosticReport
+    `presentedForm[].url` and `presentedFormRefs`). Some vendors serve every
+    attachment as a pre-signed object-store link whose signature, date and
+    expiry are minted afresh on every search, so the same document came back
+    with a new url on every pass. Origin and path are kept, so a link to a
+    different object still moves the digest; a relative reference
+    (`Binary/<id>`) is kept whole. Only the digest copy is changed: a tool
+    still serves the url as it came.
 
 What the normalizer leaves out of an item is, by construction, not a change a
 tool could show. When a normalizer changes what it emits, every digest moves:
@@ -104,14 +113,65 @@ export function fhirStatus(resource: unknown): string | null {
 /** Normalizing for a digest: no reference pool, no display name. */
 const DIGEST_CTX: NormalizeCtx = { healthSystem: "", refs: mapResolver([]) };
 
+const ABSOLUTE_HTTP = /^https?:\/\//iu;
+
+/**
+An attachment url as the digest sees it: an absolute http(s) url without its
+query string or fragment (a re-signed link to the same object is the same
+link); a relative reference, or anything that is not such a url, unchanged.
+*/
+function stableUrl(value: string): string {
+  if (!ABSOLUTE_HTTP.test(value)) return value;
+  try {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return value;
+  }
+}
+
+/** A url string made stable; anything else as it is. */
+function stableUrlValue(value: unknown): unknown {
+  return typeof value === "string" ? stableUrl(value) : value;
+}
+
+/** An attachment object with a string `url` made stable; anything else as it is. */
+function stableAttachment(attachment: unknown): unknown {
+  const url = own(attachment, "url");
+  return typeof url === "string"
+    ? { ...(attachment as Record<string, unknown>), url: stableUrl(url) }
+    : attachment;
+}
+
+/** A raw DocumentReference `content` element with its `attachment.url` made stable. */
+function stableContent(content: unknown): unknown {
+  const attachment = own(content, "attachment");
+  return attachment === undefined
+    ? content
+    : { ...(content as Record<string, unknown>), attachment: stableAttachment(attachment) };
+}
+
+/** When `record[key]` is an array, replace each element with `fix(element)`. */
+function fixEach(
+  record: Record<string, unknown>,
+  key: string,
+  fix: (value: unknown) => unknown,
+): void {
+  const list = record[key];
+  if (Array.isArray(list)) record[key] = (list as unknown[]).map((value) => fix(value));
+}
+
 /**
 The text a FHIR resource's change digest is taken over: its normalized item
-as JSON, minus `lastUpdated` (see the module comment). Null for something that
-is not a resource.
+as JSON, minus `lastUpdated`, the display name and what moves in an
+attachment url (see the module comment). Null for something that is not a
+resource.
 
 A resource a normalizer cannot read (one missing an element it assumes) must
 never fail the sync that is storing it, so it falls back to the resource's own
-JSON without `meta`: coarser, but still blind to a rewritten `lastUpdated`.
+JSON without `meta`: coarser, but still blind to a rewritten `lastUpdated`,
+and to a re-signed attachment url in the places the normalized item has one
+(`content[].attachment.url`, `presentedForm[].url`).
 */
 export function fhirDigestInput(resource: unknown): string | null {
   if (typeof own(resource, "resourceType") !== "string") return null;
@@ -121,10 +181,15 @@ export function fhirDigestInput(resource: unknown): string | null {
     };
     delete normalized.lastUpdated;
     delete normalized.healthSystem;
+    fixEach(normalized, "attachments", stableAttachment);
+    fixEach(normalized, "presentedForm", stableAttachment);
+    fixEach(normalized, "presentedFormRefs", stableUrlValue);
     return JSON.stringify(normalized);
   } catch {
     const rest: Record<string, unknown> = { ...(resource as Record<string, unknown>) };
     delete rest.meta;
+    fixEach(rest, "content", stableContent);
+    fixEach(rest, "presentedForm", stableAttachment);
     return JSON.stringify({ unnormalized: rest });
   }
 }

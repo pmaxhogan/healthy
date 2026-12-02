@@ -137,7 +137,10 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   unguarded `INSERT INTO item_changes`.
 - **`item_changes` is never pruned**, and message keys are content: a change to
   how they are derived re-keys messages and needs a migration plan, not a
-  revision bump.
+  revision bump. The one documented exception is migration 0028, a one-off
+  that removed `updated` rows a bug logged for documents that never changed (a
+  re-signed attachment url), selected by vendor, type, kind and a closed time
+  window.
 - **Bump `CHANGE_DIGEST_REVISION`** (`worker/src/db/item-vocabulary.ts`)
   whenever a normalizer changes what it emits for a tracked type, or the portal
   visit parser changes what a `PortalVisit` holds (a visit's digest is the
