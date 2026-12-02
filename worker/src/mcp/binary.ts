@@ -62,13 +62,22 @@ The assignment below is the whole coupling between the MCP and the sync engine.
 If that contract changes, this one line is the compile error -- not a diagnostic
 buried inside a tool.
 */
-type FhirClientResolver = (ctx: Ctx, healthSystemId: string) => Promise<{ client: FhirClient }>;
+export type FhirClientResolver = (
+  ctx: Ctx,
+  healthSystemId: string,
+) => Promise<{ client: FhirClient }>;
 
 const resolveFhirClient: FhirClientResolver = getFhirClientFor;
 
 export interface BinaryTextDeps {
   repos: Repos;
   log: Logger;
+  /**
+  Where the health system's FHIR client comes from. Absent in production, where it is
+  the sync engine's; a test passes one that counts the requests, which is the point
+  of the cache this module keeps.
+  */
+  resolveClient?: FhirClientResolver;
 }
 
 /**
@@ -244,7 +253,10 @@ async function fetchBinary(
   binaryId: string,
 ): Promise<{ ok: true; binary: fhir4.Binary } | { ok: false; reason: "cap_reached" | "upstream" }> {
   try {
-    const { client } = await resolveFhirClient(deps.repos.ctx, healthSystemId);
+    const { client } = await (deps.resolveClient ?? resolveFhirClient)(
+      deps.repos.ctx,
+      healthSystemId,
+    );
     const binary = await client.read<fhir4.Binary>("Binary", binaryId);
     return binary === null ? { ok: false, reason: "upstream" } : { ok: true, binary };
   } catch (error) {

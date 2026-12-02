@@ -24,7 +24,6 @@ Pure of the sync engine; the repo it is given is the one `binary.ts` already has
 
 import { BINARY_TEXT_TTL_MS, BINARY_TEXT_TYPE } from "./deps.ts";
 
-import type { Repos } from "../db/index.ts";
 import type { DocumentTextFailure } from "./deps.ts";
 import type { PdfDocumentText } from "./document-text.ts";
 
@@ -50,7 +49,26 @@ export type CachedText = { text: string } & Partial<Omit<PdfDocumentText, "text"
 export type Cached =
   { kind: "text"; body: CachedText } | { kind: "failure"; reason: DocumentTextFailure };
 
-type Store = Pick<Repos, "fhirCache">;
+/**
+The two calls this module makes of the cache repo (`Repos["fhirCache"]` has them),
+named here so the module, and its unit tests, need nothing from the database layer.
+*/
+export interface CacheStore {
+  fhirCache: {
+    get(
+      healthSystemId: string,
+      resourceType: string,
+      resourceId: string,
+    ): Promise<{ resource: unknown } | null>;
+    upsertMany(
+      healthSystemId: string,
+      resources: readonly { resourceType: string; id: string; [key: string]: unknown }[],
+      ttlMs: number,
+    ): Promise<unknown>;
+  };
+}
+
+type Store = CacheStore;
 
 function isRemembered(value: unknown): value is DocumentTextFailure {
   return typeof value === "string" && Object.hasOwn(REMEMBERED, value);
