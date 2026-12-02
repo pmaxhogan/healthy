@@ -26,7 +26,7 @@ The PDF's bytes are never cached, here or anywhere else.
 import { isAppError } from "../lib/errors.ts";
 import { getFhirClientFor } from "../sync/index.ts";
 
-import { BINARY_TEXT_TTL_MS, BINARY_TEXT_TYPE } from "./deps.ts";
+import { readCached, writeFailure, writeText } from "./binary-cache.ts";
 import { readPdfText } from "./document-pdf.ts";
 import {
   attachmentForBinary,
@@ -237,27 +237,6 @@ function isDocumentCap(error: unknown): boolean {
   return Array.isArray(codes) && codes.includes(DOCUMENT_CAP_CODE);
 }
 
-/** What a cached read of one attachment holds: the text, and a PDF's page summary. */
-type CachedText = { text: string } & Partial<Omit<PdfDocumentText, "text">>;
-
-/** The cached text for one attachment, if it is still live. */
-async function cachedText(
-  deps: BinaryTextDeps,
-  healthSystemId: string,
-  key: string,
-): Promise<CachedText | null> {
-  const row = await deps.repos.fhirCache.get(healthSystemId, BINARY_TEXT_TYPE, key);
-  if (row === null) return null;
-  const { text, pageCount, pages, code } = row.resource as Partial<CachedText>;
-  if (typeof text !== "string") return null;
-  return {
-    text,
-    ...(typeof pageCount === "number" && { pageCount }),
-    ...(Array.isArray(pages) && { pages }),
-    ...((code === "encrypted" || code === "no_text_layer") && { code }),
-  };
-}
-
 /** Read the Binary behind an attachment, mapping every failure to a reason. */
 async function fetchBinary(
   deps: BinaryTextDeps,
@@ -312,14 +291,15 @@ export async function documentText(
   // attachment: two DocumentReferences can point at the same Binary, and keying
   // on the Binary is what makes the second one free.
   const cacheKey = attachment.binaryId ?? `doc:${documentId}`;
-  const fromCache = await cachedText(deps, healthSystemId, cacheKey);
+  const fromCache = await readCached(deps.repos, healthSystemId, cacheKey);
+  if (fromCache?.kind === "failure") return { ok: false, reason: fromCache.reason };
   if (fromCache !== null) {
     return {
       ok: true,
       documentId,
       ...source,
       contentType: attachment.contentType,
-      ...fromCache,
+      ...fromCache.body,
       cached: true,
     };
   }
@@ -331,7 +311,9 @@ export async function documentText(
     if (binaryId === undefined) return { ok: false, reason: "unsupported" };
     const fetched = await fetchBinary(deps, healthSystemId, binaryId);
     if (!fetched.ok) return { ok: false, reason: fetched.reason };
-    if (typeof fetched.binary.data !== "string") return { ok: false, reason: "unsupported" };
+    if (typeof fetched.binary.data !== "string") {
+      return remembered(deps, healthSystemId, cacheKey, "unsupported");
+    }
     encoded = fetched.binary.data;
     // `Binary.contentType` is required in R4, so it is the authority over whatever
     // the DocumentReference's attachment claimed.
@@ -339,23 +321,37 @@ export async function documentText(
   }
 
   const read = await readBody(deps, healthSystemId, contentType, encoded);
-  if (!read.ok) return read;
+  if (!read.ok) return remembered(deps, healthSystemId, cacheKey, read.reason);
   const { text, ...pdf } = read.body;
 
   // The organisation's daily quota is already spent by here, so a cache that
-  // cannot take the row (a PDF's text can be large) costs the caller the next
-  // read's free ride, never this answer.
+  // cannot take the row costs the caller the next read's free ride, never this answer.
   try {
-    await deps.repos.fhirCache.upsertMany(
-      healthSystemId,
-      [{ resourceType: BINARY_TEXT_TYPE, id: cacheKey, text, ...pdf, contentType, documentId }],
-      BINARY_TEXT_TTL_MS,
-    );
+    await writeText(deps.repos, healthSystemId, cacheKey, read.body, { contentType, documentId });
   } catch {
     deps.log.warn("mcp.document_cache_failed", { healthSystemId });
   }
 
   return { ok: true, documentId, ...source, contentType, text, ...pdf, cached: false };
+}
+
+/**
+A failure of the document itself, answered and remembered: the same bytes fail the
+same way, and the request that fetched them is already spent. Any other reason is
+only answered.
+*/
+async function remembered(
+  deps: BinaryTextDeps,
+  healthSystemId: string,
+  key: string,
+  reason: DocumentTextFailure,
+): Promise<DocumentTextResult> {
+  try {
+    await writeFailure(deps.repos, healthSystemId, key, reason);
+  } catch {
+    deps.log.warn("mcp.document_cache_failed", { healthSystemId });
+  }
+  return { ok: false, reason };
 }
 
 /** A render failure code as the reason `get_document_text` answers with. */

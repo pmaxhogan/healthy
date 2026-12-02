@@ -59,6 +59,11 @@ function inlinePdfNote(id: string, pdf: Uint8Array): CacheableResource {
   };
 }
 
+/** A page of invented text: 40 lines of 76 characters. */
+const LONG_PAGE = Array.from({ length: 40 }, () =>
+  "Invented words repeat here and there. ".repeat(2),
+);
+
 /** The PDF notes: two pages and a page with no text layer, no text at all, encrypted, damaged. */
 async function pdfNotes(): Promise<CacheableResource[]> {
   return [
@@ -73,6 +78,11 @@ async function pdfNotes(): Promise<CacheableResource[]> {
     inlinePdfNote("doc-pdf-blank", await writePdf([{ lines: [] }])),
     inlinePdfNote("doc-pdf-encrypted", base64ToBytes(ENCRYPTED_USER)),
     inlinePdfNote("doc-pdf-corrupt", new TextEncoder().encode("%PDF-1.4 not really")),
+    // 190 KB of file, 1.6 million characters of text: more than one sealed D1 row holds.
+    inlinePdfNote(
+      "doc-pdf-long",
+      await writePdf(Array.from({ length: 520 }, () => ({ lines: LONG_PAGE, flate: true }))),
+    ),
   ];
 }
 
@@ -195,13 +205,24 @@ describe("get_document_text on a PDF attachment", () => {
     expect(answer.items[0]).toMatchObject({ code: "encrypted", chars: 0, text: "" });
   });
 
-  it("answers a damaged PDF with document_corrupt and caches nothing for it", async () => {
+  it("answers a damaged PDF with document_corrupt, and the same again without another read", async () => {
     const answer = await readNote("doc-pdf-corrupt");
     const again = await readNote("doc-pdf-corrupt");
 
     expect(answer.error).toBe("document_corrupt");
     expect(again.error).toBe("document_corrupt");
     expect(answer.text).not.toContain("not really");
+    expect(answer.text).not.toMatch(/try again/iu);
+  });
+
+  it("stores a text longer than one row in parts and reads it back whole", async () => {
+    const first = await readNote("doc-pdf-long");
+    const second = await readNote("doc-pdf-long");
+
+    expect(first.items[0]).toMatchObject({ cached: false, pageCount: 520 });
+    expect(second.items[0]).toMatchObject({ cached: true, pageCount: 520 });
+    expect(String(second.items[0]?.text).length).toBeGreaterThan(1_500_000);
+    expect(second.items[0]?.text).toBe(first.items[0]?.text);
   });
 
   it("is withheld by the owner's rule on text like any note", async () => {

@@ -52,7 +52,7 @@ export const RENDER_NOTES: Readonly<Record<RenderToolCode, string>> = {
   document_corrupt:
     "This file is damaged (truncated or internally inconsistent), so it could not be read.",
   document_render_failed:
-    "Reading this file failed on the server's side, not in the file. Try again; if it " +
-    "keeps failing, report it.",
+    "Reading this file failed on the server's side, not in the file. Repeating the call " +
+    "is not expected to help; report it.",
   invalid_page: "That page does not exist in this file.",
 };

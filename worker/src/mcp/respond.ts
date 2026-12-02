@@ -116,7 +116,11 @@ const ERROR_MESSAGES = new Map<ToolErrorCode, string>([
   ],
   ["document_too_large", "the document's page is larger than this server can safely decode"],
   ["document_corrupt", "the document is damaged and could not be read"],
-  ["document_render_failed", "reading the document failed on the server's side; try again"],
+  [
+    "document_render_failed",
+    "reading the document failed on the server's side, not in the file; repeating the call " +
+      "is not expected to help, so report it",
+  ],
   [
     "invalid_page",
     "that page does not exist in this document; `detail` says how many pages it has",

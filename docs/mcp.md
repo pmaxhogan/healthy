@@ -839,8 +839,13 @@ one `text` field (not repeated per page), so a rule that hides `text` withholds 
 PDF exactly as it withholds a note. A document that offers both a text format and a
 PDF is still read as the text format, so no request is spent on the PDF. A PDF the
 reader cannot open (including bytes that are not a PDF at all) is
-`document_corrupt`, or `document_render_failed` when the fault is the reader's;
-nothing is cached for it. The PDF's bytes are never cached. Any other type (a TIFF
+`document_corrupt`, or `document_render_failed` when the fault is the reader's. The
+failure is remembered like the text is (a `document_corrupt`,
+`document_too_large` or `unsupported_document` for thirty days, a
+`document_render_failed` for an hour), so asking again answers the same code
+without spending another metered request; a failure that is not the document's
+(the daily cap, an upstream error, an unknown id) is never remembered. A text too
+long for one stored row is kept in parts and comes back whole. The PDF's bytes are never cached. Any other type (a TIFF
 or an image, for instance) is still refused as `unsupported_document` before any
 fetch is spent on it. The owner's policy applies: a `DiagnosticReport` resource rule, or a
 field rule on `presentedForm` anywhere, stops a report's Binary being reached
