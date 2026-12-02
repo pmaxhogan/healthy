@@ -33,7 +33,9 @@ is flagged only by the next complete read agreeing (`absent_reads`).
 
 A referral's details and a test result's scans cost one portal call each, so a
 pass opens only what is new or whose list entry changed
-(`referralDetailPlan`, `resultDetailPlan`). A referral that was not reopened
+(`referralDetailPlan`, `resultDetailPlan`) -- and, for a test result, what is
+due a re-check on a clock (`RESULT_RECENT_DAYS`), since a scan can be attached
+without its list entry changing. A referral that was not reopened
 keeps the details stored with it; a result that was not reopened keeps its
 scans, because a scan is only marked missing when its result left a complete
 list or was reopened without it.
@@ -133,6 +135,48 @@ function bookOf(
     stored: async (base) => twins.get(await groupOf(base)) ?? [],
     ref: refOf,
   };
+}
+
+/**
+A test result's scans can be attached days after the result itself, and the
+results list says nothing about scans: its entry need not change when one is
+attached. So a result already opened is opened again on a clock as well as
+when its entry changes. A recent result -- one whose own date is within
+`RESULT_RECENT_DAYS` -- is where a scan still arrives, so it is re-checked
+once its last check is a day old; any other read result goes round a slow
+rotation, once its last check is `RESULT_RECHECK_ROTATION_SECONDS` old, which
+also catches a late scan on an old result. Each re-check is one details call,
+from the same per-pass pace (`RESULT_DETAILS_PER_PASS`) and inside the pass's
+time, after every result never opened or whose entry changed, oldest check
+first. In a steady state that is about R + (N - R) / 14 calls a day for N read
+results of which R are recent: 118 results with 10 recent is about 18 a day,
+under one call an hour. Unread results are never opened, re-check or not.
+*/
+const RESULT_RECENT_DAYS = 45;
+/** A recent result's re-check: once a day. */
+const RESULT_RECHECK_RECENT_SECONDS = 86_400;
+/** Every other read result's re-check: once a fortnight. */
+const RESULT_RECHECK_ROTATION_SECONDS = 14 * 86_400;
+/**
+How much earlier than its interval a re-check may run. Passes are hourly and
+each starts a little later or earlier than the one before; without this slack
+a check written at 08:07:03 would not be due at 08:07:01 the next day, and the
+daily re-check would drift an hour a day.
+*/
+const RESULT_RECHECK_SLACK_SECONDS = 15 * 60;
+
+/** Whether a result opened for its current list entry at `checkedAt` is due a re-check, and which. */
+function recheckOf(
+  checkedAt: number | null,
+  date: string | undefined,
+  now: number,
+): "recheck_recent" | "recheck_rotation" | null {
+  if (checkedAt === null) return null;
+  const age = now - checkedAt + RESULT_RECHECK_SLACK_SECONDS;
+  const dated = date === undefined ? NaN : Date.parse(date) / 1000;
+  const recent = dated >= now - RESULT_RECENT_DAYS * 86_400;
+  if (recent && age >= RESULT_RECHECK_RECENT_SECONDS) return "recheck_recent";
+  return age >= RESULT_RECHECK_ROTATION_SECONDS ? "recheck_rotation" : null;
 }
 
 /** What a stored result check says about pairing: its row ref, group, and whether it is listed. */
@@ -992,15 +1036,62 @@ export function makePortalPagesRepo(ctx: Ctx) {
       );
     },
 
-    /** Which test results were opened for their current list entry. */
-    resultDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
-      return detailPlan(
-        `SELECT details_digest AS done, failed_digest AS failed, failed_at, failing_since
-           FROM portal_result_checks WHERE health_system_id = ?`,
-        healthSystemId,
-        (identity, listDigest) => resultDigest(healthSystemId, identity, listDigest),
-        pace,
+    /**
+    Which test results to open this pass: never opened, or their list entry
+    changed, or due a re-check (`RESULT_RECHECK_RECENT_SECONDS`,
+    `RESULT_RECHECK_ROTATION_SECONDS`), because a scan can be attached to a
+    result without its list entry changing.
+    */
+    async resultDetailPlan(healthSystemId: string, pace: number): Promise<DetailPlan> {
+      const rows = await all<{
+        result_key: string;
+        done: string | null;
+        failed: string | null;
+        failed_at: number | null;
+        failing_since: number | null;
+        checked_at: number | null;
+      }>(
+        ctx.db
+          .prepare(
+            `SELECT result_key, details_digest AS done, failed_digest AS failed, failed_at,
+                    failing_since, checked_at
+               FROM portal_result_checks WHERE health_system_id = ?`,
+          )
+          .bind(healthSystemId),
       );
+      const byKey = new Map(rows.map((row) => [row.result_key, row]));
+      const now = ctx.now();
+      const rowOf = async (identity: string) =>
+        byKey.get(await resultKey(healthSystemId, identity));
+      return {
+        state: async (identity, listDigest, date) => {
+          const row = await rowOf(identity);
+          const digest = await resultDigest(healthSystemId, identity, listDigest);
+          const done = row?.done === digest;
+          if (row?.failed === digest) {
+            const held =
+              row.failed_at !== null && row.failed_at > now - DETAILS_RETRY_AFTER_SECONDS;
+            if (held) return "failed_recently";
+            if (!done) return "retry";
+          }
+          if (done) return recheckOf(row.checked_at, date, now) ?? "known";
+          return row?.checked_at === null || row?.checked_at === undefined ? "open" : "changed";
+        },
+        stuck: async (identity, listDigest) => {
+          const row = await rowOf(identity);
+          const digest = await resultDigest(healthSystemId, identity, listDigest);
+          return (
+            row?.failed === digest &&
+            row.failing_since !== null &&
+            now - row.failing_since >= STANDING_AFTER_SECONDS
+          );
+        },
+        checkedAt: async (identity) => {
+          const row = await rowOf(identity);
+          return row?.checked_at ?? null;
+        },
+        pace,
+      };
     },
 
     /** The statements that store one referrals read, with the change registry's. */

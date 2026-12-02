@@ -147,11 +147,31 @@ What storage says about one item's details:
    ahead of the rest, would spend every pass's pace and the rest would never be
    opened -- but still reported as `details_failed`.
  - `open`: never read for this list entry (new, or the entry changed).
+ - `changed`: read before, for a list entry that has since changed. Only a
+   plan that tells this apart from `open` returns it (the test results'); it
+   is opened after every `open` one.
  - `retry`: to be opened, but its last try failed (or the portal stopped the
-   pass on it). Tried after every `open` one, so one that always fails cannot
-   use up a pass's pace, or stop its details, ahead of the rest.
+   pass on it). Tried after every `open` and `changed` one, so one that always
+   fails cannot use up a pass's pace, or stop its details, ahead of the rest.
+ - `recheck_recent` / `recheck_rotation`: read for this very list entry, but
+   long enough ago that it is read again, because what the details hold can
+   change without the list entry changing (a test result's scans). Opened after
+   everything else, oldest check first, and quietly: one the pace or the time
+   leaves out is no gap, since what is stored for it is still its last read.
 */
-export type DetailState = "known" | "failed_recently" | "open" | "retry";
+export type DetailState =
+  | "known"
+  | "failed_recently"
+  | "open"
+  | "changed"
+  | "retry"
+  | "recheck_recent"
+  | "recheck_rotation";
+
+/** True for a state whose details are read again although stored for this list entry. */
+export function isRecheck(state: DetailState): boolean {
+  return state === "recheck_recent" || state === "recheck_rotation";
+}
 
 /**
 Which items' details are already stored, so a pass opens only what is new or
@@ -159,7 +179,10 @@ changed. `listDigest` is a digest of the item's list entry: when it moves, the
 details are read again.
 */
 export interface DetailPlan {
-  state(identity: string, listDigest: string): Promise<DetailState>;
+  /** `date` is the item's own date (ISO), where the list gives one. */
+  state(identity: string, listDigest: string, date?: string): Promise<DetailState>;
+  /** When this item's details were last read (unix seconds), if ever: orders the re-checks. */
+  checkedAt?: (identity: string) => Promise<number | null>;
   /**
   True when this entry's details have failed, and not been read since, for
   long enough that its gap is a standing one (`details_stuck`).
@@ -186,16 +209,33 @@ stopped the details (a strike, see `worker/src/db/repos/portal-pages.ts`).
 export type DetailOutcome<T> =
   { read: true; value: T } | { read: false; failure: string | null; stopper?: string };
 
+/** Where each state's rows go in the order details are opened. */
+const DETAIL_TIER: Readonly<Record<DetailState, number>> = {
+  known: 0,
+  failed_recently: 0,
+  open: 0,
+  changed: 1,
+  retry: 2,
+  recheck_recent: 3,
+  recheck_rotation: 4,
+};
+
 /**
-The order to open details in: every row whose state is not `retry` first, in
-list order, then the `retry` ones, in list order.
+The order to open details in: the rows never read (and those with nothing to
+open) in list order, then the `changed` ones, then the `retry` ones, both in
+list order, then the `recheck_recent` and last the `recheck_rotation` ones,
+each oldest check first (`checkedAt`, by row; list order breaks a tie).
 */
-export function detailOrder(states: readonly DetailState[]): number[] {
+export function detailOrder(
+  states: readonly DetailState[],
+  checkedAt: readonly (number | null)[] = [],
+): number[] {
+  const tier = (index: number): number => DETAIL_TIER[states[index] ?? "known"];
+  const checked = (index: number): number =>
+    isRecheck(states[index] ?? "known") ? (checkedAt.at(index) ?? 0) : 0;
   const indices = states.map((_, index) => index);
-  return [
-    ...indices.filter((index) => states[index] !== "retry"),
-    ...indices.filter((index) => states[index] === "retry"),
-  ];
+  // eslint-disable-next-line unicorn/no-array-sort -- Array#toSorted is ES2023 and the Worker compiles against the ES2022 lib; this sorts a fresh copy.
+  return indices.sort((a, b) => tier(a) - tier(b) || checked(a) - checked(b) || a - b);
 }
 
 /** POST one JSON endpoint and hand back its parsed body. */
@@ -513,19 +553,17 @@ export class DetailPace {
   made (the pace or the time was spent, or the details had stopped) or when it
   is what stopped them -- that call's code is `stopper` instead.
   */
-  async read<T>(call: () => Promise<T>, stuck = false): Promise<DetailOutcome<T>> {
-    if (this.stopped !== null) {
-      addGap(this.gaps, this.part, this.stoppedReason());
+  async read<T>(call: () => Promise<T>, stuck = false, recheck = false): Promise<DetailOutcome<T>> {
+    // A re-check left out keeps its last read, which is no gap: it is never
+    // counted (`backfill_pending` counts only details not read for their
+    // current list entry), so the rotation is never a standing backlog.
+    const skip = (reason: PageGapReason): DetailOutcome<T> => {
+      if (!recheck) addGap(this.gaps, this.part, reason);
       return { read: false, failure: null };
-    }
-    if (this.budget <= 0) {
-      addGap(this.gaps, this.part, "backfill_pending");
-      return { read: false, failure: null };
-    }
-    if (this.expired()) {
-      addGap(this.gaps, this.part, "pass_deadline");
-      return { read: false, failure: null };
-    }
+    };
+    if (this.stopped !== null) return skip(this.stoppedReason());
+    if (this.budget <= 0) return skip("backfill_pending");
+    if (this.expired()) return skip("pass_deadline");
     this.budget -= 1;
     try {
       return { read: true, value: await call() };

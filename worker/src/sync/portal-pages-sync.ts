@@ -46,7 +46,8 @@ the change that adds alerting for these pages.
 ### The pace
 
 A referral's details and a test result's details are one call each. A pass
-opens only those that are new or whose list entry changed, and at most
+opens only those that are new or whose list entry changed (and test results
+due a re-check: `worker/src/db/repos/portal-pages.ts`), and at most
 `REFERRAL_DETAILS_PER_PASS` / `RESULT_DETAILS_PER_PASS` of them: a backlog (the
 first pass, or a long outage) drains over the next hours instead of costing one
 pass dozens of requests. The rest are a `backfill_pending` gap, never dropped.

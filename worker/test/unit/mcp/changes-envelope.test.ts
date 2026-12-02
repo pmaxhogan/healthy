@@ -165,6 +165,37 @@ describe("get_changes: the compact default", () => {
     expect(TYPES).toHaveLength(23);
   });
 
+  it("carries each portal page gap as the page tools' warning, expected ones too", async () => {
+    const documents = world.state.pageSync.find(
+      (entry) => entry.healthSystemId === "hs_3" && entry.page === "documents",
+    );
+    const referrals = world.state.pageSync.find(
+      (entry) => entry.healthSystemId === "hs_4" && entry.page === "referrals",
+    );
+    if (documents === undefined || referrals === undefined) throw new Error("no such page");
+    documents.gaps = [
+      { part: "result_details", reason: "unread_not_opened", count: 2 },
+      { part: "result_details", reason: "backfill_pending", count: 5 },
+    ];
+    referrals.gaps = [{ part: "details", reason: "details_stuck", count: 1 }];
+
+    const { answer, body } = await ask({ since: SINCE_TWO_DAYS });
+    expect(body.warnings).toStrictEqual([
+      "portal_page_gap:hs_3:documents:result_details:backfill_pending:5",
+      "portal_page_gap:hs_3:documents:result_details:unread_not_opened:2",
+      "portal_page_gap:hs_4:referrals:details:details_stuck:1",
+    ]);
+    // Coverage is still ok: the gaps are warnings, not problems.
+    expect(body.coverage).toStrictEqual([]);
+    expect(new TextEncoder().encode(answer.text).byteLength).toBeLessThan(1800);
+
+    // A call that leaves the page's type out carries none of its gaps.
+    const { body: narrowed } = await ask({ since: SINCE_TWO_DAYS, types: ["portal_referral"] });
+    expect(narrowed.warnings).toStrictEqual([
+      "portal_page_gap:hs_4:referrals:details:details_stuck:1",
+    ]);
+  });
+
   it("lists only the pairs that need attention in coverage, and counts every pair", async () => {
     setSync("hs_3", "Condition", { lastOk: false, lastFullAt: null, lastErrorCode: "5001" });
     setSync("hs_4", "Procedure", { lastFullAt: NOW - 20 * HOUR });

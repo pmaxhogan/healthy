@@ -345,6 +345,8 @@ export interface ResultSeed {
   unreadComment?: boolean;
   name?: string;
   type?: "LAB" | "IMAGING" | "PROCEDURE";
+  /** The result's own instant (ISO); a fixed older one when left out. */
+  date?: string;
 }
 
 export function resultKey(n: number): string {
@@ -359,7 +361,7 @@ function resultEntry(seed: ResultSeed): Record<string, unknown> {
       orderProviderName: "",
       authorizingProviderName: "Dr. Example Orderer",
       authorizingProviderID: ORDERING_CLINICIAN_ID,
-      prioritizedInstantISO: "2026-01-05T15:00:00Z",
+      prioritizedInstantISO: seed.date ?? "2026-01-05T15:00:00Z",
       prioritizedInstantDisplay: "Jan 5, 2026",
       resultType: seed.type ?? "LAB",
       read: seed.read ?? "Read",

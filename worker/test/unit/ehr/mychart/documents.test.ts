@@ -32,6 +32,7 @@ import {
 } from "./page-fixtures.ts";
 
 import type { DetailPlan } from "../../../../src/ehr/mychart/index.ts";
+import type { DetailState } from "../../../../src/ehr/mychart/pages.ts";
 import type { PagesState } from "./page-fixtures.ts";
 
 /** `count` documents numbered from `from`. */
@@ -399,6 +400,76 @@ describe("loadPortalDocuments: opening results", () => {
       reason: "details_failed",
       count: 1,
     });
+  });
+
+  it("opens new, then changed, then retried, then re-checks oldest check first", async () => {
+    const seeds = [1, 2, 3, 4, 5, 6].map((n) => ({ n }));
+    const state = documentsState({ results: seeds });
+    for (const seed of seeds)
+      state.resultDetails.set(resultKey(seed.n), resultDetailsAnswer(seed, []));
+    const probe = await load(documentsState({ results: seeds }));
+    const byIdentity = new Map(probe.results.map((result, index) => [result.identity, index + 1]));
+    // Listed newest first: n=1 is the first row. Its state and last check, by row.
+    const states: Record<number, DetailState> = {
+      1: "recheck_rotation",
+      2: "recheck_recent",
+      3: "retry",
+      4: "changed",
+      5: "recheck_recent",
+      6: "open",
+    };
+    const checked: Record<number, number> = { 1: 10, 2: 300, 5: 200 };
+    const plan: DetailPlan = {
+      pace: Infinity,
+      stuck: () => Promise.resolve(false),
+      state: (identity) => Promise.resolve(states[byIdentity.get(identity) ?? 0] ?? "known"),
+      checkedAt: (identity) => Promise.resolve(checked[byIdentity.get(identity) ?? 0] ?? null),
+    };
+    await loadPortalDocuments(fakePost(state), () => NONCE, plan);
+    expect(callsTo(state, PATHS.resultDetails).map((call) => call.body.orderKey)).toEqual(
+      [6, 4, 3, 5, 2, 1].map((n) => resultKey(n)),
+    );
+  });
+
+  it("leaves a re-check the pace cannot reach out quietly: no backfill_pending", async () => {
+    const seeds = [{ n: 1 }, { n: 2 }, { n: 3 }];
+    const state = documentsState({ results: seeds });
+    for (const seed of seeds)
+      state.resultDetails.set(resultKey(seed.n), resultDetailsAnswer(seed, []));
+    const probe = await load(documentsState({ results: seeds }));
+    const [first] = probe.results;
+    const plan: DetailPlan = {
+      pace: 1,
+      stuck: () => Promise.resolve(false),
+      state: (identity) =>
+        Promise.resolve(identity === first?.identity ? "open" : "recheck_rotation"),
+      checkedAt: () => Promise.resolve(1),
+    };
+    const done = await loadPortalDocuments(fakePost(state), () => NONCE, plan);
+    expect(callsTo(state, PATHS.resultDetails)).toHaveLength(1);
+    expect(done.gaps).toStrictEqual([]);
+    expect(done.results.map((result) => result.detailed)).toStrictEqual([true, false, false]);
+
+    // A result never opened that the pace leaves out is still counted.
+    const backlog: DetailPlan = { ...plan, state: () => Promise.resolve("open") };
+    const behind = await loadPortalDocuments(fakePost(state), () => NONCE, backlog);
+    expect(behind.gaps).toStrictEqual([
+      { part: "result_details", reason: "backfill_pending", count: 2 },
+    ]);
+  });
+
+  it("asks the plan with the result's own date", async () => {
+    const asked: (string | undefined)[] = [];
+    const plan: DetailPlan = {
+      pace: 0,
+      stuck: () => Promise.resolve(false),
+      state: (_identity, _digest, date) => {
+        asked.push(date);
+        return Promise.resolve("known");
+      },
+    };
+    await loadPortalDocuments(fakePost(resultAt("2026-05-01T10:00:00Z")), () => NONCE, plan);
+    expect(asked).toStrictEqual(["2026-05-01T10:00:00.000Z"]);
   });
 
   it("opens a Read local result with organizationID '' and the portal's nonce", async () => {

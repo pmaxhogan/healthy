@@ -376,7 +376,7 @@ describe("portal page storage", () => {
 
     const plan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
     expect(await plan.state("res:a#1", "r-1")).toBe("known");
-    expect(await plan.state("res:a#1", "r-2")).toBe("open");
+    expect(await plan.state("res:a#1", "r-2")).toBe("changed");
 
     // Listed but not reopened: its scans stay.
     const quiet = await storeDocuments(
@@ -398,7 +398,7 @@ describe("portal page storage", () => {
     const reopenedOnce = await reopen();
     expect(reopenedOnce).toMatchObject({ missing: 0, pending: 1 });
     const replan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
-    expect(await replan.state("res:a#1", "r-1")).toBe("open");
+    expect(await replan.state("res:a#1", "r-1")).toBe("changed");
     // The second reopen agrees: flagged, and the result is settled again.
     const reopenedTwice = await reopen();
     expect(reopenedTwice.missing).toBe(1);
@@ -969,5 +969,88 @@ describe("twins across a removal and a new session", () => {
       document_key: third?.document_key,
       row_ref: third?.row_ref,
     });
+  });
+});
+
+describe("a result already opened is opened again on a clock", () => {
+  const HOUR = 3600;
+  const DAY = 86_400;
+  const opened = { identity: RESULT, listDigest: "r-1", rowId: "", detailed: true, scans: 1 };
+
+  async function openedOnce() {
+    const time = clock();
+    const repos = testRepos({ now: time.now });
+    const healthSystemId = await seedHealthSystem(repos);
+    await storeDocuments(repos, healthSystemId, load([scan(1)], [opened]));
+    const dated = (daysAgo: number) => new Date((time.now() - daysAgo * DAY) * 1000).toISOString();
+    const stateAt = async (date?: string) => {
+      const plan = await repos.portalPages.resultDetailPlan(healthSystemId, 15);
+      return plan.state(RESULT, "r-1", date);
+    };
+    return { time, repos, healthSystemId, dated, stateAt };
+  }
+
+  it("a recent result daily, any other on a fortnight's rotation", async () => {
+    const { time, dated, stateAt } = await openedOnce();
+    const recent = dated(10);
+    const old = dated(200);
+    time.advance(23 * HOUR);
+    expect(await stateAt(recent)).toBe("known");
+    // A pass that starts a little early the next day still finds it due.
+    time.advance(50 * 60);
+    expect(await stateAt(recent)).toBe("recheck_recent");
+    expect(await stateAt(old)).toBe("known");
+    expect(await stateAt()).toBe("known");
+    time.advance(13 * DAY);
+    expect(await stateAt(old)).toBe("recheck_rotation");
+    expect(await stateAt()).toBe("recheck_rotation");
+    // A result never opened, or whose entry changed, stays ahead of every re-check.
+    const fresh = await openedOnce();
+    const plan = await fresh.repos.portalPages.resultDetailPlan(fresh.healthSystemId, 15);
+    expect(await plan.state("res:b#1", "r-9")).toBe("open");
+    expect(await plan.state(RESULT, "r-2")).toBe("changed");
+    expect(await plan.checkedAt?.(RESULT)).toBe(fresh.time.now());
+  });
+
+  it("logs nothing when the scans are the same, and one new for a scan attached since", async () => {
+    const { time, repos, healthSystemId, dated, stateAt } = await openedOnce();
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+    time.advance(DAY);
+    expect(await stateAt(dated(10))).toBe("recheck_recent");
+    const same = await storeDocuments(repos, healthSystemId, load([scan(1)], [opened]));
+    expect(same).toMatchObject({ written: 0, missing: 0, pending: 0 });
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+    // Checked again: not due until a day later.
+    expect(await stateAt(dated(11))).toBe("known");
+
+    time.advance(DAY);
+    const attached = await storeDocuments(
+      repos,
+      healthSystemId,
+      load([scan(1), scan(2)], [{ ...opened, scans: 2 }]),
+    );
+    expect(attached.written).toBe(1);
+    expect(await loggedKinds(repos)).toStrictEqual(["new"]);
+  });
+
+  it("a re-check that fails is held a day and keeps the scans it had", async () => {
+    const { time, repos, healthSystemId, dated, stateAt } = await openedOnce();
+    time.advance(DAY);
+    await storeDocuments(
+      repos,
+      healthSystemId,
+      load([], [{ ...opened, detailed: false, scans: 0, failure: "portal_parse_failed" }]),
+    );
+    expect(await stateAt(dated(10))).toBe("failed_recently");
+    const scans = await repos.ctx.db
+      .prepare("SELECT state FROM portal_documents WHERE health_system_id = ?")
+      .bind(healthSystemId)
+      .all<{ state: string }>();
+    expect(scans.results).toStrictEqual([{ state: "active" }]);
+    expect(await loggedKinds(repos)).toStrictEqual([]);
+
+    // A day on, it is due again, in the re-check queue.
+    time.advance(DAY + 1);
+    expect(await stateAt(dated(12))).toBe("recheck_recent");
   });
 });

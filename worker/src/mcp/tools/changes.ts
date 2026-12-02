@@ -183,15 +183,20 @@ async function pagesCoverage(
   selected: readonly HealthSystemInfo[],
   rules: PolicyRules,
   now: number,
-): Promise<CoverageEntry[][]> {
-  const out: CoverageEntry[][] = [];
+): Promise<{ coverage: CoverageEntry[][]; warnings: string[] }> {
+  const coverage: CoverageEntry[][] = [];
+  const warnings: string[] = [];
   for (const type of types) {
     const page = PAGE_OF_TYPE.get(type);
     if (page === undefined) continue;
-    const { coverage } = await pageCoverage(deps, page, selected, rules, now);
-    out.push(coverage);
+    const answer = await pageCoverage(deps, page, selected, rules, now);
+    coverage.push(answer.coverage);
+    // The last read's gaps, one warning each, as the page tools give them:
+    // a scan a gap keeps unknown is otherwise invisible to a caller that only
+    // reads this answer, since its coverage entry is `ok`.
+    warnings.push(...answer.warnings);
   }
-  return out;
+  return { coverage, warnings };
 }
 
 /** The changes `get_changes`' own policy keeps whole: what the cut and the cursor count. */
@@ -234,7 +239,14 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         "`changes_window_gap:<healthSystemId>:<type>` (that pair could not be checked " +
         "recently: its last sync failed or is older than its stale threshold); " +
         "`<code>:<healthSystemId>:*` stands for every type the call covers for that " +
-        "health system. A change that was undone between two syncs is never seen. A " +
+        "health system. For the portal pages it covers, each gap of the last read is " +
+        "one warning, `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, " +
+        "as the page tools give it, whatever the coverage status: `unread_not_opened` " +
+        "(an unread test result is never opened, so its scans are unknown), " +
+        "`backfill_pending` and `absence_unconfirmed` are expected and pass on their own, " +
+        "`details_stuck` and `unparsed_standing` are standing problems that no longer " +
+        "hold tracking back, and every other reason means that read missed something. " +
+        "A change that was undone between two syncs is never seen. A " +
         "daily caller that records what it raised passes `since` = now minus 48 hours " +
         "(which survives one missed run) and drops the " +
         "`changeId`s it already raised: a `changeId` is stable across calls. One that " +
@@ -311,6 +323,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
       const fhirTypes = types.filter((type) =>
         (TRACKED_FHIR_TYPES as readonly string[]).includes(type),
       );
+      const pages = await pagesCoverage(deps, types, selected, run.rules, run.now);
       const coverage = mergeCoverage(
         buildCoverage({
           healthSystems: selected,
@@ -325,7 +338,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
         typeSet.has(PORTAL_VISIT_TYPE) && !run.rules.resources.has("Encounter")
           ? portalCoverage(selected, tracking, run.now)
           : [],
-        ...(await pagesCoverage(deps, types, selected, run.rules, run.now)),
+        ...pages.coverage,
       );
 
       return respond({
@@ -342,6 +355,7 @@ export function registerChangesTool(server: McpServer, deps: ToolDeps): void {
             ([type, count]) => `changes_without_tool:${type}:${String(count)}`,
           ),
           ...windowWarnings(windowInput),
+          ...pages.warnings,
         ],
         coverage: detail === "all" ? coverage : problemCoverage(coverage),
         selfLimited: { total: visible.length, truncated: cut },

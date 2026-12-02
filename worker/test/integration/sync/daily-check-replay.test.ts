@@ -9,13 +9,14 @@
 // healthy.
 //
 // Between the checks the clock walks through the cron's own instants (UTC):
-// the hourly pass at minute 7 (`runCalendarSync`, FHIR encounters plus the
-// patient-portal pass: visits, messages, then the referrals, upcoming-orders and
-// documents pages), and the full refresh at minute 23 of hours 2, 6, 10, 14, 18
-// and 22 (`runFullRefresh`, then `runCalendarSync` again), exactly as
-// `worker/src/sync/scheduled.ts` sequences them. Left out: the ten-minute portal
-// keepalive (it never reads anything) and the Google Health and reconnect-card
-// steps (they touch nothing this replay reads).
+// the hourly pass at minute 7 (`runTokenKeepalive`, then `runCalendarSync` --
+// FHIR encounters plus the patient-portal pass: visits, messages, then the
+// referrals, upcoming-orders and documents pages -- then `sweepAlerts`), and
+// the full refresh at minute 23 of hours 2, 6, 10, 14, 18 and 22
+// (`runFullRefresh`, `runCalendarSync`, `sweepAlerts`), in the order
+// `worker/src/sync/scheduled.ts` runs them. Left out: the ten-minute portal
+// keepalive (it never reads anything), the Google Health step (it touches
+// nothing this replay reads) and the prune (nothing here is old enough).
 //
 // The FHIR organisation is the in-memory stub of `./helpers.ts`. The portal is
 // the fake adapter of `../portal/helpers.ts` for visits and messages, but its
@@ -39,8 +40,10 @@ import { PATHS } from "../../../src/ehr/mychart/wire.ts";
 import { AppError } from "../../../src/lib/errors.ts";
 import { makeToolDeps } from "../../../src/mcp/deps-d1.ts";
 import { registerTools } from "../../../src/mcp/tools/index.ts";
+import { sweepAlerts } from "../../../src/sync/alerts.ts";
 import { runCalendarSync } from "../../../src/sync/calendar-sync.ts";
 import { runFullRefresh } from "../../../src/sync/full-refresh.ts";
+import { runTokenKeepalive } from "../../../src/sync/keepalive.ts";
 import {
   NONCE,
   documentsState,
@@ -319,7 +322,14 @@ const OLD_RESULT: ResultSeed = { n: 1, name: "EXAMPLE OLDER PANEL", type: "LAB",
 
 function studyResult(now: number, variant: Variant): ResultSeed {
   const read = variant.resultReadAt !== null && now >= variant.resultReadAt;
-  return { n: 2, name: "EXAMPLE DIAGNOSTIC STUDY", type: "PROCEDURE", read: read ? "Read" : "New" };
+  return {
+    n: 2,
+    name: "EXAMPLE DIAGNOSTIC STUDY",
+    type: "PROCEDURE",
+    read: read ? "Read" : "New",
+    // Ten days before Day 1, as the FHIR report: a recent result, re-checked daily.
+    date: "2026-05-31T22:00:00Z",
+  };
 }
 
 /** What the portal's list pages answer at `now`. A fresh state per call: `fakePost` pages by call count. */
@@ -504,7 +514,9 @@ async function runUntil(r: Replay, until: number): Promise<void> {
     applyFhir(r.server, tick.at);
     applyPortal(r.portal, tick.at, r.variant);
     if (tick.full) await runFullRefresh(r.ctx, { trigger: "full", deps: r.deps });
+    else await runTokenKeepalive(r.ctx, r.deps);
     await runCalendarSync(r.ctx, { trigger: "calendar", deps: r.deps });
+    await sweepAlerts(r.ctx, r.deps);
   }
   r.cursor = until + 1;
   r.time.set(until);
@@ -648,6 +660,11 @@ async function follow(client: Client, change: Change): Promise<Change> {
   return item;
 }
 
+/** The standing gap of the one unread result: it is not opened, so its scans are unknown. */
+function unreadGap(healthSystemId: string): string {
+  return `portal_page_gap:${healthSystemId}:documents:result_details:unread_not_opened:1`;
+}
+
 const OUTAGE = { from: at(1, 15), to: at(3, 12) };
 /** The first pass of each kind inside the outage. */
 const PORTAL_FIRST_FAILED = iso(at(1, 15, 7));
@@ -656,7 +673,7 @@ const FHIR_FIRST_FAILED = iso(at(1, 18, 23));
 // --- the replays -----------------------------------------------------------------------------
 
 describe("a stateless daily check, replayed over three days", () => {
-  it("catches the result, the orders, the referrals and the messages on the next check, by detection time", async () => {
+  it("catches the result, the orders, the referrals, the messages and a late scan, by detection time", async () => {
     // Variant A: the owner opens the result on Day 2 at 08:00, before its scan is attached.
     const r = await start({ resultReadAt: at(2, 8) });
     const daily = assistant();
@@ -665,7 +682,9 @@ describe("a stateless daily check, replayed over three days", () => {
     const first = await daily.check(r, CHECKS[0]);
     // The precondition every "not returned" below rests on: every pair is
     // tracking, and has been since before the 48-hour window opened.
-    expect(first.raw48.warnings).toStrictEqual([]);
+    // The one warning is the expected standing gap: the study result is still
+    // unread, so it is not opened and its scans are unknown.
+    expect(first.raw48.warnings).toStrictEqual([unreadGap(r.healthSystemId)]);
     expect(first.raw48.coverage).toStrictEqual([]);
     const tracking = first.raw48.trackingSince as {
       default: string;
@@ -726,14 +745,17 @@ describe("a stateless daily check, replayed over three days", () => {
     // The 25-hour window starts after check #1's detections: the same new changes, none of #1's.
     expect(rows(second.memoryless.items)).toStrictEqual(checkTwo);
 
-    for (const label of ["EXAMPLE DAYTIME STUDY", "EXAMPLE LAB TEST"]) {
+    for (const [label, category] of [
+      ["EXAMPLE DAYTIME STUDY", "Example Procedures"],
+      ["EXAMPLE LAB TEST", "Laboratory"],
+    ] as const) {
       const placed = await follow(second.client, changeLabelled(second.deduped, label));
       expect(placed).toMatchObject({
         authoredOn: iso(ORDERS_PLACED),
         requester: "Dr. Ada Example",
         firstSeenAt: iso(FHIR_AFTER_ORDERS),
       });
-      expect(placed.category).toHaveLength(1);
+      expect(placed.category).toStrictEqual([category]);
     }
     const overnight = await follow(
       second.client,
@@ -771,7 +793,12 @@ describe("a stateless daily check, replayed over three days", () => {
     // --- check #3, Day 3 14:00 UTC
     const third = await daily.check(r, CHECKS[2]);
     expect(third.notHealthy).toStrictEqual([]);
-    const checkThree = [REPLY(PORTAL_AFTER_REPLY), AUTH_NOTICE(PORTAL_AFTER_AUTH)];
+    // The scan attached at Day 2 18:00 to a result already opened at 08:07 is
+    // found by the daily re-check of a recent result, on the first pass at
+    // least a day after that opening: Day 3 08:07, 14 h 07 min after it was
+    // attached, and reported by this check.
+    const rechecked = at(3, 8, 7);
+    const checkThree = [REPLY(PORTAL_AFTER_REPLY), AUTH_NOTICE(PORTAL_AFTER_AUTH), SCAN(rechecked)];
     expect(rows(third.deduped)).toStrictEqual(checkThree);
     expect(rows(third.memoryless.items)).toStrictEqual(checkThree);
 
@@ -794,15 +821,15 @@ describe("a stateless daily check, replayed over three days", () => {
       firstSeenAt: iso(PORTAL_AFTER_AUTH),
     });
 
-    // NOT caught, and nothing says so: the result was opened once, after the
-    // owner read it and before the scan existed, and its list entry has not
-    // moved since, so it is never opened again (`resultDetailPlan` treats it
-    // as known). Coverage is ok with no gap, and the daily call is silent.
-    const documents = await call(third.client, "get_portal_documents");
-    expect(documents.items.filter((item) => item.kind === "result_scan")).toStrictEqual([]);
-    expect(documents.coverage).toMatchObject([{ status: "ok" }]);
-    expect((documents.coverage as Change[])[0]?.parts).toBeUndefined();
-    expect(documents.warnings).toStrictEqual([]);
+    const scan = await follow(
+      third.client,
+      changeLabelled(third.deduped, "EXAMPLE DIAGNOSTIC STUDY", "portal_document"),
+    );
+    expect(scan).toMatchObject({
+      kind: "result_scan",
+      fileExtension: "TIF",
+      firstSeenAt: iso(rechecked),
+    });
     expect(third.raw48.coverage).toStrictEqual([]);
     expect(third.raw48.warnings).toStrictEqual([]);
   }, 300_000);
@@ -832,7 +859,7 @@ describe("a stateless daily check, replayed over three days", () => {
     });
   }, 300_000);
 
-  it("never finds the scan of a result left unread, and only the documents tool shows the gap", async () => {
+  it("never finds the scan of a result left unread, and the daily call says why", async () => {
     // Variant B: the owner never opens the result.
     const r = await start({ resultReadAt: null });
     const daily = assistant();
@@ -842,10 +869,11 @@ describe("a stateless daily check, replayed over three days", () => {
 
     const checkThree = [REPLY(PORTAL_AFTER_REPLY), AUTH_NOTICE(PORTAL_AFTER_AUTH)];
     expect(rows(third.deduped)).toStrictEqual(checkThree);
-    // The daily call alone says nothing: the gap is an expected, standing one,
-    // and `detail: "problems"` lists only pairs whose status is not ok.
+    // The daily call says why the scan cannot be known: the expected, standing
+    // gap, as a warning, while coverage (problems only) stays empty.
     expect(third.raw48.coverage).toStrictEqual([]);
-    expect(third.raw48.warnings).toStrictEqual([]);
+    expect(third.raw48.warnings).toStrictEqual([unreadGap(r.healthSystemId)]);
+    expect(third.memoryless.warnings).toStrictEqual([unreadGap(r.healthSystemId)]);
     expect(third.notHealthy).toStrictEqual([]);
 
     const documents = await call(third.client, "get_portal_documents");
@@ -890,7 +918,8 @@ describe("a stateless daily check, replayed over three days", () => {
         expect.objectContaining({
           kind: "health_system",
           healthy: false,
-          problems: ["sync_failing", "stale"],
+          // The refresh's clinical searches failed too: never healthy.
+          problems: ["sync_failing", "stale", "resource_sync_failed"],
         }),
         expect.objectContaining({ kind: "alert", alertKind: "sync_failing", subject: "portal" }),
         expect.objectContaining({

@@ -48,6 +48,7 @@ import {
   OPEN_EVERYTHING,
   addGap,
   detailOrder,
+  isRecheck,
   bool,
   calendarDate,
   identitiesOf,
@@ -571,6 +572,7 @@ async function openResult(
         }),
       ),
     stuck,
+    isRecheck(state),
   );
   if (!outcome.read) {
     if (outcome.failure !== null) sighting.failure = outcome.failure;
@@ -588,7 +590,7 @@ async function stateOf(
   identity: string,
   plan: DetailPlan,
 ): Promise<DetailState | "unread"> {
-  return result.read ? plan.state(identity, result.listDigest) : "unread";
+  return result.read ? plan.state(identity, result.listDigest, result.date) : "unread";
 }
 
 async function loadResultScans(
@@ -624,9 +626,18 @@ async function loadResultScans(
     });
     if (states.at(index) === "unread") addGap(gaps, "result_details", "unread_not_opened");
   }
-  // Every result whose last try failed is tried after all the rest.
+  // New results first, then changed ones, then failed ones, then the re-checks
+  // oldest check first (`detailOrder`).
   const opener: ResultOpener = { post, nonce, plan, pace, pass };
-  const order = detailOrder(states.map((state) => (state === "unread" ? "known" : state)));
+  const known = states.map((state) => (state === "unread" ? "known" : state));
+  const checkedAt = await Promise.all(
+    known.map((state, index) =>
+      isRecheck(state) && plan.checkedAt !== undefined
+        ? plan.checkedAt(identities.at(index) ?? "")
+        : Promise.resolve(null),
+    ),
+  );
+  const order = detailOrder(known, checkedAt);
   for (const index of order) {
     const result = listed.at(index);
     const sighting = pass.sightings.at(index);

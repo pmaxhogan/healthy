@@ -440,6 +440,18 @@ and `generatedAt`, plus:
     `<code>:<healthSystemId>:*` stands for all of them (`*` is every type this
     call covers for that health system, so a call with `types` set collapses
     over those).
+- For each portal page the call covers (`portal_referral`, `portal_order`,
+  `portal_document`), every gap of that page's last read is one warning,
+  `portal_page_gap:<healthSystemId>:<page>:<part>:<reason>:<count>`, exactly
+  as the page's own tool gives it, whatever its coverage status: a page whose
+  coverage is `ok` can still have a result whose scans cannot be known.
+  `unread_not_opened` (an unread test result is never opened, so its scans
+  are unknown until the owner reads it), `backfill_pending` and
+  `absence_unconfirmed` are expected and clear on their own; `details_stuck`
+  and `unparsed_standing` are standing problems that no longer hold change
+  tracking back; any other reason means that read missed something. A caller
+  that only wants problems can drop the expected three. A healthy record with
+  no gap carries none.
 - `changes_without_tool:<type>:<n>` counts, per item type, changes left out
   because no tool serves their item (Specimen, and an Observation outside the
   lab, vital-sign and social-history categories).
@@ -1086,6 +1098,23 @@ Three rules shape what is there:
   read has not been observed. Such a result's scans are a standing gap,
   `unread_not_opened`, until the owner reads it in the portal. Results are
   opened fifteen a pass; the rest wait as `backfill_pending`.
+- **A read result is opened again on a clock.** A scan can be attached days
+  after its result, and the results list does not change when it is, so a
+  result already opened is opened again: whenever its list entry changes; once
+  a day while its own date is within the last 45 days (once its last check is a
+  day old, give or take a quarter of an hour so the hourly passes do not drift);
+  and every other read result once a fortnight. The pass opens, from its
+  fifteen: results never opened, then those whose entry changed, then those
+  whose last try failed, then the daily re-checks and last the fortnightly
+  ones, each oldest check first. A re-check the pace or the pass's time leaves
+  out is no gap (it still has its last read, and `backfill_pending` counts only
+  results not opened for their current entry); one that finds the same scans
+  changes nothing and logs nothing; a scan it finds is one `new` change. A
+  failed re-check follows the hold and strike rules below and keeps the scans
+  already stored. In a steady state this costs about R + (N - R) / 14 calls a
+  day for N read results of which R are recent: 118 results with 10 recent is
+  about 18 a day. So a scan attached to a recent result the owner had already
+  read is found within a day of its last check.
 - **My Documents is read to the end, and trusted only so far.** The portal
   hands it out 25 at a time, keeping the position in the session (a live check
   confirmed asking for the first page resets it, and that one position is
