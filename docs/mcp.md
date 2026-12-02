@@ -1332,7 +1332,7 @@ scan by the `id` `get_portal_documents` gave it, and answers in
 - **Arguments**: `id` (required); `healthSystems` (as everywhere; an `id` that
   names documents in two health systems is an `invalid_health_system` error asking
   for it); `page` and `maxEdge` (a TIFF: the 1-based page, default 1, and the
-  longest side in pixels, 16 to 8192, default 1600) and `pages` (a PDF: the pages
+  longest side in pixels, 16 to 2048, default 1600) and `pages` (a PDF: the pages
   whose text to return, default every page), with the same validation and the same
   `argument_ignored:<name>` warning for one that does not apply.
 - **The item** is the document's metadata exactly as `get_portal_documents`
@@ -1346,7 +1346,10 @@ scan by the `id` `get_portal_documents` gave it, and answers in
   line; `no_text_layer` and `encrypted` as `code`); a letter's body or an HTML
   document adds `chars` and plain `text` (converted as `get_document_text` converts
   HTML); a PNG, JPEG, GIF or WebP an image block. A page past the end is an
-  `invalid_page` error naming the page count; a file the reader cannot decode keeps
+  `invalid_page` error, exactly as `get_message_attachment` answers it (naming the
+  page count only where the policy releases `pageCount`, and none at all where it
+  hides `image`); `width` and `height` are the rendered page's, which may be
+  smaller than `maxEdge`; a file the reader cannot decode keeps
   its metadata with `document_corrupt` and the other render codes.
 - **Codes**: `unread_not_opened` (below), `not_fetchable` (`fetchable: false` for
   any other reason), `portal_not_signed_in` and `portal_session_expired` (only the

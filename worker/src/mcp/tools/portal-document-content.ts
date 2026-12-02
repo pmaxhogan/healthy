@@ -426,8 +426,12 @@ async function answer(
     now: run.now,
   });
   const { image } = prepared;
-  if (image === null || outcome.errorCode !== null) return outcome;
-  if (!fieldReleased(TOOL, rules, prepared.item, document.source, "image")) return outcome;
+  if (
+    image === null ||
+    outcome.errorCode !== null ||
+    !fieldReleased(TOOL, rules, prepared.item, document.source, "image")
+  )
+    return outcome;
   return {
     ...outcome,
     result: {

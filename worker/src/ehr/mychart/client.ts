@@ -1198,10 +1198,12 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     assertSession(response, "DocumentDownload");
     const landed = pathOf(response.url) === pathOf(target);
     const html = response.contentType?.includes("html") === true;
-    if (!landed || !html || !HTML_EXTENSIONS.has(fileExtension.toUpperCase())) {
-      throw documentFailure("document_unavailable", "DocumentDownload", response.status);
-    }
-    if (response.body.trim() === "") {
+    if (
+      !landed ||
+      !html ||
+      !HTML_EXTENSIONS.has(fileExtension.toUpperCase()) ||
+      response.body.trim() === ""
+    ) {
       throw documentFailure("document_unavailable", "DocumentDownload", response.status);
     }
     return { form: "text", text: response.body, contentType: "text/html" };
