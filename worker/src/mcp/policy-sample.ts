@@ -23,6 +23,10 @@ read from `mcp_policy`, and three things a preview must not do:
    Each is previewed on a made-up item too, and locked out twice over:
    `runTool` refuses them, and the dependencies every sample runs with
    (`sampleDeps`) can neither claim a slot, take a token nor start a run.
+ - It never lets `get_portal_document_content` reach a portal: its sample runs
+   on the first document `get_portal_documents` lists, and `sampleDeps` serves
+   that document's file only if it is already stored (`preview_never_fetches`
+   otherwise), so a preview costs no portal request.
 
 The baseline a draft is compared against is the owner's stored `resource` and
 `health_system` rules -- what decides which items exist at all -- and none of
@@ -56,6 +60,12 @@ import type {
 
 /** The one reading tool never sampled for real. See the module comment. */
 const METERED_TOOL = "get_document_text";
+
+/** What a sampled document not stored yet answers: a preview never reaches the portal. */
+const PREVIEW_NEVER_FETCHES = "preview_never_fetches";
+
+/** The tool that would fetch a portal document on its first read. */
+const DOCUMENT_CONTENT_TOOL = "get_portal_document_content";
 
 /** The tools that act. Never run from here; see the module comment. */
 const ACTION_TOOL = "sync_health_systems";
@@ -106,6 +116,12 @@ function sampleDeps(deps: ToolDeps, rules: PolicyRules): ToolDeps {
       refundMessageRefresh: () => Promise.resolve(),
       refreshMessages: () => Promise.reject(new Error("a policy sample refreshes nothing")),
     },
+    // A sample reads storage only: a document not stored yet stays unfetched.
+    portalDocumentContent: (request) =>
+      deps.portalDocumentContent({
+        ...request,
+        refuseFetch: request.refuseFetch ?? PREVIEW_NEVER_FETCHES,
+      }),
   };
 }
 
@@ -188,9 +204,15 @@ Tools that cannot be called without an argument naming one record:
 `get_message_thread` needs a `threadId`, and is sampled on the newest
 conversation `get_messages` lists; `get_message_attachment` needs an
 attachment id, and is sampled on the first attachment of the newest
-conversation that has one.
+conversation that has one; `get_portal_document_content` needs a document id,
+and is sampled on the first document `get_portal_documents` lists that it would
+fetch (else the first one).
 */
-const NEEDS_RECORD: ReadonlySet<string> = new Set(["get_message_thread", "get_message_attachment"]);
+const NEEDS_RECORD: ReadonlySet<string> = new Set([
+  "get_message_thread",
+  "get_message_attachment",
+  DOCUMENT_CONTENT_TOOL,
+]);
 
 /** The parsed first text block of a tool answer's `items`, or null. */
 async function listItems(
@@ -214,6 +236,15 @@ function under(values: readonly unknown[], key: string): unknown[] {
     if (Array.isArray(found)) out.push(...(found as unknown[]));
   }
   return out;
+}
+
+/** The id of the document a `get_portal_document_content` sample reads, or null. */
+async function documentArgs(deps: ToolDeps): Promise<Record<string, unknown> | null> {
+  const documents = (await listItems(deps, "get_portal_documents", {})) ?? [];
+  const chosen =
+    documents.find((item) => isRecord(item) && own(item, "fetchable") === true) ?? documents[0];
+  const id = isRecord(chosen) ? own(chosen, "id") : undefined;
+  return typeof id === "string" ? { id } : null;
 }
 
 /** The first attachment id of one conversation, as get_message_thread reports it. */
@@ -244,6 +275,7 @@ async function recordArgs(
     return { ...sampleArgs(tool), ...phoneSampleArgs(tool, deps.now(), resourceType) };
   }
   const idOnly = sampleDeps(deps, { ...rules, tools: new Set(), fields: [], allows: [] });
+  if (tool === DOCUMENT_CONTENT_TOOL) return documentArgs(idOnly);
   const threads = (await listItems(idOnly, "get_messages", sampleArgs("get_messages"))) ?? [];
   const wanted = threads.find(
     (item) =>

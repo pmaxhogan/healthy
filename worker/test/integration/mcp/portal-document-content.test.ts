@@ -305,6 +305,11 @@ describe("get_portal_document_content", () => {
       .prepare("SELECT checked_at FROM portal_result_checks")
       .first<{ checked_at: number }>();
     expect(checkedBefore?.checked_at).toBeGreaterThan(0);
+    const stateNow = async (): Promise<string> => {
+      const plan = await world.repos().portalPages.resultDetailPlan(world.healthSystemId, 15);
+      return plan.state(sighting.identity, sighting.listDigest, scan.date);
+    };
+    expect(await stateNow()).toBe("known");
     const changesBefore = await db
       .prepare("SELECT COUNT(*) AS n FROM item_changes")
       .first<{ n: number }>();
@@ -317,6 +322,8 @@ describe("get_portal_document_content", () => {
       .prepare("SELECT checked_at FROM portal_result_checks")
       .first<{ checked_at: number }>();
     expect(checked?.checked_at).toBe(0);
+    // What the next pass's plan reads: the result is due a re-check now.
+    expect(["recheck_recent", "recheck_rotation"]).toContain(await stateNow());
 
     // The next pass reopens the result and finds the same scan under a new
     // handle: the handle is replaced, and nothing is logged as changed.
@@ -338,6 +345,87 @@ describe("get_portal_document_content", () => {
       .prepare("SELECT COUNT(*) AS n FROM item_changes")
       .first<{ n: number }>();
     expect(changesAfter?.n).toBe(changesBefore?.n);
+
+    // A positive control: tracking is live, so a real change to the scan IS logged.
+    world.advance(3600);
+    await seedDocuments(
+      world.repos(),
+      world.healthSystemId,
+      [{ ...scan, title: "INVENTED STUDY, AMENDED" }],
+      [sighting],
+    );
+    const changesControl = await db
+      .prepare("SELECT COUNT(*) AS n FROM item_changes")
+      .first<{ n: number }>();
+    expect(changesControl?.n).toBe((changesBefore?.n ?? 0) + 1);
+  });
+
+  it("remembers a dead session for every document, until the portal answers again", async () => {
+    world.stub.download = () => html(LOGIN_PAGE);
+    await seedDocuments(world.repos(), world.healthSystemId, [
+      myDocument("scan-a", "TIF"),
+      myDocument("scan-b", "TIF"),
+    ]);
+    const first = await idOf(world.repos(), world.healthSystemId, "scan-a");
+    const second = await idOf(world.repos(), world.healthSystemId, "scan-b");
+
+    const dead = await call(world.client, TOOL, { id: first });
+    expect(dead.items[0]).toMatchObject({ status: "failed", code: "portal_session_expired" });
+    expect(world.stub.requests).toHaveLength(3);
+
+    // Another document of the same health system: answered from memory, no request.
+    const other = await call(world.client, TOOL, { id: second });
+    expect(other.items[0]).toMatchObject({ status: "failed", code: "portal_session_expired" });
+    expect(world.stub.requests).toHaveLength(3);
+
+    // The owner signs in again (the portal answered): memory yields at once.
+    world.advance(30);
+    await world.repos().portalAccounts.markActive(world.healthSystemId);
+    const tiff = await threePageTiff();
+    world.stub.download = () => file(tiff, "image/tiff");
+    const back = await call(world.client, TOOL, { id: second });
+    expect(back.items[0]).toMatchObject({ status: "stored", servedFrom: "portal" });
+    expect(world.stub.requests).toHaveLength(6);
+  });
+
+  it("starts one download per document: a live claim answers fetch_in_progress", async () => {
+    const tiff = await threePageTiff();
+    world.stub.download = () => file(tiff, "image/tiff");
+    const id = await storedScan();
+    const files = world.repos().portalDocumentFiles;
+    const now = world.repos().ctx.now();
+
+    expect(await files.claim(world.healthSystemId, id, now)).toBe(true);
+    expect(await files.claim(world.healthSystemId, id, now)).toBe(false);
+
+    const busy = await call(world.client, TOOL, { id });
+    expect(busy.items[0]).toMatchObject({ status: "not_fetched", code: "fetch_in_progress" });
+    expect(world.stub.requests).toHaveLength(0);
+
+    // A claim abandoned for three minutes is taken over.
+    world.advance(3 * 60 + 1);
+    const taken = await call(world.client, TOOL, { id });
+    expect(taken.items[0]).toMatchObject({ status: "stored", servedFrom: "portal" });
+    expect(world.stub.requests).toHaveLength(3);
+  });
+
+  it("forgets a stored file with its document row, and with the health system", async () => {
+    const tiff = await threePageTiff();
+    world.stub.download = () => file(tiff, "image/tiff");
+    const id = await storedScan();
+    await call(world.client, TOOL, { id });
+    const stored = await fileRows();
+    expect(stored.states).toStrictEqual(["stored"]);
+
+    // The document rows going takes their files with them (the foreign key)...
+    await world.repos().portalPages.clearHealthSystem(world.healthSystemId);
+    expect(await fileRows()).toMatchObject({ files: 0, chunks: 0 });
+
+    // ...and the delete route clears them explicitly too.
+    const again = await storedScan();
+    await call(world.client, TOOL, { id: again });
+    await world.repos().portalDocumentFiles.clearHealthSystem(world.healthSystemId);
+    expect(await fileRows()).toMatchObject({ files: 0, chunks: 0 });
   });
 
   it("asks for the health system when an id names documents in two", async () => {

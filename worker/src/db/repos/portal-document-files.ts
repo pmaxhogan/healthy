@@ -115,9 +115,10 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
 
     /**
     Take the fetch for one document. True: this call holds it and must end it
-    with `store` or `fail`. False: a file is stored, a failure is still
-    remembered, or another call holds a live claim. Clears any chunks a claim
-    that died left behind.
+    with `store` or `fail`. False: a file is stored, or another call holds a
+    live claim. Whether a remembered failure should be answered instead is the
+    caller's decision, made before (`portal-document-fetch.ts`). Clears any
+    chunks a claim that died left behind.
     */
     async claim(healthSystemId: string, key: string, claimedAt: number): Promise<boolean> {
       const { changes } = await run(
@@ -134,19 +135,11 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
                chunks = 0,
                claimed_at = excluded.claimed_at,
                attempted_at = excluded.attempted_at
-             WHERE (portal_document_files.state = 'failed'
-                    AND portal_document_files.attempted_at <= ?)
+             WHERE portal_document_files.state = 'failed'
                 OR (portal_document_files.state = 'fetching'
                     AND portal_document_files.claimed_at <= ?)`,
           )
-          .bind(
-            healthSystemId,
-            key,
-            claimedAt,
-            claimedAt,
-            claimedAt - FAILURE_MEMORY_SECONDS,
-            claimedAt - CLAIM_STALE_SECONDS,
-          ),
+          .bind(healthSystemId, key, claimedAt, claimedAt, claimedAt - CLAIM_STALE_SECONDS),
       );
       if (changes === 0) return false;
       await run(
@@ -215,6 +208,30 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
       return { stored: after?.state === "stored" && after.size === bytes.length, chunks };
     },
 
+    /**
+    The newest failure of any document of this health system since `since`
+    whose code is one of `codes` (a failure of the portal or the session, not
+    of one document), or null.
+    */
+    async recentFailure(
+      healthSystemId: string,
+      since: number,
+      codes: readonly string[],
+    ): Promise<{ errorCode: string; attemptedAt: number } | null> {
+      if (codes.length === 0) return null;
+      const row = await one<{ error_code: string; attempted_at: number }>(
+        ctx.db
+          .prepare(
+            `SELECT error_code, attempted_at FROM portal_document_files
+              WHERE health_system_id = ? AND state = 'failed' AND attempted_at > ?
+                AND error_code IN (${codes.map(() => "?").join(", ")})
+              ORDER BY attempted_at DESC LIMIT 1`,
+          )
+          .bind(healthSystemId, since, ...codes),
+      );
+      return row === null ? null : { errorCode: row.error_code, attemptedAt: row.attempted_at };
+    },
+
     /** End a claim with a failure. Never touches a stored file; clears any partial chunks. */
     async fail(
       healthSystemId: string,
@@ -240,6 +257,18 @@ export function makePortalDocumentFilesRepo(ctx: Ctx) {
                                    AND f.state = 'stored')`,
           )
           .bind(healthSystemId, key, healthSystemId, key),
+      ]);
+    },
+
+    /** Forget every fetched document file of one health system (its delete path). */
+    async clearHealthSystem(healthSystemId: string): Promise<void> {
+      await batch(ctx.db, [
+        ctx.db
+          .prepare("DELETE FROM portal_document_file_chunks WHERE health_system_id = ?")
+          .bind(healthSystemId),
+        ctx.db
+          .prepare("DELETE FROM portal_document_files WHERE health_system_id = ?")
+          .bind(healthSystemId),
       ]);
     },
 

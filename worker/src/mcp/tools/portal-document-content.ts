@@ -148,6 +148,11 @@ const NOTES: ReadonlyMap<string, string> = new Map([
     "The patient portal refused the request. It is asked again after retryAfter.",
   ],
   [
+    "preview_never_fetches",
+    "Not fetched: a policy preview never reaches the portal, and this document has not been " +
+      "read yet.",
+  ],
+  [
     "document_store_damaged",
     "The stored copy of this document could not be read back. Report this.",
   ],

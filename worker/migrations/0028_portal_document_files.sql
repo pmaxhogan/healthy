@@ -32,7 +32,9 @@
 -- the last one.
 --
 -- A file is kept as long as its document row is, which is until the health
--- system is deleted: a document the portal stops listing keeps its file.
+-- system is deleted: a document the portal stops listing keeps its file. (A
+-- health system is soft-deleted, so its delete route clears these tables
+-- explicitly, as it clears the attachments.)
 CREATE TABLE portal_document_files (
   health_system_id TEXT NOT NULL,
   document_key     TEXT NOT NULL,

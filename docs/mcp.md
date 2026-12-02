@@ -1392,8 +1392,11 @@ What it does, and never does:
   first request, so parallel calls for one cold document start one download
   (`fetch_in_progress` for the rest; a claim abandoned for three minutes is taken
   over). A failure is remembered with its code for five minutes and answered from
-  memory (`retryAfter`), so a client cannot make the portal refuse the same
-  request twice a minute.
+  memory (`retryAfter`); one that is the portal's or the session's rather than the
+  document's (`portal_session_expired`, `portal_bot_blocked`, `portal_unreachable`,
+  ...) is remembered for every document of that health system, so a client reading
+  ten documents from a dead session costs the portal one refusal. Memory yields at
+  once when the portal has answered since (a sign-in, or the hourly pass).
 - **The answer is treated as hostile.** HTTP 200 only; a login page is
   `portal_session_expired`; a 404, an error page or an empty body is
   `document_unavailable`; what the file IS comes from its bytes, never the type
@@ -1407,8 +1410,8 @@ What it does, and never does:
   change digest, so nothing is logged). A test-result scan's are named only in its
   result's details, so they are refreshed when that result is reopened (daily
   while recent, fortnightly otherwise); a `handle_stale` on a scan asks the next
-  pass to reopen its result first among the re-checks, which finds the same scan,
-  changes nothing and logs nothing.
+  pass to reopen its result ahead of every other re-check of its kind, which finds
+  the same scan, replaces its handle, and logs nothing.
 - **Policy.** The document must be one `get_portal_documents` would serve: a
   `DocumentReference` resource rule, a denied health system or a denied
   `get_portal_documents` makes it `not_found`, with no request. Content is released

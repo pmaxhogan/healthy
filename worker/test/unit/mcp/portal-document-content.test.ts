@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import { documentFetchRefusal } from "../../../src/ehr/mychart/index.ts";
 import { AppError } from "../../../src/lib/errors.ts";
+import { previewDraft, sampleStructure } from "../../../src/mcp/policy-sample.ts";
 import { fetchFailureCode, judgeContent } from "../../../src/mcp/portal-document-judge.ts";
 import { buildRules } from "../../../src/policy/rules.ts";
 import { grayPattern, writeTiff } from "../lib/render/tiff-writer.ts";
@@ -320,5 +321,34 @@ describe("get_portal_document_content", () => {
 
     expect(state.documentFetches[0]?.refuseFetch).toBe("content_withheld");
     expect(answer.items[0]).toMatchObject({ status: "not_fetched", code: "content_withheld" });
+  });
+});
+
+describe("the rule builder's preview of get_portal_document_content", () => {
+  it("samples the first fetchable document from storage only: it never reaches the portal", async () => {
+    const state = worldWith({
+      documentFetch: (request) => ({ status: "not_fetched", code: request.refuseFetch ?? "x" }),
+    });
+    const deps = fakeDeps(state);
+
+    const structure = await sampleStructure(deps, TOOL);
+    const preview = await previewDraft(deps, [], {
+      tool: TOOL,
+      field: {
+        tool: TOOL,
+        resourceType: null,
+        healthSystemId: null,
+        effect: "hide",
+        paths: ["title"],
+      },
+    });
+
+    expect(structure.items).toBe(1);
+    expect(preview.tools[0]).toMatchObject({ tool: TOOL, affected: 1 });
+    expect(state.documentFetches.length).toBeGreaterThan(0);
+    for (const request of state.documentFetches) {
+      expect(request.refuseFetch).toBe("preview_never_fetches");
+    }
+    expect(state.audits).toStrictEqual([]);
   });
 });

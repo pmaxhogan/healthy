@@ -253,7 +253,10 @@ healthSystemsRouter.delete("/:id", async (c) => {
   // Messages even more so: they are the most personal thing the portal holds.
   await api.repos.portalMessageAttachments.clearHealthSystem(row.id);
   await api.repos.portalMessages.clearHealthSystem(row.id);
-  // Referrals, orders and documents: the portal's other pages, clinical all of them.
+  // Referrals, orders and documents: the portal's other pages, clinical all of them,
+  // and the document files `get_portal_document_content` fetched (first: they
+  // hang off the document rows).
+  await api.repos.portalDocumentFiles.clearHealthSystem(row.id);
   await api.repos.portalPages.clearHealthSystem(row.id);
   // For the same reason the cache is cleared rather than left: a portal login is a
   // password to a whole medical record, and the row's ON DELETE CASCADE never fires

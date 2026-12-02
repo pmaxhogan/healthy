@@ -32,8 +32,10 @@ portal session, judged and sealed (`worker/src/db/repos/portal-document-files.ts
 A claim row (`claim`) is taken before the first request, so parallel calls for
 one cold document start one download; the others answer `fetch_in_progress`. A
 failure is remembered for `FAILURE_MEMORY_SECONDS` (five minutes) with its code,
-and answered from memory meanwhile: a client cannot make the portal answer the
-same refusal twice a minute.
+and answered from memory meanwhile -- one of the portal or its session
+(`PORTAL_WIDE_CODES`) for every document of the health system -- unless the
+portal has answered a sign-in or a pass since: a client cannot make the portal
+answer the same refusal twice a minute.
 */
 
 import { FAILURE_MEMORY_SECONDS } from "../db/repos/portal-document-files.ts";
@@ -76,19 +78,67 @@ export async function portalDocumentContent(
     ctx.log.warn("mcp.portal_document_store_damaged", { healthSystemId });
     return { status: "failed", code: "document_store_damaged", retryAfter: now, remembered: true };
   }
-  if (request.refuseFetch !== undefined)
+  if (request.refuseFetch !== undefined) {
     return { status: "not_fetched", code: request.refuseFetch };
-  if (head?.state === "failed" && head.attemptedAt > now - FAILURE_MEMORY_SECONDS) {
+  }
+  const remembered = await rememberedFailure(repos, healthSystemId, head, now);
+  if (remembered !== null) {
     return {
       status: "failed",
-      code: head.errorCode,
-      retryAfter: head.attemptedAt + FAILURE_MEMORY_SECONDS,
+      code: remembered.errorCode,
+      retryAfter: remembered.attemptedAt + FAILURE_MEMORY_SECONDS,
       remembered: true,
     };
   }
   return (await files.claim(healthSystemId, documentKey, now))
     ? fetchUnderClaim(ctx, repos, request, now, deps)
     : { status: "not_fetched", code: "fetch_in_progress" };
+}
+
+/**
+Failures of the portal or its session rather than of one document: remembered
+for the whole health system, so a client reading ten documents from a dead
+session costs the portal one refusal, not ten.
+*/
+const PORTAL_WIDE_CODES: readonly string[] = [
+  "portal_session_expired",
+  "portal_not_signed_in",
+  "portal_bot_blocked",
+  "portal_unreachable",
+  "portal_redirected_offsite",
+  "portal_insecure_redirect",
+];
+
+interface Failure {
+  errorCode: string;
+  attemptedAt: number;
+}
+
+/**
+The failure to answer from memory instead of asking the portal, or null: this
+document's own, or any document's portal-wide one, from the last
+`FAILURE_MEMORY_SECONDS` -- unless the portal has answered a sign-in or a pass
+since (`last_ok_at`), which proves whatever it was has passed.
+*/
+async function rememberedFailure(
+  repos: Repos,
+  healthSystemId: string,
+  head: Awaited<ReturnType<Repos["portalDocumentFiles"]["header"]>>,
+  now: number,
+): Promise<Failure | null> {
+  const since = now - FAILURE_MEMORY_SECONDS;
+  const own = head?.state === "failed" && head.attemptedAt > since ? head : null;
+  const wide = await repos.portalDocumentFiles.recentFailure(
+    healthSystemId,
+    since,
+    PORTAL_WIDE_CODES,
+  );
+  let newest: Failure | null = own;
+  if (wide !== null && (newest === null || wide.attemptedAt > newest.attemptedAt)) newest = wide;
+  if (newest === null) return null;
+  const account = await repos.portalAccounts.get(healthSystemId);
+  const okAt = account?.last_ok_at ?? null;
+  return okAt !== null && okAt > newest.attemptedAt ? null : newest;
 }
 
 /** The fetch itself, with the claim taken at `claimedAt` held; ends it either way. */

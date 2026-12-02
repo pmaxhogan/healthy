@@ -129,6 +129,12 @@ listed rather than left to be inferred:
   type, size and every byte are sealed; the key is a blind of the message's
   content and the file's position, never the portal's per-session id, which is
   used by the run that listed it and never stored.
+- **`portal_document_files.state`, `error_code`, `size`, `chunks`,
+  `claimed_at`, `attempted_at`, `fetched_at`** and the chunks' `seq`: whether a
+  portal document's file has been fetched by `get_portal_document_content`, is
+  being fetched, or why it failed (a stable code), its exact size in bytes, and
+  when. Every byte is sealed; the key is the document row's own blind. Cleared
+  with the health system's other portal data when it is deleted.
 - **`portal_referrals.status`, `portal_documents.kind` and `unread`, and
   `state`, `missing_since`, `fetched_at`, `first_party` on those two and
   `portal_orders`**, **`portal_result_checks`** and **`portal_page_sync`**:
@@ -880,7 +886,8 @@ history in CI.
   was read, so it cannot clear a read flag. The answer is treated as hostile: 200
   only, a login page or an error page is a stable code, the file's kind is decided
   from its bytes, and nothing refused is stored. One fetch per document at a time
-  (a claim row), and a failure is answered from memory for five minutes. The same
+  (a claim row), and a failure is answered from memory for five minutes (a dead
+  session or a refusal for every document of that health system). The same
   exposure rules apply as for `get_portal_documents` and `get_message_attachment`:
   a scan page is pixels, so hiding `image` (or the tool, or `DocumentReference`) is
   the only control over what is printed on it, and a rule that withholds the only
