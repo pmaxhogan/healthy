@@ -14,7 +14,7 @@ one taken under another revision is replaced silently, with no `updated` event.
 A unit test fails, naming this constant, when a pinned fixture's digest input
 moves without it.
 */
-export const CHANGE_DIGEST_REVISION = 2;
+export const CHANGE_DIGEST_REVISION = 3;
 
 export const CHANGE_KINDS = [
   "new",

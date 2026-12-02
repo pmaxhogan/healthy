@@ -75,6 +75,36 @@ describe("fhirDigestInput", () => {
     );
   });
 
+  it("does not move when only issued does and the Observation has no effective time", () => {
+    const generated = {
+      resourceType: "Observation",
+      id: "obs-2",
+      status: "final",
+      category: [{ coding: [{ code: "social-history" }] }],
+      code: { text: "Example screening answer" },
+      valueCodeableConcept: { text: "Example answer" },
+    };
+    const first = fhirDigestInput({ ...generated, issued: "2026-04-01T02:23:47Z" });
+    const second = fhirDigestInput({ ...generated, issued: "2026-04-01T06:23:47Z" });
+
+    expect(first).not.toBeNull();
+    expect(second).toStrictEqual(first);
+    // The answer itself is still watched.
+    expect(
+      fhirDigestInput({
+        ...generated,
+        issued: "2026-04-01T06:23:47Z",
+        valueCodeableConcept: { text: "Another answer" },
+      }),
+    ).not.toBe(first);
+  });
+
+  it("moves when issued does and the Observation has an effective time", () => {
+    expect(fhirDigestInput({ ...base, issued: "2026-04-02T00:00:00Z" })).not.toBe(
+      fhirDigestInput({ ...base, issued: "2026-04-03T00:00:00Z" }),
+    );
+  });
+
   it("is null for something that is not a resource", () => {
     expect(fhirDigestInput({ id: "x" })).toBeNull();
     expect(fhirDigestInput(null)).toBeNull();
@@ -313,7 +343,7 @@ const FIXTURES: Record<string, unknown> = {
   },
 };
 
-const PINNED_REVISION = 2;
+const PINNED_REVISION = 3;
 const pinnedRevision: number = PINNED_REVISION;
 const PINNED: Record<string, string> = {
   Condition: "562bfbe2710a2d504a712a5a8f990e425b4151cc25fb603532770116b03f439b",

@@ -375,8 +375,12 @@ exclusive.
 - `updated`: the content moved. Measured as a keyed digest of the NORMALIZED
   item (what a tool serves) without `lastUpdated` and with no reference names,
   so an organisation rewriting `meta.lastUpdated`, or a practitioner being
-  cached, is not a change. A message never has `updated`: its identity is its
-  content, so a changed message is a new one.
+  cached, is not a change. Two more things an organisation mints afresh on
+  every read are left out as well: the query string of an absolute attachment
+  link (a re-signed link to the same file), and `issued` on an Observation
+  that has no effective time (an answer generated at the moment of the
+  search). A message never has `updated`: its identity is its content, so a
+  changed message is a new one.
 - `now_unread`: a message or a portal document that was read is unread again.
   One read in the portal (unread to read) is not reported.
 - `no_longer_listed` / `reappeared`: a portal message, a future visit, a

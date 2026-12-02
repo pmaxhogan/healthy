@@ -26,6 +26,12 @@ record changing:
     being cached (or expiring from the cache) would change the digest of every
     item that points at it.
   - the health system's display name, which the owner can rename.
+  - `issued` on an Observation that has no effective time. Some organisations
+    answer a social-history search with an Observation they generate on
+    request: no `effective`, and an `issued` that is the instant of the search,
+    so the same answer came back "updated" on every pass. Where an Observation
+    has an effective time, `issued` stays in the digest (a re-issued result is a
+    change); where it has none, its value, status and code still are.
   - the query string and fragment of an absolute http(s) attachment url
     (DocumentReference `attachments[].url`, DiagnosticReport
     `presentedForm[].url` and `presentedFormRefs`). Some vendors serve every
@@ -181,6 +187,11 @@ export function fhirDigestInput(resource: unknown): string | null {
     };
     delete normalized.lastUpdated;
     delete normalized.healthSystem;
+    // An Observation with no effective time: its `issued` may be the moment of
+    // the search itself (see the module comment), so it is no part of the digest.
+    if (normalized.resourceType === "Observation" && normalized.effective === undefined) {
+      delete normalized.issued;
+    }
     fixEach(normalized, "attachments", stableAttachment);
     fixEach(normalized, "presentedForm", stableAttachment);
     fixEach(normalized, "presentedFormRefs", stableUrlValue);
