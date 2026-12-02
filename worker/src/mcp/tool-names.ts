@@ -43,6 +43,9 @@ export const TOOL_NAMES = [
   "get_referrals",
   "get_portal_orders",
   "get_portal_documents",
+  // One of those documents' file, fetched on first read through the stored
+  // portal session (never a sign-in) and kept.
+  "get_portal_document_content",
   // The paired phone's Health Connect data: a source of its own, beside the
   // health systems. Names as the tool specification fixed them.
   "hc_coverage",

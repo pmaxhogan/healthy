@@ -186,6 +186,22 @@ export const PATHS = {
   Only ever called for a result the portal already marks read: see `documents.ts`.
   */
   resultDetails: "api/test-results/GetDetails",
+  /**
+  [confirmed from capture, 2026-12] A My Documents entry's or a test-result
+  scan's document details: what the portal's own page asks for when one is
+  opened. JSON in (`dcsId`, `fileExtension`, `organizationId`,
+  `useOldMobileLink` -- true from the My Documents page, false from a result's
+  scan link), JSON out with a `downloadUrl` relative to the MOUNT, as
+  `documentDetails`'s is. Only ever called by the MCP's
+  `get_portal_document_content`, for a document the portal already marks read.
+  */
+  documentViewerDetails: "api/documents/viewer/GetDocumentDetails",
+  /**
+  [confirmed from capture, 2026-12] One letter's body, `{hnoId, csn, PageNonce}`
+  in, `{bodyHTML}` out: what opening a letter in the portal does. Only ever
+  called for a letter the portal already marks viewed.
+  */
+  letterDetails: "api/letters/GetLetterDetails",
 } as const;
 
 /** Form field names. */

@@ -464,6 +464,7 @@ const EXTRA_ARGS: Partial<Record<(typeof TOOL_NAMES)[number], Record<string, unk
   get_message_thread: { threadId: "thread-1" },
   refresh_messages: { healthSystem: NAME_A },
   get_message_attachment: { attachmentId: "att-1" },
+  get_portal_document_content: { id: "doc-1" },
   // The two days up to the fake clock: the phone's invented day and the one before.
   hc_records: { type: "Steps", ...HC_RANGE },
   hc_aggregate: { type: "Steps", ...HC_RANGE },

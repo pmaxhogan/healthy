@@ -41,7 +41,9 @@ export const MCP_INSTRUCTIONS =
   "(status, valid-from/through dates, services), get_portal_orders (upcoming " +
   "tests and procedures with their instructions and due dates) and " +
   "get_portal_documents (letters, My Documents and test-result scans, metadata " +
-  "only). The portal shows no insurance authorization status on a referral: " +
+  "only); get_portal_document_content reads one of those by its `id` (a TIFF " +
+  "scan one page at a time as an image, a PDF's or a letter's text), fetched " +
+  "once and then kept, and never one the portal still marks unread. The portal shows no insurance authorization status on a referral: " +
   "authorization paperwork arrives as a get_portal_documents document whose " +
   "`docType` names it. " +
   "A paired phone's Health Connect data (steps, heart rate, sleep, workouts, " +

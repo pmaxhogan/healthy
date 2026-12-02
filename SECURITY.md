@@ -870,6 +870,21 @@ history in CI.
   today. The structural fix, for this and for the TIFF bounds, is to do the
   reading in a separate Worker behind a service binding, so that a runaway read
   costs only that Worker's isolate.
+- `get_portal_document_content` is the second tool that reaches an organisation at
+  request time (after `get_document_text`): on the first read of a portal letter,
+  My Documents entry or result scan it makes a token-page GET, a details POST and
+  the download GET through the health system's stored portal session, then seals
+  the file in `portal_document_file_chunks` and never asks again. It never signs in
+  (a sign-in emails the owner a code), never saves the cookie jar back, never makes
+  a list call, and never fetches a document the portal marks unread or does not say
+  was read, so it cannot clear a read flag. The answer is treated as hostile: 200
+  only, a login page or an error page is a stable code, the file's kind is decided
+  from its bytes, and nothing refused is stored. One fetch per document at a time
+  (a claim row), and a failure is answered from memory for five minutes. The same
+  exposure rules apply as for `get_portal_documents` and `get_message_attachment`:
+  a scan page is pixels, so hiding `image` (or the tool, or `DocumentReference`) is
+  the only control over what is printed on it, and a rule that withholds the only
+  content a document holds stops the fetch.
 - A secure message two portals show is recognised as one only by identical
   content (instant, author role, text). A copy of a denied health system's
   message is dropped only when that system's own copy is stored, as with visits;

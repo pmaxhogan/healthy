@@ -86,7 +86,7 @@ What fetching one document later takes, as this session's list named it. The
 portal's own tokens: whether they survive a new sign-in is not known, so a
 fetch should prefer the handle of the latest read.
 */
-interface PortalDocumentHandle {
+export interface PortalDocumentHandle {
   dcsId?: string;
   docId?: string;
   fileExtension?: string;
@@ -95,6 +95,36 @@ interface PortalDocumentHandle {
   /** A letter's `hnoId` and the visit token its details call takes. */
   letterId?: string;
   csn?: string;
+}
+
+/**
+Why the MCP's `get_portal_document_content` will not fetch a stored document,
+or null when it will: the one predicate behind that tool and
+`get_portal_documents`' `fetchable`.
+
+ - `unread_not_opened`: the portal does not say it has been read. Opening a
+   document is what clears its unread flag in the portal, whether fetching it
+   does has not been observed, and nothing here ever changes a read flag: the
+   owner opens it in the portal first. A missing flag is not proof it was read.
+   (A result scan is only ever stored for a result already read.)
+ - `not_fetchable`: the portal offers it only as a preview, waits for a
+   signature on it, or the list named no handle to fetch it by.
+*/
+export function documentFetchRefusal(
+  document: Pick<PortalDocument, "kind" | "unread" | "previewOnly" | "signaturePending">,
+  handle: PortalDocumentHandle | null | undefined,
+): "unread_not_opened" | "not_fetchable" | null {
+  if (document.unread !== false) return "unread_not_opened";
+  if (
+    handle === null ||
+    handle === undefined ||
+    document.previewOnly === true ||
+    document.signaturePending === true
+  ) {
+    return "not_fetchable";
+  }
+  const id = document.kind === "letter" ? handle.letterId : handle.dcsId;
+  return id === undefined || id === "" ? "not_fetchable" : null;
 }
 
 /** The test result a scan belongs to. */

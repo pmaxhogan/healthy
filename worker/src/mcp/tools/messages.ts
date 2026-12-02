@@ -10,7 +10,8 @@ Both read the same per-message items (`worker/src/mcp/message-items.ts` explains
 the dedupe and the policy), which `respond()` filters one message at a time
 and only then groups (`worker/src/mcp/message-threads.ts`).
 
-Nothing here talks to a portal: like every tool but `get_document_text`, these
+Nothing here talks to a portal: like every tool but `get_document_text` and
+`get_portal_document_content`, these
 read only what the scheduled sync stored.
 */
 

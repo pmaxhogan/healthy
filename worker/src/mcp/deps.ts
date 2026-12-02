@@ -37,6 +37,8 @@ import type { SyncWarning } from "../db/schemas.ts";
 import type {
   PageGap,
   PortalDocument,
+  PortalDocumentHandle,
+  PortalDocumentKind,
   PortalMessage,
   PortalOrder,
   PortalReferral,
@@ -48,6 +50,7 @@ import type { PolicyRules } from "../policy/rules.ts";
 import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
 import type { PdfPageSummary } from "./document-text.ts";
 import type { HcReads } from "./hc/reads.ts";
+import type { DocumentFileKind } from "./portal-document-judge.ts";
 
 /** Resource type the decoded text of a clinical document is cached under. */
 export const BINARY_TEXT_TYPE = "_binary_text";
@@ -224,6 +227,41 @@ export interface PortalPageRecord<P> {
   /** From the change registry, by `id` (the stored key). Absent from readers that predate it. */
   stamps?: ItemStamps | undefined;
 }
+
+/** What `portalDocumentContent` is asked for (`worker/src/mcp/portal-document-fetch.ts`). */
+export interface PortalDocumentFetchRequest {
+  healthSystemId: string;
+  /** The document's stored key: what `get_portal_documents` hands out as `id`. */
+  documentKey: string;
+  kind: PortalDocumentKind;
+  /** The handles the list read stored: never re-read from the portal. */
+  handle: PortalDocumentHandle;
+  /**
+  Set when the portal must not be asked (the portal is not signed in, or the
+  owner's rules withhold what a fetch would be for): a stored file is still
+  served, anything else answers `not_fetched` with this code and no request.
+  */
+  refuseFetch?: string | undefined;
+}
+
+export type PortalDocumentFetchResult =
+  | {
+      status: "stored";
+      bytes: Uint8Array;
+      kind: DocumentFileKind;
+      /** Unix seconds the file was fetched. */
+      fetchedAt: number;
+      servedFrom: "store" | "portal";
+    }
+  | { status: "not_fetched"; code: string }
+  | {
+      status: "failed";
+      code: string;
+      /** Unix seconds the portal is asked again at the earliest. */
+      retryAfter: number;
+      /** True when this answer came from memory, with no request now. */
+      remembered: boolean;
+    };
 
 /** Which list page a `PortalPageSyncEntry` describes. */
 export type PortalPageName = "referrals" | "orders" | "documents";
@@ -594,6 +632,18 @@ export interface ToolDeps {
   /** Every health system's last read of every list page, for those tools' coverage. */
   portalPageSync(): Promise<PortalPageSyncEntry[]>;
   /**
+  Every stored document's fetch handles for one health system, by the document's
+  `id`: what decides `fetchable` (`documentFetchRefusal`). Opened, never returned.
+  */
+  portalDocumentHandles(healthSystemId: string): Promise<Map<string, PortalDocumentHandle>>;
+  /**
+  One portal document's file: from `portal_document_files` with no request, or
+  fetched now through the stored portal session (never a sign-in) and stored.
+  With `get_document_text`, the only tool paths that reach an organisation at
+  request time. See `worker/src/mcp/portal-document-fetch.ts`.
+  */
+  portalDocumentContent(request: PortalDocumentFetchRequest): Promise<PortalDocumentFetchResult>;
+  /**
   One stored attachment's file, by the `id` a message item reported, from
   `portal_message_attachment_chunks`. Null when that health system holds no
   stored file under that id. Never talks to a portal.
@@ -624,7 +674,8 @@ export interface ToolDeps {
   readonly googleHealth: GoogleHealthReads;
   /**
   Decode one clinical document to text, fetching and caching the Binary if
-  needed. The only tool path that talks to an organisation at request time.
+  needed. With `portalDocumentContent`, the only tool paths that talk to an
+  organisation at request time.
   */
   documentText(input: DocumentTextRequest): Promise<DocumentTextResult>;
   /**

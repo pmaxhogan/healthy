@@ -72,7 +72,11 @@ are largely in place; hardening and the first real deployment are ongoing.
   the portal's referrals (`get_referrals`: status, valid dates, services),
   upcoming orders (`get_portal_orders`: instructions and due dates) and the
   metadata of its letters, My Documents and test-result scans
-  (`get_portal_documents`), never marking anything read. See
+  (`get_portal_documents`), never marking anything read; and
+  `get_portal_document_content` reads one of those documents (a TIFF scan one
+  page at a time as an image, a PDF's or a letter's text), fetched once through
+  the stored session -- never a sign-in, never one the portal marks unread --
+  and then kept sealed. See
   [docs/mcp.md](docs/mcp.md#referrals-upcoming-orders-and-documents-three-more-portal-pages).
 - **Health Connect from your phone.** The Android companion app
   ([docs/setup-android.md](docs/setup-android.md)) reads every Health Connect

@@ -74,7 +74,7 @@ import {
 import type { Logger } from "../../lib/log.ts";
 import type { CookieJar } from "./cookie-jar.ts";
 import type { PortalEndpoint } from "./discovery.ts";
-import type { PortalDocumentsLoad } from "./documents.ts";
+import type { PortalDocumentHandle, PortalDocumentKind, PortalDocumentsLoad } from "./documents.ts";
 import type { PortalHttpDeps, PortalResponse } from "./http.ts";
 import type { AttachmentHandle, PortalMessagesResult } from "./messages.ts";
 import type { PortalOrder } from "./orders.ts";
@@ -137,6 +137,29 @@ interface PortalAttachmentFile {
   bytes: Uint8Array;
 }
 
+/** What fetching one stored portal document takes: its kind, and the handles its list read stored. */
+interface PortalDocumentRequest {
+  kind: PortalDocumentKind;
+  handle: PortalDocumentHandle;
+}
+
+/**
+One portal document's content, as the portal served it -- unjudged: what it IS
+is decided from the bytes by the caller (`worker/src/sync/portal-document-fetch.ts`).
+`text` is an answer the portal sent as text: a letter's body, or a document
+served as HTML from the download URL itself.
+*/
+export type PortalDocumentContent =
+  | { form: "bytes"; bytes: Uint8Array; contentType: string }
+  | { form: "text"; text: string; contentType: string };
+
+/**
+Why a document fetch failed, on a `portal_parse_failed` error's `details.reason`:
+the portal would not resolve the stored handle (`handle_stale`), or the download
+answered with no document (`document_unavailable`: a 404, an error page, nothing).
+*/
+type PortalDocumentFailure = "handle_stale" | "document_unavailable";
+
 export interface PortalClient {
   login(credentials: PortalCredentials): Promise<PortalSignInStatus>;
   readonly secondaryValidation: SecondaryValidation;
@@ -197,6 +220,17 @@ export interface PortalClient {
     plan?: DetailPlan,
     twins?: TwinBook,
   ) => Promise<PortalDocumentsLoad>;
+  /**
+  One letter's body, or one My Documents entry's or result scan's file, by the
+  handles the list read stored: a token page, then the letter's details (two
+  requests), or the document's details and the download they name (three).
+  Never a list call, never a sign-in. Throws `portal_session_expired` on a login
+  page, and `portal_parse_failed` with a `PortalDocumentFailure` reason.
+  Optional, as the list pages are.
+  */
+  readonly loadPortalDocumentContent?: (
+    request: PortalDocumentRequest,
+  ) => Promise<PortalDocumentContent>;
   /** A cheap authenticated GET. False means the session is gone, not that it failed. */
   isSessionAlive(): Promise<boolean>;
   /** The live jar, for the caller to seal after any call. */
@@ -446,7 +480,31 @@ function sendCodeAccepted(response: PortalResponse): boolean {
 
 /** The MyChart client: every list page is there, so the optional methods are not. */
 export type MyChartClient = PortalClient &
-  Required<Pick<PortalClient, "loadReferrals" | "loadUpcomingOrders" | "loadPortalDocuments">>;
+  Required<
+    Pick<
+      PortalClient,
+      "loadReferrals" | "loadUpcomingOrders" | "loadPortalDocuments" | "loadPortalDocumentContent"
+    >
+  >;
+
+/** A document download's own bound: a scan of several megabytes takes longer than a JSON page. */
+const DOCUMENT_DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** Extensions whose file the portal serves as a web page. */
+const HTML_EXTENSIONS: ReadonlySet<string> = new Set(["HTML", "HTM"]);
+
+/** A `portal_parse_failed` that says which way a document fetch failed. */
+function documentFailure(
+  reason: PortalDocumentFailure,
+  endpoint: string,
+  status?: number,
+): AppError {
+  return new AppError("portal_parse_failed", "the portal did not serve the document", {
+    endpoint,
+    reason,
+    ...(status !== undefined && { status }),
+  });
+}
 
 /** A list page's `PageNonce`: 32 hex characters, made up per request as the page's script does. */
 function pageNonce(): string {
@@ -1088,6 +1146,109 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
   };
 
   /**
+  A details POST for a document fetch. A login page is an expired session; any
+  other answer that is not JSON -- a page, a 4xx -- is the portal refusing the
+  stored handle. A refusal or a server fault (`portal_bot_blocked`,
+  `portal_unreachable`) propagates as `portalFetch` raised it.
+  */
+  const documentJson = async (
+    token: string,
+    path: string,
+    label: string,
+    body: unknown,
+  ): Promise<unknown> => {
+    try {
+      return await messageCenterJson(token, path, label, body, ATTEMPT_TIMEOUT_MS);
+    } catch (error) {
+      if (error instanceof AppError && error.code === "portal_parse_failed") {
+        throw documentFailure("handle_stale", label);
+      }
+      throw error;
+    }
+  };
+
+  /**
+  The download a document's details named, judged only as far as HTTP goes:
+  200 with a non-empty body, landed where it was sent. Bytes come back as
+  bytes; a text answer is a document only when the file is a web page by its
+  own extension and the answer is not a login page.
+  */
+  const downloadDocument = async (
+    target: string,
+    fileExtension: string,
+  ): Promise<PortalDocumentContent> => {
+    const response = await portalFetch(http, {
+      url: target,
+      method: "GET",
+      endpoint: "DocumentDownload",
+      binary: true,
+      timeoutMs: DOCUMENT_DOWNLOAD_TIMEOUT_MS,
+    });
+    if (response.status !== 200) {
+      assertSession(response, "DocumentDownload");
+      throw documentFailure("document_unavailable", "DocumentDownload", response.status);
+    }
+    if (response.bytes !== undefined) {
+      if (response.bytes.length === 0) {
+        throw documentFailure("document_unavailable", "DocumentDownload", response.status);
+      }
+      return { form: "bytes", bytes: response.bytes, contentType: response.contentType ?? "" };
+    }
+    // Text where a file was expected: a login page first, whatever the file is.
+    assertSession(response, "DocumentDownload");
+    const landed = pathOf(response.url) === pathOf(target);
+    const html = response.contentType?.includes("html") === true;
+    if (!landed || !html || !HTML_EXTENSIONS.has(fileExtension.toUpperCase())) {
+      throw documentFailure("document_unavailable", "DocumentDownload", response.status);
+    }
+    if (response.body.trim() === "") {
+      throw documentFailure("document_unavailable", "DocumentDownload", response.status);
+    }
+    return { form: "text", text: response.body, contentType: "text/html" };
+  };
+
+  const loadPortalDocumentContent = async (
+    request: PortalDocumentRequest,
+  ): Promise<PortalDocumentContent> => {
+    const { kind, handle } = request;
+    // Always a fresh token: the details POSTs refuse a request without one with
+    // a 200 and a page, which would read as a stale handle.
+    const token = await messageToken(ATTEMPT_TIMEOUT_MS);
+    if (kind === "letter") {
+      if (handle.letterId === undefined) throw documentFailure("handle_stale", "LetterDetails");
+      const answer = await documentJson(token, PATHS.letterDetails, "LetterDetails", {
+        hnoId: handle.letterId,
+        csn: handle.csn ?? "",
+        PageNonce: pageNonce(),
+      });
+      const body = detailString(answer, "bodyHTML");
+      if (body.trim() === "") throw documentFailure("handle_stale", "LetterDetails");
+      return { form: "text", text: body, contentType: "text/html" };
+    }
+    if (handle.dcsId === undefined) throw documentFailure("handle_stale", "DocumentViewerDetails");
+    const fileExtension = handle.fileExtension ?? "";
+    const details = await documentJson(
+      token,
+      PATHS.documentViewerDetails,
+      "DocumentViewerDetails",
+      {
+        dcsId: handle.dcsId,
+        fileExtension,
+        organizationId: handle.organizationId ?? "",
+        // As the portal's own pages send it (see `PATHS.documentViewerDetails`).
+        useOldMobileLink: kind === "document",
+      },
+    );
+    let target: string;
+    try {
+      target = downloadTarget(details, url(""));
+    } catch {
+      throw documentFailure("handle_stale", "DocumentViewerDetails");
+    }
+    return downloadDocument(target, fileExtension);
+  };
+
+  /**
   Is the session alive -- decided by a page only a signed-in session is served.
 
   `Home`, and only a chain that *ends* on `Home` under this mount, counts. That
@@ -1137,6 +1298,7 @@ export function createMyChartClient(deps: PortalClientDeps): MyChartClient {
     loadReferrals: referrals,
     loadUpcomingOrders: upcomingOrders,
     loadPortalDocuments: portalDocuments,
+    loadPortalDocumentContent,
     isSessionAlive,
     jar,
   };

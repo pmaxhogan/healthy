@@ -54,7 +54,8 @@ import {
   referralStatusWord,
 } from "../../ehr/mychart/index.ts";
 import { blinderFor } from "../blind.ts";
-import { BATCH_CHUNK, all, batch } from "../client.ts";
+import { BATCH_CHUNK, all, batch, one, run } from "../client.ts";
+import { aadFor, open } from "../crypto.ts";
 import {
   PORTAL_DOCUMENT_TYPE,
   PORTAL_ORDER_TYPE,
@@ -82,6 +83,7 @@ import type {
   StoredTwin,
   TwinBook,
   PortalDocument,
+  PortalDocumentHandle,
   PortalDocumentKind,
   PortalDocumentsLoad,
   PortalOrder,
@@ -440,6 +442,20 @@ function resultIdentityOf(scanIdentity: string): string {
 }
 
 export function makePortalPagesRepo(ctx: Ctx) {
+  /** One stored handle, opened: the store seals it against its own row (`portal-page-items.ts`). */
+  const openHandle = async (
+    healthSystemId: string,
+    key: string,
+    sealed: string,
+  ): Promise<PortalDocumentHandle> =>
+    JSON.parse(
+      await open(
+        ctx.env,
+        sealed,
+        aadFor("portal_documents", "handle_enc", `${healthSystemId}:${key}`),
+      ),
+    ) as PortalDocumentHandle;
+
   const blinder = blinderFor(ctx.env);
   // Every row of all three tables waits for a second complete read to agree
   // before it is flagged missing (`PageItemSpec.confirmAbsence`).
@@ -1292,6 +1308,71 @@ export function makePortalPagesRepo(ctx: Ctx) {
 
     listDocuments(healthSystemId: string): Promise<StoredPageItem<PortalDocument>[]> {
       return opened<PortalDocument>(documents, healthSystemId);
+    },
+
+    /**
+    Every stored document's fetch handles, opened, by key: what the last read
+    that named them stored (`handle_enc`). A document stored without any is
+    absent. Read only by the MCP (`fetchable`, and the fetch itself).
+    */
+    async documentHandles(healthSystemId: string): Promise<Map<string, PortalDocumentHandle>> {
+      const rows = await all<{ document_key: string; handle_enc: string }>(
+        ctx.db
+          .prepare(
+            `SELECT document_key, handle_enc FROM portal_documents
+              WHERE health_system_id = ? AND handle_enc IS NOT NULL`,
+          )
+          .bind(healthSystemId),
+      );
+      const out = new Map<string, PortalDocumentHandle>();
+      for (const row of rows) {
+        out.set(
+          row.document_key,
+          await openHandle(healthSystemId, row.document_key, row.handle_enc),
+        );
+      }
+      return out;
+    },
+
+    /** One stored document's fetch handles, opened, or null when it has none. */
+    async documentHandle(
+      healthSystemId: string,
+      key: string,
+    ): Promise<PortalDocumentHandle | null> {
+      const row = await one<{ handle_enc: string | null }>(
+        ctx.db
+          .prepare(
+            `SELECT handle_enc FROM portal_documents
+              WHERE health_system_id = ? AND document_key = ?`,
+          )
+          .bind(healthSystemId, key),
+      );
+      const sealed = row?.handle_enc ?? null;
+      return sealed === null ? null : openHandle(healthSystemId, key, sealed);
+    },
+
+    /**
+    Ask the next portal pass to reopen the test result a scan belongs to, by
+    making its last check look a rotation old: a scan's handle is refreshed
+    only when its result is opened (`documents.ts`), and the MCP calls this
+    when the portal refused a stored one. Reopening it changes nothing and
+    logs nothing when it finds the same scans. True when a check row moved.
+    */
+    async requestResultRecheck(healthSystemId: string, documentKey: string): Promise<boolean> {
+      const { changes } = await run(
+        ctx.db
+          .prepare(
+            `UPDATE portal_result_checks SET checked_at = 0
+              WHERE health_system_id = ?
+                AND checked_at IS NOT NULL
+                AND details_digest IS NOT NULL
+                AND result_key = (SELECT group_key FROM portal_documents
+                                   WHERE health_system_id = ? AND document_key = ?
+                                     AND kind = 'result_scan')`,
+          )
+          .bind(healthSystemId, healthSystemId, documentKey),
+      );
+      return changes > 0;
     },
 
     /** Every health system's last read of every page. */

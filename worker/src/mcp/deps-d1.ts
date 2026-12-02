@@ -51,6 +51,7 @@ import { UNSUPPORTED_ERROR_CODE } from "../sync/sync-state-codes.ts";
 
 import { documentText } from "./binary.ts";
 import { REFERENCE_TYPES } from "./collect.ts";
+import { portalDocumentContent } from "./portal-document-fetch.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
@@ -58,11 +59,17 @@ import type { CachedResource } from "../db/repos/fhir-cache.ts";
 import type { StoredAttachment } from "../db/repos/portal-message-attachments.ts";
 import type { StoredPageItem } from "../db/repos/portal-pages.ts";
 import type { ConnectionRow, HealthSystemRow, PortalAccountRow } from "../db/rows.ts";
-import type { PortalDocument, PortalOrder, PortalReferral } from "../ehr/mychart/index.ts";
+import type {
+  PortalDocument,
+  PortalDocumentHandle,
+  PortalOrder,
+  PortalReferral,
+} from "../ehr/mychart/index.ts";
 import type { Env } from "../env.ts";
 import type { HcSyncState } from "../hc/wire.ts";
 import type { Logger } from "../lib/log.ts";
 import type { PolicyRules } from "../policy/rules.ts";
+import type { SyncDeps } from "../sync/deps.ts";
 import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
 import type {
   AuditRecord,
@@ -74,13 +81,15 @@ import type {
   ChangeTrackingEntry,
   DocumentTextRequest,
   DocumentTextResult,
+  HealthSystemInfo,
   MessageAttachmentFile,
+  PortalDocumentFetchRequest,
+  PortalDocumentFetchResult,
   PortalMessageRecord,
   PortalMessageSyncEntry,
   PortalPageRecord,
   PortalPageSyncEntry,
   PortalVisitRecord,
-  HealthSystemInfo,
   SyncActivity,
   SyncControls,
   SyncHealth,
@@ -132,6 +141,11 @@ export interface ToolDepsOptions {
   now?: () => number;
   /** The sync engine. Production omits it; see {@link SyncEngine}. */
   syncEngine?: SyncEngine;
+  /**
+  What `get_portal_document_content` reaches the portal with: a test's fetch
+  stub or fake adapter. Production omits it (the real adapter, global fetch).
+  */
+  portalDeps?: SyncDeps;
 }
 
 /** Everything memoised for one tool call. Replaced wholesale by `beginCall`. */
@@ -761,6 +775,14 @@ export function makeToolDeps(options: ToolDepsOptions): ToolDeps {
 
     async portalDocuments(healthSystemId: string): Promise<PortalPageRecord<PortalDocument>[]> {
       return pageRecords(await repos.portalPages.listDocuments(healthSystemId));
+    },
+
+    portalDocumentHandles(healthSystemId: string): Promise<Map<string, PortalDocumentHandle>> {
+      return repos.portalPages.documentHandles(healthSystemId);
+    },
+
+    portalDocumentContent(request: PortalDocumentFetchRequest): Promise<PortalDocumentFetchResult> {
+      return portalDocumentContent(repos.ctx, repos, request, options.portalDeps);
     },
 
     portalPageSync(): Promise<PortalPageSyncEntry[]> {

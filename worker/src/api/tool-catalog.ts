@@ -183,6 +183,12 @@ export const TOOL_CATALOG: readonly McpToolInfoDto[] = [
     resourceTypes: ["DocumentReference"],
   },
   {
+    name: "get_portal_document_content",
+    description:
+      "One portal letter, My Documents entry or result scan, read: a TIFF page as an image, a PDF's or letter's text. Fetched once through the stored session, then kept.",
+    resourceTypes: ["DocumentReference"],
+  },
+  {
     name: "get_health_summary",
     description: "Counts and the most recent items per category, across every health system.",
     resourceTypes: [],

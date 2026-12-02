@@ -41,6 +41,7 @@ const EXPECTED_NAMES = [
   "get_referrals",
   "get_portal_orders",
   "get_portal_documents",
+  "get_portal_document_content",
   "get_health_summary",
   "get_changes",
   "hc_coverage",

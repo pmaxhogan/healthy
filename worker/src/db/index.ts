@@ -34,6 +34,7 @@ import { makeMcpPolicyRepo } from "./repos/mcp-policy.ts";
 import { makeMcpSyncRequestsRepo } from "./repos/mcp-sync-requests.ts";
 import { makeOAuthStatesRepo } from "./repos/oauth-states.ts";
 import { makePortalAccountsRepo } from "./repos/portal-accounts.ts";
+import { makePortalDocumentFilesRepo } from "./repos/portal-document-files.ts";
 import { makePortalMessageAttachmentsRepo } from "./repos/portal-message-attachments.ts";
 import { makePortalMessagesRepo } from "./repos/portal-messages.ts";
 import { makePortalPagesRepo } from "./repos/portal-pages.ts";
@@ -71,6 +72,7 @@ export function makeRepos(ctx: Ctx) {
     portalMessages: makePortalMessagesRepo(ctx),
     portalMessageAttachments: makePortalMessageAttachmentsRepo(ctx),
     portalPages: makePortalPagesRepo(ctx),
+    portalDocumentFiles: makePortalDocumentFilesRepo(ctx),
     mailInbox: makeMailInboxRepo(ctx),
     devices: makeDevicesRepo(ctx),
     hcIngestQueue: makeHcIngestQueueRepo(ctx),

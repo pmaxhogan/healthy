@@ -133,8 +133,12 @@ export const JQ_EXAMPLES = {
     ".[] | {name, status, orderedAt, latestDate, orderedBy}",
     ".[] | select(.instructions != null) | {name, instructions}",
   ],
+  get_portal_document_content: [
+    ".[] | {kind, title, status, code, servedFrom, detectedType, pageCount, page}",
+    ".[] | {title, chars, pages, code}",
+  ],
   get_portal_documents: [
-    ".[] | {kind, docType, title, date, unread}",
+    ".[] | {kind, docType, title, date, unread, fetchable}",
     '.[] | select(.docType != null and (.docType | test("auth"; "i"))) | {docType, date, unread}',
   ],
   hc_coverage: [

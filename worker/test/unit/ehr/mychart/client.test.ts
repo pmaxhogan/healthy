@@ -1410,6 +1410,146 @@ describe("loadMessageAttachment", () => {
   });
 });
 
+/** The reason a document fetch failed with, or its code when it has none. */
+async function reasonOf(promise: Promise<unknown> | undefined): Promise<string> {
+  try {
+    await promise;
+    return "resolved";
+  } catch (error) {
+    const failure = error as AppError;
+    const reason = failure.details?.reason;
+    return typeof reason === "string" ? reason : failure.code;
+  }
+}
+
+describe("loadPortalDocumentContent", () => {
+  const TIFF = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 1, 2, 3, 4]);
+  const DETAILS = {
+    dcsId: "WP-invented-dcs",
+    mimeType: "image/tiff",
+    downloadUrl: "/Documents/ViewDocument/DownloadOrStream?dcsid=x&displayName=y&dcsExt=TIF",
+  };
+  const SCAN = {
+    kind: "result_scan" as const,
+    handle: { dcsId: "WP-invented-dcs", fileExtension: "TIF", organizationId: "" },
+  };
+  const tiff = () => new Response(TIFF, { headers: { "content-type": "image/tiff" } });
+  const routes = (download: () => Response) =>
+    routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/documents/viewer/GetDocumentDetails": () => json(DETAILS),
+      "GET /MyChart/Documents/ViewDocument/DownloadOrStream": download,
+    });
+
+  it("asks for the details with a fresh token, as the page does, then downloads under the mount", async () => {
+    const stub = routes(tiff);
+
+    const content = await client(stub).loadPortalDocumentContent?.(SCAN);
+
+    expect(content).toStrictEqual({ form: "bytes", bytes: TIFF, contentType: "image/tiff" });
+    expect(stub.calls.map((call) => call.method)).toStrictEqual(["GET", "POST", "GET"]);
+    const details = find(stub, "POST", "/GetDocumentDetails");
+    expect(details?.headers.__requestverificationtoken).toBe(TOKEN_2);
+    // A scan's link sends `useOldMobileLink: false`; My Documents' page sends true.
+    expect(JSON.parse(details?.body ?? "{}")).toStrictEqual({
+      ...SCAN.handle,
+      useOldMobileLink: false,
+    });
+    const mine = routes(tiff);
+    await client(mine).loadPortalDocumentContent?.({ ...SCAN, kind: "document" });
+    expect(JSON.parse(find(mine, "POST", "/GetDocumentDetails")?.body ?? "{}")).toMatchObject({
+      useOldMobileLink: true,
+    });
+    const download = find(stub, "GET", "/DownloadOrStream");
+    expect(new URL(download?.url ?? "").pathname).toBe(
+      "/MyChart/Documents/ViewDocument/DownloadOrStream",
+    );
+  });
+
+  it("reads a letter's body in two requests", async () => {
+    const stub = routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/letters/GetLetterDetails": () => json({ bodyHTML: "<p>Invented</p>" }),
+    });
+
+    const content = await client(stub).loadPortalDocumentContent?.({
+      kind: "letter",
+      handle: { letterId: "WP-invented-let", csn: "WP-invented-csn" },
+    });
+
+    expect(content).toStrictEqual({
+      form: "text",
+      text: "<p>Invented</p>",
+      contentType: "text/html",
+    });
+    expect(stub.calls).toHaveLength(2);
+    expect(JSON.parse(find(stub, "POST", "/GetLetterDetails")?.body ?? "{}")).toMatchObject({
+      hnoId: "WP-invented-let",
+      csn: "WP-invented-csn",
+    });
+  });
+
+  it("reads a refused handle as stale, and a missing file, a page or nothing as unavailable", async () => {
+    const stale = routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/documents/viewer/GetDocumentDetails": () => json({ dcsId: "x" }),
+    });
+    const refused = routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/documents/viewer/GetDocumentDetails": () =>
+        html("<html><body>Error</body></html>", { status: 400 }),
+    });
+
+    await expect(reasonOf(client(stale).loadPortalDocumentContent?.(SCAN))).resolves.toBe(
+      "handle_stale",
+    );
+    await expect(reasonOf(client(refused).loadPortalDocumentContent?.(SCAN))).resolves.toBe(
+      "handle_stale",
+    );
+    for (const answer of [
+      () => html("<html><body>Not found</body></html>", { status: 404 }),
+      () => html("<html><body>Something went wrong</body></html>"),
+      () => new Response(new Uint8Array(0), { headers: { "content-type": "image/tiff" } }),
+    ]) {
+      const fetched = client(routes(answer)).loadPortalDocumentContent?.(SCAN);
+      await expect(reasonOf(fetched)).resolves.toBe("document_unavailable");
+    }
+    const bounced = routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/documents/viewer/GetDocumentDetails": () => json(DETAILS),
+      "GET /MyChart/Documents/ViewDocument/DownloadOrStream": () =>
+        redirect(`${HOST}/MyChart/Authentication/Login`),
+      "GET /MyChart/Authentication/Login": () => html(loginPageNew()),
+    });
+    await expect(reasonOf(client(bounced).loadPortalDocumentContent?.(SCAN))).resolves.toBe(
+      "portal_session_expired",
+    );
+  });
+
+  it("takes a web page as the document only for an HTML file served at its own URL", async () => {
+    const htmlDocument = {
+      kind: "document" as const,
+      handle: { dcsId: "WP-invented-dcs", fileExtension: "HTML", organizationId: "" },
+    };
+    const served = routes(() => html("<html><body><p>Invented notice</p></body></html>"));
+    const moved = routed({
+      "GET /MyChart/Visits/VisitsList": () => html(visitsListPage()),
+      "POST /MyChart/api/documents/viewer/GetDocumentDetails": () => json(DETAILS),
+      "GET /MyChart/Documents/ViewDocument/DownloadOrStream": () =>
+        redirect(`${HOST}/MyChart/Home/Elsewhere`),
+      "GET /MyChart/Home/Elsewhere": () => html("<html><body>Somewhere else</body></html>"),
+    });
+
+    await expect(client(served).loadPortalDocumentContent?.(htmlDocument)).resolves.toMatchObject({
+      form: "text",
+      contentType: "text/html",
+    });
+    await expect(reasonOf(client(moved).loadPortalDocumentContent?.(htmlDocument))).resolves.toBe(
+      "document_unavailable",
+    );
+  });
+});
+
 describe("downloadTarget", () => {
   const ROOT = `${HOST}/MyChart/`;
 

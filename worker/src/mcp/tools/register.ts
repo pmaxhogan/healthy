@@ -34,9 +34,10 @@ import type { z } from "zod";
 /**
 Every reading tool on this server, always.
 
-`openWorldHint: false` is the honest answer: with the single exception of
-`get_document_text`, a reading tool reads the local cache and cannot reach
-outside it.
+`openWorldHint: false` is the honest answer: with the exceptions of
+`get_document_text` and `get_portal_document_content` (each fetches one document
+on its first read and keeps it), a reading tool reads the local cache and cannot
+reach outside it.
 */
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,

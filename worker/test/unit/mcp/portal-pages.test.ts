@@ -265,7 +265,8 @@ describe("get_portal_documents", () => {
       unread: true,
       contentType: "application/pdf",
       fileExtension: "PDF",
-      fetchable: true,
+      // Unread in the portal: get_portal_document_content would not fetch it.
+      fetchable: false,
       source: "portal",
       firstParty: true,
       healthSystem: "Example Health",

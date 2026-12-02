@@ -26,26 +26,29 @@ import type {
 } from "../../../src/db/rows.ts";
 import type {
   PortalDocument,
+  PortalDocumentHandle,
   PortalOrder,
   PortalReferral,
 } from "../../../src/ehr/mychart/index.ts";
 import type { Logger } from "../../../src/lib/log.ts";
 import type {
-  GoogleHealthState,
   AuditRecord,
   CacheCount,
   CachedRow,
-  DocumentTextRequest,
   ChangeLogEntry,
   ChangeTrackingEntry,
+  DocumentTextRequest,
   DocumentTextResult,
+  GoogleHealthState,
+  HealthSystemInfo,
   ItemStamps,
+  PortalDocumentFetchRequest,
+  PortalDocumentFetchResult,
   PortalMessageRecord,
   PortalMessageSyncEntry,
   PortalPageRecord,
   PortalPageSyncEntry,
   PortalVisitRecord,
-  HealthSystemInfo,
   SyncActivity,
   SyncControls,
   SyncHealth,
@@ -411,6 +414,12 @@ export interface FakeState {
   portalReferrals: Map<string, PortalPageRecord<PortalReferral>[]>;
   portalOrders: Map<string, PortalPageRecord<PortalOrder>[]>;
   portalDocuments: Map<string, PortalPageRecord<PortalDocument>[]>;
+  /** Each health system's stored document fetch handles, by document id. */
+  documentHandles: Map<string, Map<string, PortalDocumentHandle>>;
+  /** What `portalDocumentContent` answers. A test sets it; the default fails `internal`. */
+  documentFetch: (request: PortalDocumentFetchRequest) => PortalDocumentFetchResult;
+  /** Every `portalDocumentContent` request the tools made, in order. */
+  documentFetches: PortalDocumentFetchRequest[];
   /** How each health system's last read of each list page went. */
   pageSync: PortalPageSyncEntry[];
   counts: CacheCount[];
@@ -451,6 +460,8 @@ export interface FakeOverrides {
   portalReferrals?: Map<string, PortalPageRecord<PortalReferral>[]>;
   portalOrders?: Map<string, PortalPageRecord<PortalOrder>[]>;
   portalDocuments?: Map<string, PortalPageRecord<PortalDocument>[]>;
+  documentHandles?: Map<string, Map<string, PortalDocumentHandle>>;
+  documentFetch?: (request: PortalDocumentFetchRequest) => PortalDocumentFetchResult;
   pageSync?: PortalPageSyncEntry[];
   document?: DocumentTextResult;
   hc?: FakeHc;
@@ -497,6 +508,16 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
     portalReferrals: overrides.portalReferrals ?? new Map(),
     portalOrders: overrides.portalOrders ?? new Map(),
     portalDocuments: overrides.portalDocuments ?? new Map(),
+    documentHandles: overrides.documentHandles ?? new Map(),
+    documentFetch:
+      overrides.documentFetch ??
+      ((): PortalDocumentFetchResult => ({
+        status: "failed",
+        code: "internal",
+        retryAfter: 0,
+        remembered: false,
+      })),
+    documentFetches: [],
     pageSync: overrides.pageSync ?? [],
     counts,
     syncStatus: [
@@ -611,6 +632,12 @@ export function fakeDeps(state: FakeState): ToolDeps {
     portalDocuments: (healthSystemId) =>
       Promise.resolve(state.portalDocuments.get(healthSystemId) ?? []),
     portalPageSync: () => Promise.resolve(state.pageSync),
+    portalDocumentHandles: (healthSystemId) =>
+      Promise.resolve(new Map(state.documentHandles.get(healthSystemId))),
+    portalDocumentContent: (request) => {
+      state.documentFetches.push(request);
+      return Promise.resolve(state.documentFetch(request));
+    },
     portalAttachmentContent: (healthSystemId, attachmentId) =>
       Promise.resolve(state.attachmentContent.get(`${healthSystemId}:${attachmentId}`) ?? null),
     counts: () => Promise.resolve(state.counts),

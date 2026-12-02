@@ -335,6 +335,7 @@ export function createCustomOidcClient(deps: CustomOidcClientDeps): PortalClient
     loadReferrals: (plan, twins) => classic.loadReferrals(plan, twins),
     loadUpcomingOrders: (twins) => classic.loadUpcomingOrders(twins),
     loadPortalDocuments: (plan, twins) => classic.loadPortalDocuments(plan, twins),
+    loadPortalDocumentContent: (request) => classic.loadPortalDocumentContent(request),
     isSessionAlive: (): Promise<boolean> => classic.isSessionAlive(),
     jar,
   };

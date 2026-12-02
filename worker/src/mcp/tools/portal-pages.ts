@@ -188,8 +188,9 @@ export function registerPortalPageTools(server: McpServer, deps: ToolDeps): void
         "own label, e.g. one naming an authorization), `title`, `date`, `unread` (the " +
         "portal's own flag: listing never marks anything read), `contentType` and " +
         "`fileExtension`, a letter's `author` and `department`, a scan's `result` " +
-        "(`name`, `date`, `type`), and `fetchable`. The file's content is not returned " +
-        "here. A result scan is known only once the hourly pass has opened its result, " +
+        "(`name`, `date`, `type`), and `fetchable`: whether get_portal_document_content " +
+        "will fetch it (false while the portal marks it unread). The content is not " +
+        "returned here: pass the `id` to get_portal_document_content. A result scan is known only once the hourly pass has opened its result, " +
         "which it never does while the result is unread: see the `portal_page_gap:` " +
         "warnings (`unread_not_opened`, `backfill_pending`). Filter with `from`/`to` " +
         "(on `date`), `kind` or `unread`.",

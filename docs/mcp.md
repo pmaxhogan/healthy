@@ -21,7 +21,7 @@ The server registers (in `worker/src/mcp/tools/index.ts`): `get_health_summary`,
 `get_diagnostic_reports`, `get_documents`, `get_document_text`,
 `get_messages`, `get_message_thread`, `get_message_attachment`, `refresh_messages`, `get_care_team`, `get_care_plans`, `get_goals`, `get_devices`,
 `get_coverage`, `get_service_requests`, `get_referrals`, `get_portal_orders`,
-`get_portal_documents`, and `get_changes` (what is new or
+`get_portal_documents`, `get_portal_document_content`, and `get_changes` (what is new or
 changed since a time; see [What changed](#what-changed-get_changes)). Most accept an optional
 `healthSystems[]` filter and an optional `raw` flag that additionally returns
 the underlying FHIR resource (filtered by the same policy as the normalised
@@ -1176,7 +1176,13 @@ letter`), My Documents (`kind: document`: scanned and uploaded paperwork,
   with the portal's own `docType` label) and scans attached to test results
   (`kind: result_scan`, with the result's `name`, `date` and `type`). Each has
   `title`, `date`, `unread` (the portal's own flag), `contentType`,
-  `fileExtension` and `fetchable`. The file itself is not served yet.
+  `fileExtension` and `fetchable`: exactly whether `get_portal_document_content`
+  will fetch it (below) -- false while the portal marks it unread or does not
+  say it was read, when the portal offers it only as a preview or waits for a
+  signature on it, and when the list named no handle to fetch it by. It is not
+  part of any change digest, so its value moving logs nothing.
+- **`get_portal_document_content`** - one of those documents read, by its `id`
+  (see [Reading a portal document](#reading-a-portal-document-get_portal_document_content)).
 
 Three rules shape what is there:
 
@@ -1316,6 +1322,106 @@ match, so filtering on it returns nothing whatever value is asked for. Free
 text - an order's `instructions` and `comments`, a referral's service
 descriptions and `statusText`, a document's `title` - is prose and is not
 scrubbed for names (see SECURITY.md's known limits).
+
+### Reading a portal document (`get_portal_document_content`)
+
+`get_portal_document_content` reads one letter, My Documents entry or test-result
+scan by the `id` `get_portal_documents` gave it, and answers in
+`get_message_attachment`'s shape, so a client learns one:
+
+- **Arguments**: `id` (required); `healthSystems` (as everywhere; an `id` that
+  names documents in two health systems is an `invalid_health_system` error asking
+  for it); `page` and `maxEdge` (a TIFF: the 1-based page, default 1, and the
+  longest side in pixels, 16 to 8192, default 1600) and `pages` (a PDF: the pages
+  whose text to return, default every page), with the same validation and the same
+  `argument_ignored:<name>` warning for one that does not apply.
+- **The item** is the document's metadata exactly as `get_portal_documents`
+  releases it, plus `status`: `stored` (with `servedFrom` -- `store`, no portal
+  request, or `portal`, fetched by this call -- `fetchedAt`, `size` and
+  `detectedType`, the type its bytes show), `not_fetched` or `failed`, each of the
+  last two with a `code`, a fixed `note` and the code again as a warning, and
+  `retryAfter` on a failure. A stored TIFF adds `pageCount`, `page`, `width`,
+  `height`, `rendered: "png"` and the page as a PNG image content block; a PDF adds
+  `pageCount`, `chars`, `pages` and `text` (each page behind a `--- page N of M ---`
+  line; `no_text_layer` and `encrypted` as `code`); a letter's body or an HTML
+  document adds `chars` and plain `text` (converted as `get_document_text` converts
+  HTML); a PNG, JPEG, GIF or WebP an image block. A page past the end is an
+  `invalid_page` error naming the page count; a file the reader cannot decode keeps
+  its metadata with `document_corrupt` and the other render codes.
+- **Codes**: `unread_not_opened` (below), `not_fetchable` (`fetchable: false` for
+  any other reason), `portal_not_signed_in` and `portal_session_expired` (only the
+  owner, or the hourly pass, can re-establish the session), `handle_stale` (the
+  portal refused the stored handle; see below), `document_unavailable` (a 404, an
+  error page, a web page where a file belongs, or nothing),
+  `document_unsupported_format` (bytes that are none of the kinds above),
+  `portal_unreachable`, `portal_bot_blocked`, `fetch_in_progress` (another call is
+  fetching it: ask again in a few seconds), `content_withheld` (below) and
+  `document_store_damaged`.
+
+What it does, and never does:
+
+- **It never marks anything read.** Opening a document in the portal is what clears
+  its unread flag, and whether fetching one does has not been observed (both
+  captured downloads were of documents already read). So a document the portal
+  marks unread -- or whose list entry carries no read flag at all -- is never
+  fetched: `not_fetched`, `unread_not_opened`, and no request. The owner opens it
+  in the portal first; once the next hourly pass has seen it read, it can be read
+  here. There is no override. (Result scans are only ever stored for results the
+  owner already opened.)
+- **It never signs in.** It uses the session the hourly pass left, as a read-only
+  copy: the cookie jar is never saved back, no liveness probe is spent, and the
+  account's state, failure streaks and alerts are never touched. A portal that is
+  not signed in is `portal_not_signed_in` with no request; a session the portal
+  says has ended is `portal_session_expired`. No document is stored for either.
+- **It never pages a list.** My Documents keeps one paging position per session,
+  shared with the hourly pass, so the tool uses the handles the pass stored and
+  makes only a token-page GET (the details call needs that page's antiforgery
+  token), the document's details POST (`GetDocumentDetails`, or `GetLetterDetails`
+  for a letter) and, for a file, the download GET: three requests, two for a
+  letter, none of them a list call. The download URL the details name is resolved
+  under the portal's mount, never its origin, and refused if it would leave it.
+- **One fetch, then storage.** The first read stores the file whole, sealed, in
+  `portal_document_file_chunks` (576 KiB of the file per chunk, written a few
+  chunks per batch, the row marked stored last, read back a window of chunks at a
+  time, so no query nears D1's 50 MB result limit), and every later read of any
+  page of it makes no portal request. There is no size limit. A file is kept as
+  long as its document row, which is until the health system is deleted: a
+  document the portal stops listing keeps its file. Rendered pages and extracted
+  text are not stored; rendering is CPU only.
+- **One fetch at a time, and a failure remembered.** A claim is taken before the
+  first request, so parallel calls for one cold document start one download
+  (`fetch_in_progress` for the rest; a claim abandoned for three minutes is taken
+  over). A failure is remembered with its code for five minutes and answered from
+  memory (`retryAfter`), so a client cannot make the portal refuse the same
+  request twice a minute.
+- **The answer is treated as hostile.** HTTP 200 only; a login page is
+  `portal_session_expired`; a 404, an error page or an empty body is
+  `document_unavailable`; what the file IS comes from its bytes, never the type
+  the portal reported or its extension. A web page is accepted as the document
+  only for a letter, or for a My Documents entry the list names as HTML served at
+  the download URL itself (inferred: no HTML document download has been captured).
+  Nothing refused is stored, and neither logs nor answers carry a byte of it or a
+  library's message: logs have the health system id, codes, sizes and durations.
+- **Handles.** A letter's and a My Documents entry's handles are replaced by every
+  hourly read that names different ones (outside the item's content hash and
+  change digest, so nothing is logged). A test-result scan's are named only in its
+  result's details, so they are refreshed when that result is reopened (daily
+  while recent, fortnightly otherwise); a `handle_stale` on a scan asks the next
+  pass to reopen its result first among the re-checks, which finds the same scan,
+  changes nothing and logs nothing.
+- **Policy.** The document must be one `get_portal_documents` would serve: a
+  `DocumentReference` resource rule, a denied health system or a denied
+  `get_portal_documents` makes it `not_found`, with no request. Content is released
+  as `get_message_attachment` releases it: a TIFF page is rendered only when the
+  item's `image` is released, a PDF or a web page read only when `text` is. A rule
+  that withholds the only kind of content the document's extension says it holds
+  stops the fetch itself (`content_withheld`). `unread_not_opened` says the portal
+  marks the document unread even where a rule hides `unread`.
+- **Beside the hourly pass** it is harmless: the tool writes nothing the pass reads
+  (its copy of the jar is discarded), and its calls are not list calls. The only
+  lock in this area is the per-health-system sign-in gate (a Durable Object) that a
+  sign-in and `refresh_messages` hold; this tool does not take it, because it never
+  writes the jar.
 
 ### Conditions: the problem list and encounter diagnoses
 

@@ -40,7 +40,7 @@ import {
   PORTAL_ORDER_TYPE,
   PORTAL_REFERRAL_TYPE,
 } from "../db/item-vocabulary.ts";
-import { referralStatusWord } from "../ehr/mychart/index.ts";
+import { documentFetchRefusal, referralStatusWord } from "../ehr/mychart/index.ts";
 import { toIso } from "../lib/time.ts";
 import { isHealthSystemDenied } from "../policy/rules.ts";
 
@@ -50,6 +50,7 @@ import { stampFields } from "./stamps.ts";
 
 import type {
   PortalDocument,
+  PortalDocumentHandle,
   PortalOrder,
   PortalReferral,
   ReferralParty,
@@ -253,11 +254,25 @@ function contentTypeOf(document: PortalDocument): string | undefined {
   return extension === undefined ? undefined : CONTENT_TYPES.get(extension);
 }
 
+/** A stored document with the fetch handles its last read stored (null: none). */
+type PortalDocumentRecord = PortalPageRecord<PortalDocument> & {
+  handle: PortalDocumentHandle | null;
+};
+
+/** One health system's stored documents, each with its handles. */
+async function documentRecords(
+  deps: ToolDeps,
+  healthSystemId: string,
+): Promise<PortalDocumentRecord[]> {
+  const [records, handles] = await Promise.all([
+    deps.portalDocuments(healthSystemId),
+    deps.portalDocumentHandles(healthSystemId),
+  ]);
+  return records.map((record) => ({ ...record, handle: handles.get(record.id) ?? null }));
+}
+
 /** One stored document as the item `get_portal_documents` answers with. */
-function documentItem(
-  healthSystem: HealthSystemInfo,
-  record: PortalPageRecord<PortalDocument>,
-): Built {
+function documentItem(healthSystem: HealthSystemInfo, record: PortalDocumentRecord): Built {
   const document = record.item;
   const contentType = contentTypeOf(document);
   const item: TaggedItem = {
@@ -278,8 +293,9 @@ function documentItem(
     ...(document.downloadOnly === true && { downloadOnly: true }),
     ...(document.previewOnly === true && { previewOnly: true }),
     ...(document.signaturePending === true && { signaturePending: true }),
-    // The portal serves every one of these; fetching the file is a later step.
-    fetchable: true,
+    // Exactly "get_portal_document_content will try to fetch it": read in the
+    // portal, offered for download, with a handle to fetch it by.
+    fetchable: documentFetchRefusal(document, record.handle) === null,
     ...bookkeeping(healthSystem, record),
   };
   const source = rawSource(healthSystem, {
@@ -300,10 +316,10 @@ function compare(a: Built, b: Built): number {
   return idA < idB ? -1 : Number(idA > idB);
 }
 
-async function collect<P>(
+async function collect<R>(
   selected: readonly HealthSystemInfo[],
-  load: (healthSystemId: string) => Promise<PortalPageRecord<P>[]>,
-  build: (healthSystem: HealthSystemInfo, record: PortalPageRecord<P>) => Built,
+  load: (healthSystemId: string) => Promise<R[]>,
+  build: (healthSystem: HealthSystemInfo, record: R) => Built,
   filters: PageFilters,
 ): Promise<PageItems> {
   const built: Built[] = [];
@@ -343,9 +359,45 @@ export function collectPage(
       return collect(allowed, (id) => deps.portalOrders(id), orderItem, filters);
     }
     case "documents": {
-      return collect(allowed, (id) => deps.portalDocuments(id), documentItem, filters);
+      return collect(allowed, (id) => documentRecords(deps, id), documentItem, filters);
     }
   }
+}
+
+/** One stored document an `id` names, as `get_portal_documents` would build it. */
+export interface FoundDocument {
+  healthSystem: HealthSystemInfo;
+  record: PortalDocumentRecord;
+  /** The item before any policy. */
+  item: TaggedItem;
+  /** For the policy's judging only; never returned. */
+  source: RawEntry;
+}
+
+/**
+Every stored document whose `id` is this one, among the selected health
+systems the policy allows: none when the `DocumentReference` type is denied,
+as `collectPage` would answer. More than one only when two health systems'
+keys collide.
+*/
+export async function findPortalDocuments(
+  deps: ToolDeps,
+  selected: readonly HealthSystemInfo[],
+  rules: PolicyRules,
+  id: string,
+): Promise<FoundDocument[]> {
+  if (rules.resources.has(PAGE_RESOURCE_TYPE.documents)) return [];
+  const found: FoundDocument[] = [];
+  for (const healthSystem of selected) {
+    if (isHealthSystemDenied(rules, healthSystem.id)) continue;
+    const records = await documentRecords(deps, healthSystem.id);
+    for (const record of records) {
+      if (record.id !== id) continue;
+      const built = documentItem(healthSystem, record);
+      found.push({ healthSystem, record, item: built.item, source: built.source });
+    }
+  }
+  return found;
 }
 
 type StatusFields = Pick<

@@ -1796,11 +1796,50 @@ const PORTAL_DOCUMENT = {
   downloadOnly: ["boolean", "The portal offers it only as a download"],
   previewOnly: ["boolean", "The portal offers it only as a preview"],
   signaturePending: ["boolean", "The portal is waiting for a signature on it"],
-  fetchable: ["boolean", "Whether the portal serves the file"],
+  fetchable: [
+    "boolean",
+    "Whether get_portal_document_content will fetch it: read in the portal, offered for download, with a handle to fetch it by",
+  ],
   ...PORTAL_ITEM,
 } as const;
 
 const PORTAL_DOCUMENT_SHAPE = "view:PortalDocument";
+
+/** One portal document read (`get_portal_document_content`): its metadata, then its content. */
+const PORTAL_DOCUMENT_CONTENT = {
+  ...PORTAL_DOCUMENT,
+  status: ["string", "stored, not_fetched or failed"],
+  servedFrom: ["string", "store (no portal request) or portal (fetched by this call)"],
+  fetchedAt: ["string", "When the file was fetched from the portal"],
+  size: ["integer", "The stored file's size in bytes"],
+  detectedType: ["string", "The file's type as its bytes show it"],
+  retryAfter: ["string", "When a remembered failure lets the portal be asked again"],
+  chars: ["integer", "Length of the text"],
+  text: [
+    "string",
+    "A letter's or an HTML document's text, or a PDF's: each page behind a line saying which page it is",
+  ],
+  pageCount: ["integer", "Pages in a TIFF or PDF"],
+  page: ["integer", "The TIFF page the image shows, from 1"],
+  width: ["integer", "The rendered page's width in pixels"],
+  height: ["integer", "The rendered page's height in pixels"],
+  rendered: ["string", "How a TIFF page was returned: png"],
+  pages: [
+    "N.PdfPage[]",
+    "A PDF's pages that were read, each with the length of its text and whether it has any; the words are in text",
+  ],
+  code: [
+    "string",
+    "Why no content came back (unread_not_opened, not_fetchable, portal_not_signed_in, portal_session_expired, handle_stale, document_unavailable, ...) or could not be read (encrypted, no_text_layer, document_corrupt, ...)",
+  ],
+  image: [
+    "N.AttachmentImage",
+    "A rendered TIFF page or an image, returned beside the item as an image content block; hiding this withholds it",
+  ],
+  note: ["string", "Why no content came back"],
+} as const;
+
+const PORTAL_DOCUMENT_CONTENT_SHAPE = "view:PortalDocumentContent";
 
 const THREAD_SUMMARY_SHAPE = "view:MessageThread";
 const THREAD_DETAIL_SHAPE = "view:MessageThreadDetail";
@@ -2550,6 +2589,13 @@ const SHAPES: readonly ShapeDef[] = [
     fields: PORTAL_DOCUMENT,
   },
   {
+    id: PORTAL_DOCUMENT_CONTENT_SHAPE,
+    label: "Portal letter, document or result scan, read",
+    resourceType: "DocumentReference",
+    vocabulary: "normalized",
+    fields: PORTAL_DOCUMENT_CONTENT,
+  },
+  {
     id: "summary:count",
     label: "Summary count row",
     resourceType: null,
@@ -2704,6 +2750,7 @@ const TOOL_SHAPES = {
   get_referrals: [PORTAL_REFERRAL_SHAPE],
   get_portal_orders: [PORTAL_ORDER_SHAPE],
   get_portal_documents: [PORTAL_DOCUMENT_SHAPE],
+  get_portal_document_content: [PORTAL_DOCUMENT_CONTENT_SHAPE],
   hc_coverage: ["hc:coverage"],
   hc_sync_status: ["hc:device", "hc:type_sync"],
   hc_records: ["hc:record"],

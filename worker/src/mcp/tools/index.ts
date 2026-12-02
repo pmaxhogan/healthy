@@ -25,6 +25,7 @@ import { registerHcSessionTools } from "./hc-sessions.ts";
 import { registerHcStatusTools } from "./hc-status.ts";
 import { registerHealthSystemTools } from "./health-systems.ts";
 import { registerMessageTools } from "./messages.ts";
+import { registerPortalDocumentContentTool } from "./portal-document-content.ts";
 import { registerPortalPageTools } from "./portal-pages.ts";
 import { registerRefreshMessagesTool } from "./refresh-messages.ts";
 import { registerSummaryTool } from "./summary.ts";
@@ -46,6 +47,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
   registerMessageTools(server, deps);
   registerRefreshMessagesTool(server, deps);
   registerPortalPageTools(server, deps);
+  registerPortalDocumentContentTool(server, deps);
   registerHcStatusTools(server, deps);
   registerHcRecordTools(server, deps);
   registerHcHeartTools(server, deps);
