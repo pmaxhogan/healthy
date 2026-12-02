@@ -80,7 +80,8 @@ export function registerHealthSystemTools(server: McpServer, deps: ToolDeps): vo
         "display name every other tool's `health_systems` argument accepts, and whether " +
         "each connection is healthy. `healthy` is one derived boolean and `problems` " +
         "the stable codes behind a false one -- needs_reauth, portal_needs_reauth, " +
-        "portal_not_signed_in, sync_failing, stale, last_sync_failed -- so " +
+        "portal_not_signed_in, sync_failing, stale, last_sync_failed, " +
+        "resource_sync_failed -- so " +
         '`any(.[]; .healthy == false)` answers "is anything wrong". A disabled health ' +
         "system is never unhealthy. `get_sync_status` says since when.",
       schema: sharedOnlyArgs("list_health_systems"),

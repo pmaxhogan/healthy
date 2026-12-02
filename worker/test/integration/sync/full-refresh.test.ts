@@ -535,6 +535,30 @@ describe("a refresh that keeps failing", () => {
     await expect(repos.alerts.listRecent()).resolves.toHaveLength(1);
   });
 
+  it("is most of the clinical searches failing, however many reads by id still answer", async () => {
+    const h = await setup();
+    // Four of the six searches refused; Patient and the reference types read by
+    // id still answer. Counted with the reads, this refresh tied and passed.
+    h.server.encounterStatus = 403;
+    for (const type of ["Condition", "Observation", "Immunization"]) {
+      h.server.searchStatus.set(type, 403);
+    }
+
+    await runFullRefresh(h.ctx, { deps: h.upstreams.deps });
+
+    const repos = syncRepos(h.ctx);
+    const states = await repos.fhirSyncState.listByHealthSystem(h.healthSystemId);
+    const okRows = states.filter((state) => state.lastOk).length;
+    const failedRows = states.filter(
+      (state) => !state.lastOk && state.lastErrorCode === "upstream_auth",
+    ).length;
+    // The precondition: with every row counted, this refresh does not lose.
+    expect(okRows).toBeGreaterThanOrEqual(failedRows);
+    await expect(repos.syncFailures.listForSubject(subject(h))).resolves.toMatchObject([
+      { check_name: "refresh", failures: 1, last_error_code: "upstream_auth" },
+    ]);
+  });
+
   it("closes the alert on the next refresh that mostly works", async () => {
     const h = await setup();
     refuseMost(h);

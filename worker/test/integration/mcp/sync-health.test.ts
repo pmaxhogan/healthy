@@ -234,6 +234,42 @@ function brokenEngine(overrides: Partial<SyncEngine>): SyncEngine {
   };
 }
 
+describe("a health system whose clinical searches failed", () => {
+  it("is not healthy while coverage says a clinical type failed, streak or no streak", async () => {
+    const healthSystemId = await seedHealthSystem();
+    const db = repos();
+    // Refreshed just now, so nothing is `stale`.
+    const connection = await db.connections.getForHealthSystem(healthSystemId);
+    await db.connections.recordSync(connection?.id ?? "", "full");
+    // A read by id that failed, and a type the organisation does not offer: neither counts.
+    await db.fhirSyncState.record(healthSystemId, "Practitioner", {
+      ok: false,
+      errorCode: "upstream_error",
+    });
+    await db.fhirSyncState.record(healthSystemId, "Specimen", {
+      ok: false,
+      errorCode: "unsupported",
+    });
+    await db.fhirSyncState.record(healthSystemId, "Condition", { ok: true, errorCode: null });
+
+    const before = await items(await connect(), "list_health_systems");
+    expect(before[0]).toMatchObject({ healthy: true, problems: [] });
+
+    await db.fhirSyncState.record(healthSystemId, "Condition", {
+      ok: false,
+      errorCode: "upstream_unavailable",
+    });
+
+    const listed = await items(await connect(), "list_health_systems");
+    expect(listed[0]).toMatchObject({ healthy: false, problems: ["resource_sync_failed"] });
+    const status = await items(await connect(), "get_sync_status");
+    expect(status.find((row) => row.kind === "health_system")).toMatchObject({
+      healthy: false,
+      problems: ["resource_sync_failed"],
+    });
+  });
+});
+
 describe("a runner that does not answer", () => {
   it("leaves running unknown, warns, and still returns the alerts and the resource rows", async () => {
     const healthSystemId = await seedHealthSystem();

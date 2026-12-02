@@ -60,7 +60,12 @@ a search URL -- the parameters carry the patient id -- and never a resource.
 import { makeRepos } from "../db/index.ts";
 import { getAllSettings, setSyncBackoff } from "../db/settings.ts";
 import { EPIC_DOCUMENT_CAP } from "../fhir/operation-outcome.ts";
-import { SEARCH_REGISTRY, filterSupported, withoutCategoryScope } from "../fhir/search-registry.ts";
+import {
+  CLINICAL_SEARCH_TYPES,
+  SEARCH_REGISTRY,
+  filterSupported,
+  withoutCategoryScope,
+} from "../fhir/search-registry.ts";
 import { isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
 
@@ -323,8 +328,12 @@ async function noteRefreshOutcome(
 ): Promise<void> {
   try {
     const states = await repos.fhirSyncState.listByHealthSystem(healthSystemId);
+    // The clinical searches only: the types read by id (Patient, Practitioner,
+    // Location, Organization, ...) are recorded ok on every pass, and counting
+    // them let a refresh whose every search failed tie the vote and pass.
     const attempted = states.filter(
       (state) =>
+        CLINICAL_SEARCH_TYPES.has(state.resourceType) &&
         state.lastFullAt !== null &&
         state.lastFullAt >= cycleStartedAt &&
         state.lastErrorCode !== UNSUPPORTED_ERROR_CODE &&

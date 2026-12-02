@@ -502,6 +502,11 @@ export interface FailingStreakEntry {
 export interface SyncHealth {
   alerts: OpenAlertEntry[];
   streaks: FailingStreakEntry[];
+  /**
+  The clinical search types whose last refresh pass failed, per health system:
+  what coverage reports as `failed` (an `unsupported` type is not here).
+  */
+  failedSearches: { healthSystemId: string; resourceType: string }[];
 }
 
 export interface ToolDeps {

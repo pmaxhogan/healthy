@@ -1787,7 +1787,7 @@ const HEALTH_SYSTEM_ROW = {
   healthy: ["boolean", "False when problems is not empty"],
   problems: [
     "string[]",
-    "needs_reauth, portal_needs_reauth, portal_not_signed_in, sync_failing, stale or last_sync_failed",
+    "needs_reauth, portal_needs_reauth, portal_not_signed_in, sync_failing, stale, last_sync_failed or resource_sync_failed",
   ],
 } as const;
 

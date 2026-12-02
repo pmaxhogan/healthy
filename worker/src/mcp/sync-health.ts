@@ -186,7 +186,8 @@ export type HealthProblem =
   | "portal_not_signed_in"
   | "sync_failing"
   | "stale"
-  | "last_sync_failed";
+  | "last_sync_failed"
+  | "resource_sync_failed";
 
 /**
 One health system's verdict: `healthy` and the `problems` that make it not. A
@@ -232,6 +233,11 @@ export function verdictOf(
     (portal?.lastErrorCode ?? null) !== null
   ) {
     problems.push("last_sync_failed");
+  }
+  // Whatever the streaks say: a health system whose coverage reports a clinical
+  // type `failed` is never called healthy.
+  if (health.failedSearches.some((entry) => entry.healthSystemId === healthSystem.id)) {
+    problems.push("resource_sync_failed");
   }
   return { healthy: problems.length === 0, problems };
 }

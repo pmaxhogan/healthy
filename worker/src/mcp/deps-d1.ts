@@ -20,6 +20,7 @@ import { blindHcRecordId, blinderFor } from "../db/blind.ts";
 import { reposFor } from "../db/index.ts";
 import { parseJsonColumn, healthSystemConfigSchema } from "../db/schemas.ts";
 import { getSetting, getTimezone } from "../db/settings.ts";
+import { CLINICAL_SEARCH_TYPES } from "../fhir/search-registry.ts";
 import {
   listOrigins,
   readDayRollups,
@@ -46,6 +47,7 @@ import {
   startCalendarSync,
   startFullRefresh,
 } from "../sync/index.ts";
+import { UNSUPPORTED_ERROR_CODE } from "../sync/sync-state-codes.ts";
 
 import { documentText } from "./binary.ts";
 import { REFERENCE_TYPES } from "./collect.ts";
@@ -332,8 +334,20 @@ async function loadMessageSync(repos: Repos): Promise<PortalMessageSyncEntry[]> 
 }
 
 async function loadSyncHealth(repos: Repos): Promise<SyncHealth> {
-  const [alerts, streaks] = await Promise.all([repos.alerts.listOpen(), repos.syncFailures.list()]);
+  const [alerts, streaks, states] = await Promise.all([
+    repos.alerts.listOpen(),
+    repos.syncFailures.list(),
+    repos.fhirSyncState.list(),
+  ]);
   return {
+    failedSearches: states
+      .filter(
+        (state) =>
+          CLINICAL_SEARCH_TYPES.has(state.resourceType) &&
+          !state.lastOk &&
+          state.lastErrorCode !== UNSUPPORTED_ERROR_CODE,
+      )
+      .map((state) => ({ healthSystemId: state.healthSystemId, resourceType: state.resourceType })),
     alerts: alerts.map((alert) => ({
       kind: alert.kind,
       subject: alert.subject,

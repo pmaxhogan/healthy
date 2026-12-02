@@ -262,6 +262,15 @@ export const SEARCH_REGISTRY: readonly RegistryEntry[] = [
   { resourceType: "Binary", mode: READ, epicApiName: "Binary.Read", uscdi: "v1", params: none },
 ];
 
+/**
+The clinical search types: what a refresh searches for. Only these say whether
+a refresh worked; a type read by id (Patient, the reference types) or a
+synthetic `_` row does not.
+*/
+export const CLINICAL_SEARCH_TYPES: ReadonlySet<string> = new Set(
+  SEARCH_REGISTRY.filter((entry) => entry.mode !== READ).map((entry) => entry.resourceType),
+);
+
 /** The resource types only ever fetched by id, for the reference resolver. */
 export const ON_DEMAND_READ_TYPES: readonly string[] = SEARCH_REGISTRY.filter(
   (entry) => entry.mode === READ && entry.resourceType !== "Patient",

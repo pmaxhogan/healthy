@@ -656,8 +656,12 @@ One call answers it, for a script that has no memory of the last one:
   `sync_failing` (an open `sync_failing` alert for the health system or its
   portal), `stale` (a connected health system whose last full refresh is older
   than `staleAfterHours`, or one that has none; or a signed-in portal not read
-  for six hours) and `last_sync_failed` (the connection's or the portal's last
-  attempt left an error code). A disabled health system is never unhealthy.
+  for six hours), `last_sync_failed` (the connection's or the portal's last
+  attempt left an error code) and `resource_sync_failed` (the last refresh pass
+  of at least one clinical search type failed: exactly the types `coverage`
+  and the `resource_sync` rows report as `failed`, so the verdict can never
+  say healthy while coverage says failed). A disabled health system is never
+  unhealthy.
   `any(.[]; .healthy == false)` is the whole check.
 - **`kind: "alert"`** rows, one per OPEN alert: `{alertKind, subject,
 healthSystem?, healthSystemId?, reasonCode, openedAt}`. `alertKind` is

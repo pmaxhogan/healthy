@@ -427,7 +427,7 @@ export interface FakeState {
   /** The Health Connect store. No phone is paired unless a test adds one. */
   hc: FakeHc;
   /** What is not healthy right now: open alerts and failing streaks. Nothing unless a test adds some. */
-  syncHealth: SyncHealth;
+  syncHealth: Omit<SyncHealth, "failedSearches"> & Partial<Pick<SyncHealth, "failedSearches">>;
   /** The Google Health store. Disconnected and empty unless a test fills it. */
   googleHealth: FakeGoogleHealth;
   /** The sync engine, as `sync_health_systems` sees it. Idle unless a test says. */
@@ -455,7 +455,7 @@ export interface FakeOverrides {
   document?: DocumentTextResult;
   hc?: FakeHc;
   googleHealth?: FakeGoogleHealth;
-  syncHealth?: SyncHealth;
+  syncHealth?: FakeState["syncHealth"];
 }
 
 /** The Google Health store as the tool reads it. */
@@ -522,7 +522,7 @@ export function fakeState(overrides: FakeOverrides = {}): FakeState {
     },
     documentRequests: [],
     hc: overrides.hc ?? emptyHc(),
-    syncHealth: overrides.syncHealth ?? { alerts: [], streaks: [] },
+    syncHealth: overrides.syncHealth ?? { alerts: [], streaks: [], failedSearches: [] },
     sync: emptySync(),
     now: NOW,
     audits: [],
@@ -603,7 +603,8 @@ export function fakeDeps(state: FakeState): ToolDeps {
     portalMessages: (healthSystemId) =>
       Promise.resolve(state.portalMessages.get(healthSystemId) ?? []),
     portalMessageSync: () => Promise.resolve(state.messageSync),
-    syncHealth: () => Promise.resolve(state.syncHealth),
+    // A test that sets only alerts and streaks has no failed searches.
+    syncHealth: () => Promise.resolve({ failedSearches: [], ...state.syncHealth }),
     portalReferrals: (healthSystemId) =>
       Promise.resolve(state.portalReferrals.get(healthSystemId) ?? []),
     portalOrders: (healthSystemId) => Promise.resolve(state.portalOrders.get(healthSystemId) ?? []),
