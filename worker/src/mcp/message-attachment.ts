@@ -10,9 +10,13 @@ talks to a portal. What comes back depends on what the file is:
    `convertDocument`, the same conversion `get_document_text` uses): the text;
  - an image a model can look at (PNG, JPEG, GIF, WebP): the item, plus the
    image itself as an MCP image content block;
- - anything else (a PDF, a TIFF scan): the item with the file's type and size
-   and a `note` saying the content cannot be shown -- never a base64 blob, which
-   a model would summarise confidently without having read.
+ - a TIFF scan (by its bytes, whatever type the portal said): one page rendered
+   to a PNG, as an image content block like the above, chosen with `page`
+   (`message-attachment-render.ts`);
+ - a PDF (by its bytes): its text layer, page by page, in `text`;
+ - anything else: the item with the file's type and size and a `note` saying the
+   content cannot be shown -- never a base64 blob, which a model would
+   summarise confidently without having read.
 
 The item goes through `respond()` like every other: a `Communication` resource
 rule removes it, and a field rule on `text` or `image` withholds that content
@@ -101,11 +105,21 @@ const NOTES: Readonly<Record<string, string>> = {
     "It will not be fetched again on its own; report this.",
 };
 
-/** The one item `get_message_attachment` answers with, and the image bytes to add if any. */
+/**
+The one item `get_message_attachment` answers with, and the image bytes to add if any.
+
+`candidate` is the file's bytes when it is stored and neither text nor a plain
+image: the caller may still be able to render it (a TIFF, a PDF), and the item
+carries the "cannot be shown" note until it does.
+*/
 export function attachmentItem(
   found: { message: TaggedItem; attachment: Json },
   bytes: Uint8Array | null,
-): { item: TaggedItem; image: { data: string; mimeType: string } | null } {
+): {
+  item: TaggedItem;
+  image: { data: string; mimeType: string } | null;
+  candidate: Uint8Array | null;
+} {
   const { message, attachment } = found;
   const status = own(attachment, "status");
   const type = mediaType(own(attachment, "contentType"));
@@ -122,26 +136,51 @@ export function attachmentItem(
   };
   if (status !== "stored") {
     const note = typeof status === "string" ? NOTES[status] : undefined;
-    return { item: { ...base, ...(note !== undefined && { note }) }, image: null };
+    return {
+      item: { ...base, ...(note !== undefined && { note }) },
+      image: null,
+      candidate: null,
+    };
   }
-  if (bytes === null) return { item: { ...base, note: NOTES.missing }, image: null };
+  if (bytes === null) {
+    return { item: { ...base, note: NOTES.missing }, image: null, candidate: null };
+  }
   if (isConvertible(type)) {
     const text = convertDocument(type, new TextDecoder().decode(bytes));
-    if (text !== null) return { item: { ...base, chars: text.length, text }, image: null };
+    if (text !== null) {
+      return { item: { ...base, chars: text.length, text }, image: null, candidate: null };
+    }
   }
   if (IMAGE_TYPES.has(type)) {
     return {
       item: { ...base, image: { contentType: type, returnedAs: "image content block" } },
       image: { data: bytesToBase64(bytes), mimeType: type },
+      candidate: null,
     };
   }
-  return { item: { ...base, note: NOTES.unreadable }, image: null };
+  return { item: { ...base, note: NOTES.unreadable }, image: null, candidate: bytes };
 }
 
 /**
-True when the policy releases the item's `image` for this caller -- the same
-judgement `respond()` makes on the item itself, made here because the image
-block travels beside the JSON rather than inside it.
+True when the policy releases the item's `field` for this caller -- the same
+judgement `respond()` makes on the item itself. The item must carry the field
+(an empty value will do): a rule can only remove what is there.
+*/
+export function fieldReleased(
+  tool: string,
+  rules: PolicyRules,
+  item: TaggedItem,
+  source: RawEntry | undefined,
+  field: string,
+): boolean {
+  const filtered = applyPolicy({ tool, items: [item], sources: [source], rules });
+  const [released] = filtered.items;
+  return !filtered.denied && isRecord(released) && Object.hasOwn(released, field);
+}
+
+/**
+True when the policy releases the item's `image` for this caller. Asked here
+because the image block travels beside the JSON rather than inside it.
 */
 export function imageReleased(
   tool: string,
@@ -149,7 +188,5 @@ export function imageReleased(
   item: TaggedItem,
   source: RawEntry | undefined,
 ): boolean {
-  const filtered = applyPolicy({ tool, items: [item], sources: [source], rules });
-  const [released] = filtered.items;
-  return !filtered.denied && isRecord(released) && Object.hasOwn(released, "image");
+  return fieldReleased(tool, rules, item, source, "image");
 }

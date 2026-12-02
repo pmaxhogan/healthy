@@ -845,6 +845,22 @@ history in CI.
   letter's clinician is structured and withheld by the name rules, while an
   order's `instructions` and `comments`, a referral's service descriptions and
   `statusText`, and a document's `title` are prose.
+- Document content now leaves the Worker in two more forms, under the policy's
+  existing fields and nothing new: a PDF's text layer (`get_document_text` on a
+  PDF Binary, and `get_message_attachment` on a stored PDF) is returned as `text`,
+  free prose like any note, hidden by hiding `text` (the PDF is not even read for
+  a caller whose policy withholds it); and one page of a stored TIFF scan
+  (`get_message_attachment`) is rendered to a PNG and returned as an image content
+  block, released only when the item's `image` is, exactly as a stored PNG is
+  (the page is not rendered otherwise). A scan is pixels: the policy cannot find
+  or scrub a name printed on it, so the only controls are hiding `image` (or the
+  tool, or `Communication`). No file's bytes are stored for this:
+  `get_message_attachment` reads the sealed attachment the portal pass already
+  stored, and `get_document_text` caches only the extracted text, sealed, for
+  thirty days like any note. The PDF reader
+  and the TIFF decoder run in the Worker on bytes already stored or fetched, make
+  no request, and are loaded only for the call that needs them. Logs carry codes
+  and counts, never extracted text or a library's message.
 - A secure message two portals show is recognised as one only by identical
   content (instant, author role, text). A copy of a denied health system's
   message is dropped only when that system's own copy is stored, as with visits;

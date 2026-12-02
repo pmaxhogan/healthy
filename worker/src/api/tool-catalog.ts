@@ -118,7 +118,7 @@ export const TOOL_CATALOG: readonly McpToolInfoDto[] = [
   },
   {
     name: "get_document_text",
-    description: "The text of one clinical note, fetched on demand and cached.",
+    description: "The text of one clinical note or PDF, fetched on demand and cached.",
     resourceTypes: ["DocumentReference", "Binary"],
   },
   {
@@ -133,7 +133,8 @@ export const TOOL_CATALOG: readonly McpToolInfoDto[] = [
   },
   {
     name: "get_message_attachment",
-    description: "One secure message's attached file, as the portal pass stored it.",
+    description:
+      "One secure message's attached file as the portal pass stored it: text, an image, a TIFF page as an image, or a PDF's text.",
     resourceTypes: ["Communication"],
   },
   {

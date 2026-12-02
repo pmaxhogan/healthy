@@ -16,31 +16,40 @@ under the synthetic resource type `_binary_text`. A second read of the same note
 costs nothing, and the cap is reported as its own code so a caller knows to try
 tomorrow rather than to retry now.
 
-The text conversion itself is in `document-text.ts`, which is pure.
+The text conversion itself is in `document-text.ts`, which is pure; a PDF's text
+layer is read by `document-pdf.ts`, which loads the PDF reader only for a PDF.
+A PDF is cached like any other note: its text (every page behind a marker line)
+and a small summary per page, under the same key and for the same thirty days.
+The PDF's bytes are never cached, here or anywhere else.
 */
 
 import { isAppError } from "../lib/errors.ts";
 import { getFhirClientFor } from "../sync/index.ts";
 
 import { BINARY_TEXT_TTL_MS, BINARY_TEXT_TYPE } from "./deps.ts";
+import { readPdfText } from "./document-pdf.ts";
 import {
   attachmentForBinary,
   binaryIdFromUrl,
   convertDocument,
+  decodeBase64Bytes,
   decodeBase64Utf8,
   isDiagnosticReport,
   isDocumentReference,
+  isPdfType,
   parseDocumentTextId,
   pickAttachment,
   presentedFormForBinary,
 } from "./document-text.ts";
+import { renderToolCode } from "./render-errors.ts";
 
 import type { Ctx } from "../db/client.ts";
 import type { Repos } from "../db/index.ts";
 import type { FhirClient } from "../ehr/epic/fhir-client.ts";
 import type { Logger } from "../lib/log.ts";
-import type { DocumentTextResult } from "./deps.ts";
-import type { DocumentAttachment } from "./document-text.ts";
+import type { DocumentTextFailure, DocumentTextResult } from "./deps.ts";
+import type { DocumentAttachment, PdfDocumentText } from "./document-text.ts";
+import type { RenderToolCode } from "./render-errors.ts";
 import type * as fhir4 from "fhir/r4";
 
 /** Epic's "daily document query cap reached" code. */
@@ -228,16 +237,25 @@ function isDocumentCap(error: unknown): boolean {
   return Array.isArray(codes) && codes.includes(DOCUMENT_CAP_CODE);
 }
 
-/** The cached plain text for one attachment, if it is still live. */
+/** What a cached read of one attachment holds: the text, and a PDF's page summary. */
+type CachedText = { text: string } & Partial<Omit<PdfDocumentText, "text">>;
+
+/** The cached text for one attachment, if it is still live. */
 async function cachedText(
   deps: BinaryTextDeps,
   healthSystemId: string,
   key: string,
-): Promise<string | null> {
+): Promise<CachedText | null> {
   const row = await deps.repos.fhirCache.get(healthSystemId, BINARY_TEXT_TYPE, key);
   if (row === null) return null;
-  const { text } = row.resource as { text?: unknown };
-  return typeof text === "string" ? text : null;
+  const { text, pageCount, pages, code } = row.resource as Partial<CachedText>;
+  if (typeof text !== "string") return null;
+  return {
+    text,
+    ...(typeof pageCount === "number" && { pageCount }),
+    ...(Array.isArray(pages) && { pages }),
+    ...((code === "encrypted" || code === "no_text_layer") && { code }),
+  };
 }
 
 /** Read the Binary behind an attachment, mapping every failure to a reason. */
@@ -301,7 +319,7 @@ export async function documentText(
       documentId,
       ...source,
       contentType: attachment.contentType,
-      text: fromCache,
+      ...fromCache,
       cached: true,
     };
   }
@@ -320,6 +338,73 @@ export async function documentText(
     contentType = fetched.binary.contentType;
   }
 
+  const read = await readBody(deps, healthSystemId, contentType, encoded);
+  if (!read.ok) return read;
+  const { text, ...pdf } = read.body;
+
+  // The organisation's daily quota is already spent by here, so a cache that
+  // cannot take the row (a PDF's text can be large) costs the caller the next
+  // read's free ride, never this answer.
+  try {
+    await deps.repos.fhirCache.upsertMany(
+      healthSystemId,
+      [{ resourceType: BINARY_TEXT_TYPE, id: cacheKey, text, ...pdf, contentType, documentId }],
+      BINARY_TEXT_TTL_MS,
+    );
+  } catch {
+    deps.log.warn("mcp.document_cache_failed", { healthSystemId });
+  }
+
+  return { ok: true, documentId, ...source, contentType, text, ...pdf, cached: false };
+}
+
+/** A render failure code as the reason `get_document_text` answers with. */
+function failureOfRender(code: RenderToolCode): DocumentTextFailure {
+  switch (code) {
+    case "document_unsupported_format": {
+      return "unsupported";
+    }
+    case "document_corrupt": {
+      return "corrupt";
+    }
+    case "document_too_large": {
+      return "too_large";
+    }
+    default: {
+      return "render_failed";
+    }
+  }
+}
+
+/**
+A fetched body as text: a PDF through the PDF reader, anything else through
+`convertDocument`. Every failure is a `DocumentTextResult` reason, never a throw.
+*/
+async function readBody(
+  deps: BinaryTextDeps,
+  healthSystemId: string,
+  contentType: string,
+  encoded: string,
+): Promise<
+  | { ok: true; body: { text: string } & Partial<Omit<PdfDocumentText, "text">> }
+  | { ok: false; reason: DocumentTextFailure }
+> {
+  if (isPdfType(contentType)) {
+    let bytes: Uint8Array;
+    try {
+      bytes = decodeBase64Bytes(encoded);
+    } catch {
+      return { ok: false, reason: "unsupported" };
+    }
+    try {
+      return { ok: true, body: await readPdfText(bytes) };
+    } catch (error) {
+      const code = renderToolCode(error);
+      deps.log.warn("mcp.document_render_failed", { healthSystemId, code });
+      return { ok: false, reason: failureOfRender(code) };
+    }
+  }
+
   let text: string | null;
   try {
     text = convertDocument(contentType, decodeBase64Utf8(encoded));
@@ -328,13 +413,5 @@ export async function documentText(
     // is reported as unsupported rather than as an upstream failure.
     return { ok: false, reason: "unsupported" };
   }
-  if (text === null) return { ok: false, reason: "unsupported" };
-
-  await deps.repos.fhirCache.upsertMany(
-    healthSystemId,
-    [{ resourceType: BINARY_TEXT_TYPE, id: cacheKey, text, contentType, documentId }],
-    BINARY_TEXT_TTL_MS,
-  );
-
-  return { ok: true, documentId, ...source, contentType, text, cached: false };
+  return text === null ? { ok: false, reason: "unsupported" } : { ok: true, body: { text } };
 }

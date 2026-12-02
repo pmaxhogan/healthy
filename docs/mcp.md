@@ -826,9 +826,23 @@ report's `presentedForm` (type, title and the Binary to fetch), which
 `get_document_text` and it answers with the text, `source: "DiagnosticReport"` and
 the report's id as `id`; a document found through a `DocumentReference` answers
 `source: "DocumentReference"`, as before, and wins when both name the same Binary.
-Only the text formats `get_document_text` already converts (HTML, RTF, plain text)
-are read: a report's PDF is refused as `unsupported_document` before any fetch is
-spent on it. The owner's policy applies: a `DiagnosticReport` resource rule, or a
+`get_document_text` reads the text formats it always did (HTML, RTF, plain text)
+**and now a PDF's text layer**: a document or report whose attachment is
+`application/pdf` is fetched like any other (one metered request, cached for thirty
+days), and its answer carries `pageCount`, `pages` and the text of every page in
+`text`, each behind a `--- page N of M ---` line. `pages` is one entry per page,
+`{page, chars, hasText}`, and a page with no text layer (a scan wrapped in a PDF)
+has `hasText: false` and `code: "no_text_layer"`; when no page has text the item's
+`code` is `no_text_layer` and `text` is empty, and a password-protected PDF answers
+`code: "encrypted"` with no text. None of these is an error. The words are in the
+one `text` field (not repeated per page), so a rule that hides `text` withholds a
+PDF exactly as it withholds a note. A document that offers both a text format and a
+PDF is still read as the text format, so no request is spent on the PDF. A PDF the
+reader cannot open (including bytes that are not a PDF at all) is
+`document_corrupt`, or `document_render_failed` when the fault is the reader's;
+nothing is cached for it. The PDF's bytes are never cached. Any other type (a TIFF
+or an image, for instance) is still refused as `unsupported_document` before any
+fetch is spent on it. The owner's policy applies: a `DiagnosticReport` resource rule, or a
 field rule on `presentedForm` anywhere, stops a report's Binary being reached
 (`not_found`), so a body is never reachable through a report that is withheld.
 
@@ -993,10 +1007,37 @@ that ends mid-pass leaves the rest for the next run.
   HTML, RTF, converted exactly as `get_document_text` converts them) as `text`;
   an image a model can view (PNG, JPEG, GIF, WebP) as an MCP image content
   block beside the JSON, only when the policy releases the item's `image`
-  field; anything else (a PDF, a TIFF scan) as its type and size with a `note`,
-  never as base64. It reads storage only; it never talks to a portal. A conversation whose messages come from
-  two health systems' portals (one has a reply the other has not listed yet) is
-  one item per health system, in both tools.
+  field; **a TIFF scan, one page at a time, as a PNG image content block** in
+  the same way (the page is rendered only when the policy releases `image`);
+  **a PDF as its text layer**; anything else as its type and size with a
+  `note`, never as base64. A PDF or TIFF is told by its bytes, whatever type the
+  portal reported. It reads storage only; it never talks to a portal.
+  - Arguments beyond `attachmentId`: `page` (TIFF, 1-based, default 1) and
+    `maxEdge` (TIFF, the longest side in pixels, 16 to 8192, default 1600; a
+    smaller page is never enlarged) choose and size the page; `pages` (PDF, a list
+    of 1-based page numbers, default every page) limits the text. An argument
+    that does not apply to the file comes back as an `argument_ignored:<name>`
+    warning. A page past the end is an `invalid_page` error whose `detail` names
+    the page count; page through a scan by calling again with the next `page`.
+  - A TIFF answer adds `pageCount`, `page`, `width`, `height` and `rendered:
+"png"` to the item, and the image block follows it. A PDF answer adds
+    `pageCount`, `chars`, `pages` (`{page, chars, hasText}`, with `code:
+"no_text_layer"` on a page with no text) and `text` (every page asked for,
+    each behind a `--- page N of M ---` line). `code: "encrypted"` (no text) and
+    `code: "no_text_layer"` (no page has text) also appear on the item with a
+    `note`. A rule that hides `text` withholds a PDF's words without reading
+    the file, and one that hides `image` withholds a TIFF page without rendering
+    it. Rendering CPU is the only cost; nothing is cached or stored.
+  - A file the reader cannot decode keeps its metadata and gets a `code`
+    (`document_corrupt`, `document_unsupported_format`, `document_too_large`,
+    `document_render_failed`), a fixed `note` and the same code as a warning.
+    Logs carry the code and the tool name, never a byte of the file.
+    The TIFF decoder reads strips (none, PackBits, LZW, Deflate, CCITT Group 3 and
+  4. and refuses tiles, planar data, CMYK, JPEG-in-TIFF and BigTIFF; the PDF
+     reader reads a text layer only (a scan inside a PDF has none, and cannot be
+     shown as an image here). A conversation whose messages come from
+     two health systems' portals (one has a reply the other has not listed yet) is
+     one item per health system, in both tools.
 - **One message, one item, across organisations.** Each portal also shows the
   conversations of the other organisations the chart is linked to, so one
   message can be stored twice. Two copies are one message only when they carry

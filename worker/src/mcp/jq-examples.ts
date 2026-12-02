@@ -97,7 +97,11 @@ export const JQ_EXAMPLES = {
     '.[] | select(.date >= "2026-01-01") | {id, type, date}',
     '.[] | select(.type | test("progress"; "i")) | {id, date, author}',
   ],
-  get_document_text: [".[] | {id, chars}", '.[] | .text | test("follow"; "i")'],
+  get_document_text: [
+    ".[] | {id, chars}",
+    '.[] | .text | test("follow"; "i")',
+    ".[] | {id, pageCount, pages, code}",
+  ],
   get_messages: [
     ".[] | {threadId, subject, lastMessageAt, messageCount, preview: .lastMessage.preview}",
     '.[] | select(.lastMessage.from.role == "practitioner") | {threadId, subject, lastMessageAt}',
@@ -108,7 +112,10 @@ export const JQ_EXAMPLES = {
     '.[] | .messages[] | select(.body | test("refill"; "i")) | {id, sent, body}',
     ".[] | .messages[] | .attachments[] | {id, name, status, contentType}",
   ],
-  get_message_attachment: [".[] | {name, contentType, size, status, note}"],
+  get_message_attachment: [
+    ".[] | {name, contentType, size, status, note}",
+    ".[] | {name, pageCount, page, width, height, chars, code}",
+  ],
   get_care_team: [".[] | {name, status, participants}", ".[] | .participants[] | {name, role}"],
   get_care_plans: ['.[] | select(.status == "active") | {title, period, activities}'],
   get_goals: [".[] | {description, lifecycleStatus, achievementStatus, targets, startDate}"],

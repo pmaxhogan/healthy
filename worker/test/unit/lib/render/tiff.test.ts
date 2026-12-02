@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { renderTiffPage, tiffPageCount } from "../../../../src/lib/render/index.ts";
-import { DEFAULT_MAX_EDGE } from "../../../../src/lib/render/tiff/decode.ts";
+import { DEFAULT_MAX_EDGE } from "../../../../src/lib/render/limits.ts";
 
 import { decodePng } from "./png-reader.ts";
 import {

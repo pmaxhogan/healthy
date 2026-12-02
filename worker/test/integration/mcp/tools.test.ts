@@ -16,11 +16,17 @@ import { makeCtx } from "../../../src/db/client.ts";
 import { makeRepos } from "../../../src/db/index.ts";
 import { setSetting } from "../../../src/db/settings.ts";
 import { parseUpcoming } from "../../../src/ehr/mychart/visits.ts";
+import { base64ToBytes, bytesToBase64 } from "../../../src/lib/base64.ts";
 import { makeToolDeps } from "../../../src/mcp/deps-d1.ts";
 import { registerTools } from "../../../src/mcp/tools/index.ts";
+import { ENCRYPTED_USER } from "../../unit/lib/render/inline-fixtures.ts";
+import { writePdf } from "../../unit/lib/render/pdf-writer.ts";
+import { decodePng } from "../../unit/lib/render/png-reader.ts";
+import { grayPattern, writeTiff } from "../../unit/lib/render/tiff-writer.ts";
 import { resetDb } from "../db/helpers.ts";
 
 import type { Repos } from "../../../src/db/index.ts";
+import type { CacheableResource } from "../../../src/db/repos/fhir-cache.ts";
 import type { Env } from "../../../src/env.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
@@ -110,8 +116,8 @@ const CROSS_HEALTH_SYSTEM_NOTE = {
 
 /**
 A DiagnosticReport whose `presentedForm` names two Binaries: an HTML letter, whose
-text is pre-seeded below like the notes' are, and a PDF, which is refused before
-any fetch. It also names `bin-remote`, which a DocumentReference names too.
+text is pre-seeded below like the notes' are, and a TIFF scan, which is refused
+before any fetch. It also names `bin-remote`, which a DocumentReference names too.
 */
 const REPORT_WITH_LETTER = {
   resourceType: "DiagnosticReport",
@@ -121,10 +127,39 @@ const REPORT_WITH_LETTER = {
   effectiveDateTime: "2026-04-05T00:00:00Z",
   presentedForm: [
     { contentType: "text/html", url: "Binary/bin-letter", title: "Results letter" },
-    { contentType: "application/pdf", url: "Binary/bin-letter-pdf" },
+    { contentType: "image/tiff", url: "Binary/bin-letter-scan" },
     { contentType: "text/html", url: "Binary/bin-remote" },
   ],
 };
+
+/** A DocumentReference whose one attachment is this PDF, inline. */
+function inlinePdfNote(id: string, pdf: Uint8Array): CacheableResource {
+  return {
+    resourceType: "DocumentReference",
+    id,
+    status: "current",
+    date: "2026-04-06T00:00:00Z",
+    type: { text: "Scanned letter" },
+    content: [{ attachment: { contentType: "application/pdf", data: bytesToBase64(pdf) } }],
+  };
+}
+
+/** The PDF notes: two pages and a page with no text layer, no text at all, encrypted, damaged. */
+async function pdfNotes(): Promise<CacheableResource[]> {
+  return [
+    inlinePdfNote(
+      "doc-pdf",
+      await writePdf([
+        { lines: ["Invented first page"] },
+        { lines: ["Invented second page"], flate: true },
+        { lines: [] },
+      ]),
+    ),
+    inlinePdfNote("doc-pdf-blank", await writePdf([{ lines: [] }])),
+    inlinePdfNote("doc-pdf-encrypted", base64ToBytes(ENCRYPTED_USER)),
+    inlinePdfNote("doc-pdf-corrupt", new TextEncoder().encode("%PDF-1.4 not really")),
+  ];
+}
 
 interface Seeded {
   healthSystemA: string;
@@ -182,6 +217,7 @@ async function seed(): Promise<Seeded> {
       REMOTE_NOTE,
       MULTI_ATTACHMENT_NOTE,
       REPORT_WITH_LETTER,
+      ...(await pdfNotes()),
     ],
     8 * day,
   );
@@ -271,6 +307,11 @@ async function connect(): Promise<Client> {
   const client = new Client({ name: "test-client", version: "test" });
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
   return client;
+}
+
+/** `get_document_text` for one document of health system A. */
+function readNote(id: string): Promise<Answer> {
+  return call(world.client, "get_document_text", { healthSystem: world.seeded.healthSystemA, id });
 }
 
 /** The envelope, when the answer carried one rather than a schema complaint. */
@@ -1088,10 +1129,10 @@ describe("get_document_text", () => {
       expect(answer.items[0]).toMatchObject({ id: "doc-remote", source: "DocumentReference" });
     });
 
-    it("refuses a report's PDF before spending a fetch on it", async () => {
+    it("refuses a report's TIFF scan before spending a fetch on it", async () => {
       const answer = await call(world.client, "get_document_text", {
         healthSystem: world.seeded.healthSystemA,
-        id: "Binary/bin-letter-pdf",
+        id: "Binary/bin-letter-scan",
       });
 
       expect(answer.error).toBe("unsupported_document");
@@ -1118,6 +1159,76 @@ describe("get_document_text", () => {
       });
 
       expect(answer.error).toBe("not_found");
+    });
+
+    describe("a PDF attachment", () => {
+      it("reads its text page by page, caches it, and answers the second read from the cache", async () => {
+        const first = await readNote("doc-pdf");
+        const second = await readNote("doc-pdf");
+
+        const expected = {
+          contentType: "application/pdf",
+          pageCount: 3,
+          pages: [
+            { page: 1, chars: 19, hasText: true },
+            { page: 2, chars: 20, hasText: true },
+            { page: 3, chars: 0, hasText: false, code: "no_text_layer" },
+          ],
+          text:
+            "--- page 1 of 3 ---\nInvented first page\n\n--- page 2 of 3 ---\n" +
+            "Invented second page\n\n--- page 3 of 3 ---\n",
+        };
+        expect(first.items[0]).toMatchObject({ ...expected, cached: false });
+        expect(second.items[0]).toMatchObject({ ...expected, cached: true });
+        expect(first.items[0]).not.toHaveProperty("code");
+        // The text is cached; the PDF's bytes are not, and neither is an unsealed word of it.
+        const rows = await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM fhir_cache WHERE resource_type = ?",
+        )
+          .bind("_binary_text")
+          .first<{ n: number }>();
+        expect(rows?.n).toBeGreaterThan(0);
+      });
+
+      it("answers a PDF with no text layer with its code, and caches that too", async () => {
+        const first = await readNote("doc-pdf-blank");
+        const second = await readNote("doc-pdf-blank");
+
+        expect(first.isError).toBe(false);
+        expect(first.items[0]).toMatchObject({
+          code: "no_text_layer",
+          chars: 0,
+          text: "",
+          pageCount: 1,
+          cached: false,
+        });
+        expect(second.items[0]).toMatchObject({ code: "no_text_layer", cached: true });
+      });
+
+      it("answers an encrypted PDF with its code and no text", async () => {
+        const answer = await readNote("doc-pdf-encrypted");
+
+        expect(answer.isError).toBe(false);
+        expect(answer.items[0]).toMatchObject({ code: "encrypted", chars: 0, text: "" });
+      });
+
+      it("answers a damaged PDF with document_corrupt and caches nothing for it", async () => {
+        const answer = await readNote("doc-pdf-corrupt");
+        const again = await readNote("doc-pdf-corrupt");
+
+        expect(answer.error).toBe("document_corrupt");
+        expect(again.error).toBe("document_corrupt");
+        expect(answer.text).not.toContain("not really");
+      });
+
+      it("is withheld by the owner's rule on text like any note", async () => {
+        await repos().mcpPolicy.add("field", "DocumentReference.text");
+
+        const answer = await readNote("doc-pdf");
+
+        expect(answer.text).not.toContain("Invented first page");
+        expect(answer.items[0]).not.toHaveProperty("text");
+      });
     });
 
     it("answers not_found for an unknown Binary, with a detail pointing back at get_documents", async () => {
@@ -1267,6 +1378,114 @@ describe("portal messages through the MCP", () => {
     })) as { content: { type: string; data?: string }[] };
     expect(result.content.map((block) => block.type)).toStrictEqual(["text", "image"]);
     expect(result.content[1]?.data).toBe("iVBORwcH");
+  });
+
+  /** Store `bytes` as the one attachment of one message of health system A, and find its id. */
+  async function storeAttachment(contentType: string, bytes: Uint8Array): Promise<string> {
+    const db = repos();
+    const report = await db.portalMessages.record(
+      world.seeded.healthSystemA,
+      [
+        {
+          ...thread(false),
+          messages: [
+            {
+              ...shared,
+              unread: false,
+              attachments: [
+                {
+                  name: "invented-scan",
+                  extension: "TIF",
+                  handle: { dcsId: "WP-scan", fileExtension: "TIF", organizationId: "" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      { complete: true },
+    );
+    await db.portalMessageAttachments.store(
+      world.seeded.healthSystemA,
+      report.attachments[0]?.key ?? "",
+      { name: "invented-scan", extension: "TIF", contentType },
+      bytes,
+    );
+    const list = await call(world.client, "get_messages");
+    const detail = await call(world.client, "get_message_thread", {
+      threadId: String(list.items[0]?.threadId),
+    });
+    const messages = (detail.items[0]?.messages ?? []) as { attachments: { id: string }[] }[];
+    return String(messages[0]?.attachments[0]?.id);
+  }
+
+  it("returns page 2 of a stored multi-page TIFF as a PNG image block, after a real seal", async () => {
+    const page = (width: number, height: number) => ({
+      width,
+      height,
+      data: grayPattern(width, height),
+      photometric: 1,
+      samplesPerPixel: 1,
+      bitsPerSample: 8,
+      compression: "lzw" as const,
+    });
+    const tiff = await writeTiff([page(40, 30), page(60, 20), page(20, 50)]);
+    const attachmentId = await storeAttachment("image/tiff", tiff);
+
+    const result = (await world.client.callTool({
+      name: "get_message_attachment",
+      arguments: { attachmentId, page: 2 },
+    })) as { content: { type: string; text?: string; data?: string; mimeType?: string }[] };
+
+    expect(result.content.map((block) => block.type)).toStrictEqual(["text", "image"]);
+    const item = (
+      JSON.parse(result.content[0]?.text ?? "{}") as { items: Record<string, unknown>[] }
+    ).items[0];
+    expect(item).toMatchObject({
+      status: "stored",
+      contentType: "image/tiff",
+      pageCount: 3,
+      page: 2,
+      width: 60,
+      height: 20,
+      rendered: "png",
+    });
+    expect(result.content[1]?.mimeType).toBe("image/png");
+    const png = await decodePng(base64ToBytes(result.content[1]?.data ?? ""));
+    expect([png.width, png.height]).toStrictEqual([60, 20]);
+    expect(png.pixels).toStrictEqual(grayPattern(60, 20));
+
+    const past = await call(world.client, "get_message_attachment", { attachmentId, page: 9 });
+    expect(past.error).toBe("invalid_page");
+    expect(past.text).toContain("3-page");
+  });
+
+  it("returns a stored PDF's text page by page, and only the pages asked for", async () => {
+    const pdf = await writePdf([
+      { lines: ["Invented first page"] },
+      { lines: ["Invented second page"], flate: true },
+    ]);
+    const attachmentId = await storeAttachment("application/pdf", pdf);
+
+    const all = await call(world.client, "get_message_attachment", { attachmentId });
+    const second = await call(world.client, "get_message_attachment", {
+      attachmentId,
+      pages: [2],
+    });
+
+    expect(all.items[0]).toMatchObject({
+      contentType: "application/pdf",
+      pageCount: 2,
+      pages: [
+        { page: 1, chars: 19, hasText: true },
+        { page: 2, chars: 20, hasText: true },
+      ],
+      text: "--- page 1 of 2 ---\nInvented first page\n\n--- page 2 of 2 ---\nInvented second page",
+    });
+    expect(second.items[0]).toMatchObject({
+      pageCount: 2,
+      text: "--- page 2 of 2 ---\nInvented second page",
+    });
   });
 
   it("withholds clinicians' names on the owner's field rule, and every message on a resource rule", async () => {

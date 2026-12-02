@@ -10,18 +10,65 @@ is ordinary string and structure matching over data the caller already has --
 only the two cache/repo lookups that use the result belong in `binary.ts`.
 
 Deliberately narrow. `text/plain` passes through, HTML and RTF are flattened,
-and everything else is refused. Handing a model the base64 of a PDF does not
-produce a summary of the PDF; it produces a confident summary of nothing.
+a PDF's text layer is read page by page (`document-pdf.ts`, which is where the
+PDF reader is loaded), and everything else is refused. Handing a model the
+base64 of a TIFF does not produce a summary of the TIFF; it produces a
+confident summary of nothing.
 */
 
 import type * as fhir4 from "fhir/r4";
 
-/** Decode base64 (standard or url-safe, whitespace tolerated) as UTF-8 text. */
-export function decodeBase64Utf8(data: string): string {
+/** Decode base64 (standard or url-safe, whitespace tolerated) into bytes. */
+export function decodeBase64Bytes(data: string): Uint8Array {
   const normalised = data.replaceAll(/\s+/gu, "").replaceAll("-", "+").replaceAll("_", "/");
   const binary = atob(normalised);
-  const bytes = Uint8Array.from(binary, (character) => character.codePointAt(0) ?? 0);
-  return new TextDecoder().decode(bytes);
+  return Uint8Array.from(binary, (character) => character.codePointAt(0) ?? 0);
+}
+
+/** Decode base64 (standard or url-safe, whitespace tolerated) as UTF-8 text. */
+export function decodeBase64Utf8(data: string): string {
+  return new TextDecoder().decode(decodeBase64Bytes(data));
+}
+
+/** One page of a PDF's text, as the tools report it (the text itself is in the item's `text`). */
+export interface PdfPageSummary {
+  /** 1-based page number. */
+  page: number;
+  /** Characters of text on the page. */
+  chars: number;
+  hasText: boolean;
+  /** Why `hasText` is false. */
+  code?: "no_text_layer";
+}
+
+/** A PDF read for a tool: `text` has every page it was asked for, behind a marker line each. */
+export interface PdfDocumentText {
+  /** Pages in the document; absent when it could not be opened (encrypted). */
+  pageCount?: number;
+  pages: PdfPageSummary[];
+  text: string;
+  /** `encrypted`: nothing could be read. `no_text_layer`: no page that was read has text. */
+  code?: "encrypted" | "no_text_layer";
+}
+
+/** The line that starts each page's text: no form feed, no character a document could fake by accident. */
+export function pdfPageMarker(page: number, pageCount: number): string {
+  return `--- page ${String(page)} of ${String(pageCount)} ---`;
+}
+
+/** True for the PDF media types. */
+export function isPdfType(contentType: string): boolean {
+  const type = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return type === "application/pdf" || type === "application/x-pdf";
+}
+
+/**
+True when `get_document_text` can read this media type: what `convertDocument`
+converts, and a PDF. `isConvertible` alone stays the text formats, because
+`get_message_attachment` asks it whether bytes can be decoded as text.
+*/
+export function isReadableType(contentType: string): boolean {
+  return isConvertible(contentType) || isPdfType(contentType);
 }
 
 const DOCUMENT_REFERENCE_PREFIX = "DocumentReference/";
@@ -89,31 +136,38 @@ export function isDocumentReference(value: unknown): value is fhir4.DocumentRefe
   );
 }
 
-/** The first attachment that could plausibly become text. */
+/**
+The first attachment that could plausibly become text: a text format first, in
+document order, and only when there is none a PDF. A note that carries both an
+HTML body and a PDF rendering of it is read as the HTML it always was, and no
+metered request is spent on the PDF.
+*/
 export function pickAttachment(document: fhir4.DocumentReference): DocumentAttachment | null {
-  for (const content of document.content) {
-    const { attachment } = content;
-    const contentType = attachment.contentType ?? "";
-    if (!isConvertible(contentType)) continue;
-    const binaryId = binaryIdFromUrl(attachment.url);
-    if (binaryId === undefined && attachment.data === undefined) continue;
-    return {
-      contentType,
-      ...(attachment.data !== undefined && { data: attachment.data }),
-      ...(binaryId !== undefined && { binaryId }),
-    };
+  for (const accepts of [isConvertible, isPdfType]) {
+    for (const content of document.content) {
+      const { attachment } = content;
+      const contentType = attachment.contentType ?? "";
+      if (!accepts(contentType)) continue;
+      const binaryId = binaryIdFromUrl(attachment.url);
+      if (binaryId === undefined && attachment.data === undefined) continue;
+      return {
+        contentType,
+        ...(attachment.data !== undefined && { data: attachment.data }),
+        ...(binaryId !== undefined && { binaryId }),
+      };
+    }
   }
   return null;
 }
 
 /**
-The one attachment a Binary reference names, when it names a convertible one.
+The one attachment a Binary reference names, when it names a readable one.
 
 Unlike `pickAttachment`'s "first one that will do", a caller who named a
 specific Binary gets that attachment or nothing -- never a different one that
-happens to convert. Checking `isConvertible` here, before any Binary is
-fetched, is what keeps a request for a document's PDF attachment from spending
-a metered fetch only to be told `unsupported_document` afterwards: the
+happens to convert. Checking `isReadableType` here, before any Binary is
+fetched, is what keeps a request for a document's TIFF or image attachment from
+spending a metered fetch only to be told `unsupported_document` afterwards: the
 DocumentReference already says what the attachment's type is.
 */
 export function attachmentForBinary(
@@ -124,7 +178,7 @@ export function attachmentForBinary(
     const { attachment } = content;
     if (binaryIdFromUrl(attachment.url) !== binaryId) continue;
     const contentType = attachment.contentType ?? "";
-    return isConvertible(contentType) ? { contentType, binaryId } : null;
+    return isReadableType(contentType) ? { contentType, binaryId } : null;
   }
   return null;
 }
@@ -140,9 +194,10 @@ export function isDiagnosticReport(value: unknown): value is fhir4.DiagnosticRep
 
 /**
 The one `presentedForm` attachment of a DiagnosticReport that a Binary reference
-names, when it names a convertible one. The same rule as `attachmentForBinary`,
+names, when it names a readable one. The same rule as `attachmentForBinary`,
 and for the same reason: a caller who named a Binary gets that attachment or
-nothing, and a PDF is refused here before any metered fetch is spent on it.
+nothing, and a type this server cannot read is refused here before any metered
+fetch is spent on it.
 */
 export function presentedFormForBinary(
   report: fhir4.DiagnosticReport,
@@ -152,7 +207,7 @@ export function presentedFormForBinary(
   for (const attachment of forms) {
     if (binaryIdFromUrl(attachment.url) !== binaryId) continue;
     const contentType = attachment.contentType ?? "";
-    return isConvertible(contentType) ? { contentType, binaryId } : null;
+    return isReadableType(contentType) ? { contentType, binaryId } : null;
   }
   return null;
 }

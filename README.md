@@ -65,7 +65,8 @@ are largely in place; hardening and the first real deployment are ongoing.
   (`get_messages` lists conversations with a preview of the newest message;
   `get_message_thread` returns one conversation in full;
   `get_message_attachment` returns an attached file the pass fetched and
-  sealed), deduplicated across health systems, sealed at rest like everything
+  sealed: text, an image, a TIFF scan one page at a time as an image, or a PDF's
+  text), deduplicated across health systems, sealed at rest like everything
   else.
 - **Referrals, upcoming orders and portal documents.** The same pass reads
   the portal's referrals (`get_referrals`: status, valid dates, services),

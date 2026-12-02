@@ -32,6 +32,9 @@ const FAILURE_CODES: Record<DocumentTextFailure, ToolErrorCode> = {
   not_found: "not_found",
   unsupported: "unsupported_document",
   upstream: "upstream_error",
+  corrupt: "document_corrupt",
+  too_large: "document_too_large",
+  render_failed: "document_render_failed",
 };
 
 const DOCUMENT_TEXT_ARGS = z.strictObject({
@@ -92,7 +95,15 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
     {
       name: "get_document_text",
       description:
-        "The plain text of one clinical document, decoded from its attachment. " +
+        "The plain text of one clinical document, decoded from its attachment: HTML, " +
+        "RTF and plain text, and a PDF's text layer. A PDF's `text` has every page " +
+        "behind a `--- page N of M ---` line, and `pageCount` and `pages` (each " +
+        "`page`, `chars` and `hasText`) beside it; a page with no text layer (a scan " +
+        'wrapped in a PDF) has `hasText: false` and `code: "no_text_layer"`, and when ' +
+        "no page has text the item's `code` says so; a password-protected PDF has " +
+        '`code: "encrypted"` and no text. Any other type (an image, a TIFF) is ' +
+        "refused as unsupported_document, before a request is spent whenever the " +
+        "document's own record says what it is. " +
         "Also reads a Binary that a diagnostic report's `presentedForm` names (its " +
         "`url`, as get_diagnostic_reports gives it); the item's `source` says which " +
         "kind of record the `id` is. Cached for thirty days after the first read. Organisations cap how many " +
@@ -141,6 +152,9 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
             contentType: result.contentType,
             cached: result.cached,
             chars: result.text.length,
+            ...(result.pageCount !== undefined && { pageCount: result.pageCount }),
+            ...(result.pages !== undefined && { pages: result.pages }),
+            ...(result.code !== undefined && { code: result.code }),
             text: result.text,
           },
         ],

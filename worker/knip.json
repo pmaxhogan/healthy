@@ -1,11 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": [
-    "scripts/*.{ts,mjs}",
-    "test/**/*.test.ts",
-    "test/**/setup.ts",
-    "src/lib/render/index.ts"
-  ],
+  "entry": ["scripts/*.{ts,mjs}", "test/**/*.test.ts", "test/**/setup.ts"],
   "project": [
     "src/**/*.ts",
     "ui/**/*.{ts,vue}",

@@ -612,6 +612,12 @@ const DATATYPES: Readonly<Record<string, FieldSpecs>> = {
     contentType: ["string", "The image's type"],
     returnedAs: ["string", "Always image content block"],
   },
+  "N.PdfPage": {
+    page: ["integer", "The page number, from 1"],
+    chars: ["integer", "Length of the page's text"],
+    hasText: ["boolean", "False for a page with no text layer, such as a scan inside a PDF"],
+    code: ["string", "no_text_layer, when the page has no text"],
+  },
   "N.SyncCode": {
     code: "string",
     meaning: ["string", "What the code means"],
@@ -1572,7 +1578,16 @@ const DOCUMENT_TEXT = {
   contentType: "string",
   cached: ["boolean", "True when read from the thirty-day cache"],
   chars: ["integer", "Length of the text"],
-  text: ["string", "The document's full text"],
+  pageCount: ["integer", "A PDF's page count"],
+  pages: [
+    "N.PdfPage[]",
+    "A PDF's pages, each with the length of its text and whether it has any; the words are in text",
+  ],
+  code: ["string", "encrypted (a PDF that needs a password) or no_text_layer (no page has text)"],
+  text: [
+    "string",
+    "The document's full text; a PDF's has each page behind a line saying which page it is",
+  ],
 } as const;
 
 /**
@@ -1667,10 +1682,26 @@ const MESSAGE_ATTACHMENT = {
   contentType: ["string", "The stored file's content type"],
   size: ["integer", "The stored file's size in bytes"],
   chars: ["integer", "Length of the text"],
-  text: ["string", "A text file's full text"],
+  text: [
+    "string",
+    "A text file's full text, or a PDF's: each page behind a line saying which page it is",
+  ],
+  pageCount: ["integer", "Pages in a TIFF or PDF"],
+  page: ["integer", "The TIFF page the image shows, from 1"],
+  width: ["integer", "The rendered page's width in pixels"],
+  height: ["integer", "The rendered page's height in pixels"],
+  rendered: ["string", "How a TIFF page was returned: png"],
+  pages: [
+    "N.PdfPage[]",
+    "A PDF's pages that were read, each with the length of its text and whether it has any; the words are in text",
+  ],
+  code: [
+    "string",
+    "Why content could not be read: encrypted, no_text_layer, document_corrupt, document_unsupported_format, document_too_large or document_render_failed",
+  ],
   image: [
     "N.AttachmentImage",
-    "An image, returned beside the item as an image content block; hiding this withholds it",
+    "An image or a rendered TIFF page, returned beside the item as an image content block; hiding this withholds it",
   ],
   note: ["string", "Why no content came back"],
   source: ["string", "Always portal"],

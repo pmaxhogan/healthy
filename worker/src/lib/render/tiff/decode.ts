@@ -8,6 +8,7 @@ the single-strip scans portals serve) and the small scaled output.
 */
 
 import { RenderError } from "../errors.ts";
+import { DEFAULT_MAX_EDGE, MAX_EDGE, MIN_EDGE } from "../limits.ts";
 import { encodePng } from "../png.ts";
 import { AreaScaler } from "../scale.ts";
 import { inflateExact } from "../zlib.ts";
@@ -41,10 +42,6 @@ export interface RenderedTiffPage {
   bitsPerSample: number;
   compression: CompressionName;
 }
-
-export const DEFAULT_MAX_EDGE = 1600;
-const MIN_EDGE = 16;
-const MAX_EDGE = 8192;
 
 /** Reverse the bit order of every byte (FillOrder 2), into a copy. */
 function reverseBits(bytes: Uint8Array): Uint8Array {

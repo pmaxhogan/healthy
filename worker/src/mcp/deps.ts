@@ -46,6 +46,7 @@ import type {
 import type { Logger } from "../lib/log.ts";
 import type { PolicyRules } from "../policy/rules.ts";
 import type { MessageRefreshResult } from "../sync/message-refresh-result.ts";
+import type { PdfPageSummary } from "./document-text.ts";
 import type { HcReads } from "./hc/reads.ts";
 
 /** Resource type the decoded text of a clinical document is cached under. */
@@ -323,7 +324,17 @@ are ordinary answers ("that org's daily cap is spent", "that is a PDF"), and
 routing them through exceptions would mean the tool layer had to re-derive a
 stable code from an upstream message.
 */
-export type DocumentTextFailure = "cap_reached" | "not_found" | "unsupported" | "upstream";
+export type DocumentTextFailure =
+  | "cap_reached"
+  | "not_found"
+  | "unsupported"
+  | "upstream"
+  /** A PDF the reader could not open: damaged. Nothing was cached. */
+  | "corrupt"
+  /** A PDF page past what can safely be read. Nothing was cached. */
+  | "too_large"
+  /** The PDF reader failed in a way that is not the file's fault. Nothing was cached. */
+  | "render_failed";
 
 export type DocumentTextResult =
   | {
@@ -336,6 +347,12 @@ export type DocumentTextResult =
       source?: "DiagnosticReport";
       contentType: string | null;
       text: string;
+      /** A PDF's page count, when it could be opened; absent for every other format. */
+      pageCount?: number;
+      /** A PDF's pages, each with its length and whether it has any text; the words are in `text`. */
+      pages?: PdfPageSummary[];
+      /** A PDF that could not be read (`encrypted`) or has no text anywhere (`no_text_layer`). */
+      code?: "encrypted" | "no_text_layer";
       /** True when the text came from the cache rather than from the organisation. */
       cached: boolean;
     }

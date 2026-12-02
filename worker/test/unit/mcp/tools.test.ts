@@ -565,6 +565,86 @@ describe("get_document_text", () => {
     expect(missing.error).toBe("not_found");
   });
 
+  it("carries a PDF's pages and codes beside its text, and the tool's own text rule still hides it", async () => {
+    world.state.document = {
+      ok: true,
+      documentId: "dr-pdf",
+      contentType: "application/pdf",
+      text: "--- page 1 of 2 ---\nInvented words\n\n--- page 2 of 2 ---\n",
+      pageCount: 2,
+      pages: [
+        { page: 1, chars: 14, hasText: true },
+        { page: 2, chars: 0, hasText: false, code: "no_text_layer" },
+      ],
+      cached: true,
+    };
+    const shown = await callTool(world.client, "get_document_text", {
+      healthSystem: HEALTH_SYSTEM_A,
+      id: "doc-1",
+    });
+    world.state.rules = buildRules([
+      {
+        rule_type: "field",
+        target: "sig-text",
+        scope_tool: "get_document_text",
+        paths_json: '["text"]',
+      },
+    ]);
+    const hidden = await callTool(world.client, "get_document_text", {
+      healthSystem: HEALTH_SYSTEM_A,
+      id: "doc-1",
+    });
+
+    expect(shown.items[0]).toMatchObject({
+      pageCount: 2,
+      pages: [
+        { page: 1, chars: 14, hasText: true },
+        { page: 2, chars: 0, hasText: false, code: "no_text_layer" },
+      ],
+    });
+    expect(shown.items[0]).not.toHaveProperty("code");
+    expect(hidden.text).not.toContain("Invented words");
+    expect(hidden.items[0]).not.toHaveProperty("text");
+    expect(hidden.warnings).toContain("policy_field_removed:*.text");
+  });
+
+  it("answers a PDF with no readable text with its code, not an error", async () => {
+    world.state.document = {
+      ok: true,
+      documentId: "dr-enc",
+      contentType: "application/pdf",
+      text: "",
+      pages: [],
+      code: "encrypted",
+      cached: false,
+    };
+
+    const answer = await callTool(world.client, "get_document_text", {
+      healthSystem: HEALTH_SYSTEM_A,
+      id: "doc-1",
+    });
+
+    expect(answer.isError).toBe(false);
+    expect(answer.items[0]).toMatchObject({ code: "encrypted", chars: 0, pages: [] });
+  });
+
+  it("gives a document the PDF reader cannot read its own stable codes", async () => {
+    const codes: [string, string][] = [
+      ["corrupt", "document_corrupt"],
+      ["too_large", "document_too_large"],
+      ["render_failed", "document_render_failed"],
+    ];
+    for (const [reason, code] of codes) {
+      world.state.document = { ok: false, reason: reason as "corrupt" };
+      const answer = await callTool(world.client, "get_document_text", {
+        healthSystem: HEALTH_SYSTEM_A,
+        id: "doc-1",
+      });
+      expect(answer.isError, reason).toBe(true);
+      expect(answer.error, reason).toBe(code);
+    }
+  });
+
   it("passes a not_found detail through to the answer, when documentText gives one", async () => {
     world.state.document = {
       ok: false,

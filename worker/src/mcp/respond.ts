@@ -71,6 +71,7 @@ import type { RawEntry } from "../policy/filter.ts";
 import type { PolicyRules } from "../policy/rules.ts";
 import type { CoverageEntry } from "./coverage.ts";
 import type { JqFailureCode } from "./jq/engine.ts";
+import type { RenderToolCode } from "./render-errors.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 /** Stable error codes a tool can answer with. */
@@ -89,6 +90,7 @@ export type ToolErrorCode =
   | "invalid_target"
   | "invalid_health_system"
   | "invalid_changes_window"
+  | RenderToolCode
   | JqFailureCode;
 
 /**
@@ -107,6 +109,18 @@ const ERROR_MESSAGES = new Map<ToolErrorCode, string>([
   ["unsupported_document", "the document is not in a format this server can turn into text"],
   ["upstream_error", "the health system could not be reached or refused the request"],
   ["internal_error", "the request failed"],
+  [
+    "document_unsupported_format",
+    "the document is in a layout this server cannot read (see the tool's description for " +
+      "what it reads)",
+  ],
+  ["document_too_large", "the document's page is larger than this server can safely decode"],
+  ["document_corrupt", "the document is damaged and could not be read"],
+  ["document_render_failed", "reading the document failed on the server's side; try again"],
+  [
+    "invalid_page",
+    "that page does not exist in this document; `detail` says how many pages it has",
+  ],
   [
     "invalid_cursor",
     "that cursor is not one this tool issued for these arguments; repeat the call that " +

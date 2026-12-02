@@ -10,6 +10,8 @@ import {
   htmlToText,
   isConvertible,
   isDocumentReference,
+  isPdfType,
+  isReadableType,
   parseDocumentTextId,
   pickAttachment,
   rtfToText,
@@ -115,10 +117,25 @@ describe("pickAttachment", () => {
     });
   });
 
-  it("is null when nothing is convertible", () => {
-    const document = documentReference([{ contentType: "application/pdf", url: "Binary/bin-pdf" }]);
+  it("is null when nothing is convertible or a PDF", () => {
+    const document = documentReference([{ contentType: "image/tiff", url: "Binary/bin-tiff" }]);
 
     expect(pickAttachment(document)).toBeNull();
+  });
+
+  it("takes a PDF when there is no text format, and the text format when there is both", () => {
+    const pdfOnly = documentReference([{ contentType: "application/pdf", url: "Binary/bin-pdf" }]);
+    const both = documentReference([
+      { contentType: "application/pdf", url: "Binary/bin-pdf" },
+      { contentType: "text/html", url: "Binary/bin-html" },
+    ]);
+
+    expect(pickAttachment(pdfOnly)).toStrictEqual({
+      contentType: "application/pdf",
+      binaryId: "bin-pdf",
+    });
+    // A note that offers its HTML as well is still read as HTML, and no request is spent on the PDF.
+    expect(pickAttachment(both)).toStrictEqual({ contentType: "text/html", binaryId: "bin-html" });
   });
 });
 
@@ -141,10 +158,27 @@ describe("attachmentForBinary", () => {
     });
   });
 
-  it("is null when the named Binary's declared type is not convertible", () => {
-    const document = documentReference([{ contentType: "application/pdf", url: "Binary/bin-pdf" }]);
+  it("is null when the named Binary's declared type is neither convertible nor a PDF", () => {
+    const document = documentReference([
+      { contentType: "image/tiff", url: "Binary/bin-tiff" },
+      { contentType: "image/png", url: "Binary/bin-png" },
+      { contentType: "application/octet-stream", url: "Binary/bin-bytes" },
+    ]);
 
-    expect(attachmentForBinary(document, "bin-pdf")).toBeNull();
+    expect(attachmentForBinary(document, "bin-tiff")).toBeNull();
+    expect(attachmentForBinary(document, "bin-png")).toBeNull();
+    expect(attachmentForBinary(document, "bin-bytes")).toBeNull();
+  });
+
+  it("accepts a PDF Binary, whatever the case or parameters of its type", () => {
+    const document = documentReference([
+      { contentType: "Application/PDF; charset=binary", url: "Binary/bin-pdf" },
+    ]);
+
+    expect(attachmentForBinary(document, "bin-pdf")).toStrictEqual({
+      contentType: "Application/PDF; charset=binary",
+      binaryId: "bin-pdf",
+    });
   });
 
   it("is null when no attachment names that Binary", () => {
@@ -284,5 +318,19 @@ describe("convertDocument", () => {
     for (const type of ["text/plain", "text/html", "application/rtf", ""]) {
       expect(isConvertible(type), type).toBe(true);
     }
+  });
+});
+
+describe("isPdfType and isReadableType", () => {
+  it("name a PDF by its media type and leave isConvertible to the text formats", () => {
+    expect(isPdfType("application/pdf")).toBe(true);
+    expect(isPdfType("APPLICATION/PDF; name=x")).toBe(true);
+    expect(isPdfType("application/x-pdf")).toBe(true);
+    expect(isPdfType("image/tiff")).toBe(false);
+    expect(isPdfType("")).toBe(false);
+    expect(isConvertible("application/pdf")).toBe(false);
+    expect(isReadableType("application/pdf")).toBe(true);
+    expect(isReadableType("text/html")).toBe(true);
+    expect(isReadableType("image/png")).toBe(false);
   });
 });

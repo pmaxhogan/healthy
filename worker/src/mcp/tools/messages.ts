@@ -16,17 +16,21 @@ read only what the scheduled sync stored.
 
 import { z } from "zod";
 
+import { DEFAULT_MAX_EDGE, MAX_EDGE, MIN_EDGE } from "../../lib/render/limits.ts";
 import { jqArg, toolArgs, windowArgs } from "../args.ts";
 import { effectiveLimit, selectHealthSystems } from "../collect.ts";
+import { ignored, renderAttachment } from "../message-attachment-render.ts";
 import { attachmentItem, findAttachment, imageReleased } from "../message-attachment.ts";
 import { collectMessages, messageCoverage } from "../message-items.ts";
 import { threadsReshape } from "../message-threads.ts";
-import { respond } from "../respond.ts";
+import { respond, toolError } from "../respond.ts";
 
 import { readTool } from "./register.ts";
 
+import type { RawEntry } from "../../policy/filter.ts";
 import type { PolicyRules } from "../../policy/rules.ts";
 import type { SharedArgs } from "../args.ts";
+import type { TaggedItem } from "../collect.ts";
 import type { ToolDeps } from "../deps.ts";
 import type { MessageFilters } from "../message-items.ts";
 import type { ThreadView } from "../message-threads.ts";
@@ -83,14 +87,85 @@ const ATTACHMENT_ARGS = toolArgs({
     .describe(
       "An attachment's `id` exactly as a get_message_thread message's `attachments[]` reported it.",
     ),
+  page: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe(
+      "A TIFF scan only: the 1-based page to render as an image (default 1). The answer's " +
+        "`pageCount` says how many pages there are; call again with the next `page` to read on.",
+    ),
+  maxEdge: z
+    .number()
+    .int()
+    .min(MIN_EDGE)
+    .max(MAX_EDGE)
+    .optional()
+    .describe(
+      `A TIFF scan only: the longest side of the rendered page in pixels, ${String(MIN_EDGE)} to ` +
+        `${String(MAX_EDGE)} (default ${String(DEFAULT_MAX_EDGE)}). A page smaller than this is ` +
+        "never enlarged; raise it for small print.",
+    ),
+  pages: z
+    .array(z.number().int().min(1))
+    .min(1)
+    .optional()
+    .describe(
+      "A PDF only: the 1-based pages whose text to return (default every page), for example " +
+        "[2, 3]. A page past the end is an invalid_page error that names the page count.",
+    ),
   ...jqArg(ATTACHMENT_TOOL),
 });
+
+/** What `get_message_attachment` is called with, after the schema. */
+type AttachmentArgs = SharedArgs & {
+  attachmentId: string;
+  page?: number | undefined;
+  maxEdge?: number | undefined;
+  pages?: number[] | undefined;
+};
+
+/**
+The item to answer with, its image if any, and the warnings that go with them
+-- or the `invalid_page` error when a page does not exist. A TIFF or a PDF is
+told apart by its bytes, so a file `attachmentItem` could not show is read here.
+*/
+async function prepareFile(
+  deps: ToolDeps,
+  run: { rules: PolicyRules },
+  args: AttachmentArgs,
+  source: RawEntry | undefined,
+  built: ReturnType<typeof attachmentItem>,
+): Promise<
+  | { item: TaggedItem; image: { data: string; mimeType: string } | null; warnings: string[] }
+  | { outcome: ToolOutcome }
+> {
+  const renderArgs = { page: args.page, maxEdge: args.maxEdge, pages: args.pages };
+  if (built.candidate === null) {
+    // A text file or a plain image has no pages: say so rather than ignore the argument silently.
+    return { item: built.item, image: built.image, warnings: ignored(renderArgs, []) };
+  }
+  const rendered = await renderAttachment({
+    tool: ATTACHMENT_TOOL,
+    rules: run.rules,
+    source,
+    item: built.item,
+    bytes: built.candidate,
+    contentType: typeof built.item.contentType === "string" ? built.item.contentType : "",
+    args: renderArgs,
+    log: deps.log,
+  });
+  return rendered.ok
+    ? rendered
+    : { outcome: toolError(rendered.code, { detail: rendered.detail }) };
+}
 
 /** One attachment's file: find it among the messages the caller may see, read it, respond. */
 async function attachmentAnswer(
   deps: ToolDeps,
   run: { rules: PolicyRules; now: number },
-  args: SharedArgs & { attachmentId: string },
+  args: AttachmentArgs,
 ): Promise<ToolOutcome> {
   const all = await deps.healthSystems();
   const selected = selectHealthSystems(all, run.rules, args.healthSystems);
@@ -104,10 +179,16 @@ async function attachmentAnswer(
       ? await deps.portalAttachmentContent(healthSystemId, args.attachmentId)
       : null;
   const built = found === null ? null : attachmentItem(found, bytes);
+  const prepared = built === null ? null : await prepareFile(deps, run, args, found?.source, built);
+  if (prepared !== null && "outcome" in prepared) {
+    return { ...prepared.outcome, healthSystemIds: collected.healthSystemIds };
+  }
+  const item = prepared?.item;
+  const image = prepared?.image ?? null;
   const outcome = await respond({
     tool: ATTACHMENT_TOOL,
     rules: run.rules,
-    items: built === null ? [] : [built.item],
+    items: item === undefined ? [] : [item],
     sources: found === null ? [] : [found.source],
     limit: effectiveLimit(args.limit),
     jq: args.jq,
@@ -115,16 +196,16 @@ async function attachmentAnswer(
     warnings: [
       ...(args.raw === true ? [NO_RAW_WARNING] : []),
       ...(found === null ? ["attachment_not_found"] : []),
+      ...(prepared?.warnings ?? []),
     ],
     coverage,
     now: run.now,
   });
-  const image = built?.image ?? null;
   if (
     image === null ||
-    built === null ||
+    item === undefined ||
     outcome.errorCode !== null ||
-    !imageReleased(ATTACHMENT_TOOL, run.rules, built.item, found?.source)
+    !imageReleased(ATTACHMENT_TOOL, run.rules, item, found?.source)
   ) {
     return outcome;
   }
@@ -243,8 +324,19 @@ export function registerMessageTools(server: McpServer, deps: ToolDeps): void {
         "message is still unread in the portal, so it has not been fetched) or " +
         "`not_fetched`. A stored text file (plain text, HTML, RTF) comes back as " +
         "`text`; a stored image (PNG, JPEG, GIF, WebP) comes back as an image content " +
-        "block beside the item; any other type (PDF, TIFF) comes back as its type and " +
-        "size with a `note` -- its content cannot be returned here.",
+        "block beside the item. A TIFF scan (told by its bytes, whatever its type says) " +
+        "comes back one page at a time as a PNG image content block: `page` picks the " +
+        "page (default 1), `maxEdge` its size, and the item has `pageCount`, `page`, " +
+        '`width`, `height` and `rendered: "png"`; call again with the next `page` to ' +
+        "read on. A PDF comes back as its text layer: `text` has each page behind a " +
+        "`--- page N of M ---` line, `pages` lists each `page` with its `chars` and " +
+        "`hasText`, and `pages` (argument) limits it to the pages named; a page with no " +
+        "text layer (a scan inside a PDF) has `hasText: false` and `code: " +
+        '"no_text_layer"`, and a password-protected PDF has `code: "encrypted"` ' +
+        "and no text. A page past the end is an invalid_page error naming the page " +
+        "count. A file that cannot be read has a `code` (document_corrupt, " +
+        "document_unsupported_format, document_too_large) and a `note`; any other type " +
+        "comes back as its type and size with a `note`.",
       schema: ATTACHMENT_ARGS,
     },
     async (args, run) => attachmentAnswer(deps, run, args),

@@ -34,7 +34,8 @@ export const MCP_INSTRUCTIONS =
   "per conversation with a short preview of its newest message (search the " +
   "full text with its `search` argument); get_message_thread returns one " +
   "conversation with every message in full, and get_message_attachment one " +
-  "attached file (text, or an image). get_documents holds clinical documents such as visit " +
+  "attached file (text, an image, a TIFF scan one page at a time as an image, or " +
+  "a PDF's text page by page). get_documents holds clinical documents such as visit " +
   "notes, not messages. " +
   "Three of the portal's own pages have tools of their own: get_referrals " +
   "(status, valid-from/through dates, services), get_portal_orders (upcoming " +
