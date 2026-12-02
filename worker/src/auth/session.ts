@@ -55,7 +55,7 @@ function sessionMessage(env: SessionEnv, exp: number): string {
 
 /** Both secrets must be present; a missing one must never mean "no signature required". */
 function secrets(env: SessionEnv): { secret: string } | null {
-  return !env.SESSION_SECRET || !env.PASSWORD_HASH ? null : { secret: env.SESSION_SECRET };
+  return env.SESSION_SECRET && env.PASSWORD_HASH ? { secret: env.SESSION_SECRET } : null;
 }
 
 /**
@@ -106,9 +106,8 @@ export async function verifySession(
   if (dot === -1) return false;
 
   const exp = Number(value.slice(0, dot));
-  if (!Number.isSafeInteger(exp) || exp <= 0) return false;
-  // Checked before the HMAC so an expired cookie costs no crypto.
-  if (exp * 1000 <= nowMs) return false;
+  // The expiry is checked before the HMAC so an expired cookie costs no crypto.
+  if (!Number.isSafeInteger(exp) || exp <= 0 || exp * 1000 <= nowMs) return false;
 
   const presented = b64urlDecode(value.slice(dot + 1));
   if (!presented) return false;

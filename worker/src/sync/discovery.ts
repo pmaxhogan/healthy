@@ -92,10 +92,9 @@ async function readCached<T>(
   guard: (value: unknown) => value is T,
 ): Promise<T | null> {
   const row = await repos.fhirCache.get(healthSystemId, resourceType, CACHE_ID);
-  if (row === null) return null;
   // A payload written by an older shape is treated as a miss rather than an
   // error: the document is re-fetched and the row overwritten.
-  return documentOf(row.resource, guard);
+  return row === null ? null : documentOf(row.resource, guard);
 }
 
 async function writeCached(

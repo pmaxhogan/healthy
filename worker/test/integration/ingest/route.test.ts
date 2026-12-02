@@ -153,10 +153,9 @@ async function queuedBatches(deviceId: string): Promise<number> {
 }
 
 async function tableDump(table: "devices" | "hc_ingest_queue"): Promise<string> {
-  const statement =
-    table === "devices"
-      ? env.DB.prepare("SELECT * FROM devices")
-      : env.DB.prepare("SELECT * FROM hc_ingest_queue");
+  const statement = env.DB.prepare(
+    table === "devices" ? "SELECT * FROM devices" : "SELECT * FROM hc_ingest_queue",
+  );
   const { results } = await statement.all();
   return JSON.stringify(results);
 }

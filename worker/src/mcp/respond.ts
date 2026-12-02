@@ -324,7 +324,7 @@ export interface Reshaped {
 const JQ_RESULT_EMPTY = "jq_result_empty";
 
 /** A program that turned a non-empty input into nothing: worth a second look. No outputs at all
- (`outputs` is empty) counts too -- `every` on an empty array is vacuously true. */
+(`outputs` is empty) counts too -- `every` on an empty array is vacuously true. */
 function looksEmpty(outputs: readonly unknown[]): boolean {
   return outputs.every((element) => element === null);
 }

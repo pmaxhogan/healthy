@@ -418,9 +418,10 @@ export function confirmedOf(fields: ReadonlyMap<string, unknown>): boolean | nul
   const flagged = bool(fields, VISIT_STATE_KEYS.confirmed);
   if (flagged === true) return true;
   const status = num(fields, VISIT_STATE_KEYS.confirmationStatus);
-  if (flagged === undefined && status === undefined) return undefined;
   // Any status but "nothing to confirm", beside a flag that is not set: unconfirmed.
-  return UNSET_FLAG.get(NOTHING_TO_CONFIRM.has(status));
+  return flagged === undefined && status === undefined
+    ? undefined
+    : UNSET_FLAG.get(NOTHING_TO_CONFIRM.has(status));
 }
 
 /**

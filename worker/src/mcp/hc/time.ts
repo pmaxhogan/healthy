@@ -131,7 +131,7 @@ export function zoneClock(timeZone: string): ZoneClock {
     const offset = offsetAt(ms);
     // The wall clock, read off a UTC rendering of the shifted instant.
     const wall = new Date(ms + offset.ms).toISOString();
-    const body = ms % SECOND_MS === 0 ? wall.slice(0, 19) : wall.slice(0, 23);
+    const body = wall.slice(0, ms % SECOND_MS === 0 ? 19 : 23);
     return `${body}${offset.text}`;
   };
   return {

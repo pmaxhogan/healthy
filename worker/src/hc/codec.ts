@@ -18,10 +18,11 @@ async function pipe(
   transform: CompressionStream | DecompressionStream,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const { body } = new Response(bytes);
-  if (body === null) return new Uint8Array(0);
   // `arrayBuffer()` allocates a plain ArrayBuffer, which is what WebCrypto
   // wants of the result (see `fromBase64` in worker/src/db/crypto.ts).
-  return new Uint8Array(await new Response(body.pipeThrough(transform)).arrayBuffer());
+  return body === null
+    ? new Uint8Array(0)
+    : new Uint8Array(await new Response(body.pipeThrough(transform)).arrayBuffer());
 }
 
 /** gzip of a string's UTF-8 bytes. */

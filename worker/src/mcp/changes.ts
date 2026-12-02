@@ -602,7 +602,7 @@ export function decodeCursor(value: string): ChangeCursor | null {
   const parts = value.slice(CURSOR_PREFIX.length).split(".");
   if (parts.length !== 2) return null;
   const [seqText = "", fromText = ""] = parts;
-  return !/^\d{1,15}$/u.test(seqText) || !/^\d{1,12}$/u.test(fromText)
-    ? null
-    : { seq: Number(seqText), from: Number(fromText) };
+  return /^\d{1,15}$/u.test(seqText) && /^\d{1,12}$/u.test(fromText)
+    ? { seq: Number(seqText), from: Number(fromText) }
+    : null;
 }

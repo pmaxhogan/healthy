@@ -29,7 +29,7 @@ function toParticipant(
 ): NormalizedCareTeamParticipant | undefined {
   const name = ctx.refs.display(participant.member);
   const role = codeText(participant.role?.[0]);
-  return !name && !role ? undefined : { ...(name && { name }), ...(role && { role }) };
+  return name || role ? { ...(name && { name }), ...(role && { role }) } : undefined;
 }
 
 export function normalizeCareTeam(resource: fhir4.CareTeam, ctx: NormalizeCtx): NormalizedCareTeam {

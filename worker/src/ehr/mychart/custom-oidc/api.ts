@@ -104,9 +104,10 @@ function jsonFields(response: PortalResponse): ReadonlyMap<string, unknown> {
   } catch {
     return EMPTY;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return EMPTY;
   // Entries, not indexing: the object came off the wire.
-  return new Map(Object.entries(parsed));
+  return typeof parsed !== "object" || parsed === null || Array.isArray(parsed)
+    ? EMPTY
+    : new Map(Object.entries(parsed));
 }
 
 const EMPTY: ReadonlyMap<string, unknown> = new Map();

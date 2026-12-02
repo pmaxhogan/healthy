@@ -216,12 +216,11 @@ function isTelehealth(
   visitType: string | undefined,
   location: NormalizedLocationRef | undefined,
 ): boolean {
-  if (resource.class.code === "VR") {
-    return true;
-  }
-  return visitType && TELEHEALTH_PATTERN.test(visitType)
-    ? true
-    : Boolean(location?.name && TELEHEALTH_PATTERN.test(location.name));
+  return (
+    resource.class.code === "VR" ||
+    Boolean(visitType && TELEHEALTH_PATTERN.test(visitType)) ||
+    Boolean(location?.name && TELEHEALTH_PATTERN.test(location.name))
+  );
 }
 
 export function normalizeEncounter(

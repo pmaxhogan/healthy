@@ -169,10 +169,7 @@ export function addPresence(
   window: { fromHour: number; toHour: number },
 ): void {
   const first = Math.max(window.fromHour, Math.floor(span.startMs / HOUR_MS));
-  const end =
-    span.endMs > span.startMs
-      ? Math.floor((span.endMs - 1) / HOUR_MS)
-      : Math.floor(span.startMs / HOUR_MS);
+  const end = Math.floor((span.endMs > span.startMs ? span.endMs - 1 : span.startMs) / HOUR_MS);
   const last = Math.min(window.toHour - 1, end);
   for (let hour = first; hour <= last; hour += 1) {
     let origins = presence.get(hour);

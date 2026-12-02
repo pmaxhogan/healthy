@@ -195,9 +195,11 @@ function conditionIdentity(item: Item, index: number): string {
   if (snomed !== undefined) return JSON.stringify([healthSystem, "snomed", snomed]);
   const text = code === undefined ? undefined : stringOf(code, "text");
   const normalizedText = text?.trim().toLowerCase().replaceAll(/\s+/gu, " ");
-  return normalizedText !== undefined && normalizedText !== ""
-    ? JSON.stringify([healthSystem, "text", normalizedText])
-    : JSON.stringify([healthSystem, "row", index]);
+  return JSON.stringify(
+    normalizedText === undefined || normalizedText === ""
+      ? [healthSystem, "row", index]
+      : [healthSystem, "text", normalizedText],
+  );
 }
 
 /** A date as ms, or undefined when it is missing or unparseable. */

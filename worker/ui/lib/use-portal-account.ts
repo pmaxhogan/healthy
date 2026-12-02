@@ -68,8 +68,8 @@ export function effectiveSignIn(dto: PortalAccountStatusDto): {
   code: string | null;
 } {
   const { signIn } = dto;
-  if (isPortalSignInInProgress(signIn.phase)) return { phase: signIn.phase, code: signIn.code };
-  if (!accountIsNewer(dto, signIn)) return { phase: signIn.phase, code: signIn.code };
+  if (isPortalSignInInProgress(signIn.phase) || !accountIsNewer(dto, signIn))
+    return { phase: signIn.phase, code: signIn.code };
   return dto.state === "needs_reauth"
     ? { phase: "failed", code: dto.lastErrorCode }
     : { phase: "idle", code: null };

@@ -108,6 +108,9 @@ function seconds(summary: Spanned): number {
   return Math.floor((summary.endMs - summary.startMs) / SECOND_MS);
 }
 
+/** What a summary holds for a figure it does not carry. */
+const ABSENT_FIGURES: ReadonlySet<unknown> = new Set([null, undefined, false]);
+
 /**
 How much a summary carries beyond its times: one for every figure that is
 there (a heart rate, steps, a route ...). Two copies of one workout are
@@ -117,7 +120,7 @@ describing the row by.
 function richness(summary: object): number {
   let count = 0;
   for (const value of Object.values(summary)) {
-    if (value !== null && value !== undefined && value !== false) count += 1;
+    if (!ABSENT_FIGURES.has(value)) count += 1;
   }
   return count;
 }

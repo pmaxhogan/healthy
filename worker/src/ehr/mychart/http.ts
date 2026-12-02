@@ -203,8 +203,7 @@ const DOWNGRADE_TO_GET = new Set([301, 302, 303]);
 const KEEPS_METHOD = new Set([307, 308]);
 
 function encodeForm(form: Record<string, string>): string {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(form)) params.set(key, value);
+  const params = new URLSearchParams(form);
   return params.toString();
 }
 

@@ -175,6 +175,15 @@ export default tseslint.config(
       // path; `node:` prefixed imports are used where needed, but this rule
       // also fires on browser APIs that have no Node equivalent here.
       "unicorn/prefer-top-level-await": "off",
+      // The codebase's helpers take positional optional parameters (a clock, a
+      // fetch, a limit) at dozens of call sites, in tests as well as source;
+      // folding each into an options object rewrites public signatures and
+      // every caller for no gain in clarity.
+      "unicorn/prefer-options-parameter": "off",
+      // A module-level `type` alias with a doc comment, sitting beside the one
+      // function that uses it, is the house style; pushing it into the function
+      // body hides the type from its doc comment and from the file's overview.
+      "unicorn/prefer-smaller-scope": "off",
 
       // Import hygiene.
       "import-x/order": [

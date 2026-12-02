@@ -36,9 +36,9 @@ function toPerformer(
 ): NormalizedProcedurePerformer | undefined {
   const name = ctx.refs.display(performer.actor);
   const performerFunction = codeText(performer.function);
-  return !name && !performerFunction
-    ? undefined
-    : { ...(name && { name }), ...(performerFunction && { function: performerFunction }) };
+  return name || performerFunction
+    ? { ...(name && { name }), ...(performerFunction && { function: performerFunction }) }
+    : undefined;
 }
 
 export function normalizeProcedure(

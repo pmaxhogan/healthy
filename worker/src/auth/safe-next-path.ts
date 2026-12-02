@@ -23,13 +23,13 @@ function hasNoControlCharacters(value: string): boolean {
 
 /** Only same-origin absolute paths survive, so `?next` can never be an open redirect. */
 export function safeNextPath(candidate: string | undefined | null): string | null {
-  if (!candidate) return null;
   // `//host` is protocol-relative and `\` is treated as `/` by some browsers;
   // both would leave the origin. A control character -- a raw or `%09`-decoded
   // tab, CR/LF, NUL -- has no business in a path either: some of them can splice
   // a second header into a redirect response depending on how it is later
   // written out, so they are rejected here rather than trusted to stay inert.
   if (
+    !candidate ||
     !candidate.startsWith("/") ||
     candidate.startsWith("//") ||
     candidate.includes("\\") ||

@@ -136,10 +136,9 @@ export interface PlanOptions {
 /** The `key` a Google event carries, or null when it is not one of ours. */
 export function eventKeyOf(event: EventRecord): string | null {
   const properties = event.extendedProperties?.private;
-  if (properties === undefined) return null;
   // The marker is the invariant: without it the event is not ours to touch,
   // whatever else it carries.
-  if (properties.healthy !== "1") return null;
+  if (properties?.healthy !== "1") return null;
   const key = properties.key;
   return key === undefined || key === "" ? null : key;
 }

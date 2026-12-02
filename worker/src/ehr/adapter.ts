@@ -157,8 +157,13 @@ export function chooseTokenAuthMethod(supported: readonly string[] | undefined):
   // Unknown list -> Basic. Epic requires Basic for the refresh grant, and a
   // discovery document that omits the field is far likelier to be terse than to
   // mean "post only".
-  if (supported === undefined || supported.length === 0) return "client_secret_basic";
-  if (supported.includes("client_secret_basic")) return "client_secret_basic";
+  if (
+    supported === undefined ||
+    supported.length === 0 ||
+    supported.includes("client_secret_basic")
+  ) {
+    return "client_secret_basic";
+  }
   return supported.includes("client_secret_post") ? "client_secret_post" : "client_secret_basic";
 }
 

@@ -268,9 +268,9 @@ though `managingOrganization.display` is often a generic hosting system's name.
 */
 function canonicalNameMatchesManagingOrg(name, endpoint) {
   const display = endpoint.managingOrganization && endpoint.managingOrganization.display;
-  return typeof display !== "string" || !display.trim()
-    ? false
-    : name.trim().toLowerCase() === display.trim().toLowerCase();
+  return typeof display === "string" && display.trim()
+    ? name.trim().toLowerCase() === display.trim().toLowerCase()
+    : false;
 }
 
 /**
@@ -351,7 +351,7 @@ above location matches; ties keep alphabetical order.
 @returns {SlimBrand[]}
 */
 export function searchBrands(list, query) {
-  const q = (query ? String(query) : "").trim().toLowerCase();
+  const q = (query ? query : "").trim().toLowerCase();
   if (!q) return [];
 
   /** @type {{brand: SlimBrand, rank: number}[]} */

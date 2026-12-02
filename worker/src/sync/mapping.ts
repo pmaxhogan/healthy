@@ -455,7 +455,7 @@ function labelled(label: string, text: string | undefined): string {
 
 /** The visit-type/status line, as a link when a portal url could be found for it. */
 function linkedVisitLine(text: string, portalUrl: string | null): string {
-  return portalUrl !== null && text !== "" ? linkify(text, portalUrl) : text;
+  return portalUrl === null || text === "" ? text : linkify(text, portalUrl);
 }
 
 /** The appointment details: what goes below the rule and the header. */

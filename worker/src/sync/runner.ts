@@ -391,10 +391,10 @@ the job is already gone either way.
 async function closeAsFailed(ctx: Ctx, job: StoredJob, code: string): Promise<void> {
   const errors = [{ healthSystemId: "", code }];
   try {
-    if (job.runId !== null && job.state !== null) {
-      await abandon(ctx, job.runId, job.state, code);
-    } else {
+    if (job.runId === null || job.state === null) {
       await recordFailedRun(ctx, job.calendar === undefined ? "full" : "manual", code);
+    } else {
+      await abandon(ctx, job.runId, job.state, code);
     }
   } catch (error) {
     ctx.log.warn("refresh.close_failed", { errorCode: code, ...errorFields(error) });

@@ -120,8 +120,12 @@ async function attachmentAnswer(
     now: run.now,
   });
   const image = built?.image ?? null;
-  if (image === null || outcome.errorCode !== null) return outcome;
-  if (built === null || !imageReleased(ATTACHMENT_TOOL, run.rules, built.item, found?.source)) {
+  if (
+    image === null ||
+    built === null ||
+    outcome.errorCode !== null ||
+    !imageReleased(ATTACHMENT_TOOL, run.rules, built.item, found?.source)
+  ) {
     return outcome;
   }
   return {

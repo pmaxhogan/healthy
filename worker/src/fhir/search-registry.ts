@@ -377,8 +377,10 @@ export function filterSupported(
     }
     if (!capability.interactions.includes(SEARCH_TYPE)) continue;
     // Without `patient` the search cannot be scoped to the owner at all.
-    if (!paramSupported(capability, "patient")) continue;
-    if (entry.needsCapability !== undefined && !paramSupported(capability, entry.needsCapability)) {
+    if (
+      !paramSupported(capability, "patient") ||
+      (entry.needsCapability !== undefined && !paramSupported(capability, entry.needsCapability))
+    ) {
       continue;
     }
     const build = entry.params;

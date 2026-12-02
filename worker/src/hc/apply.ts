@@ -1378,9 +1378,8 @@ async function applyHead(
   const startedStatements = meter.statements;
   const fresh = carried?.batchId !== batch.batchId;
   const cursor: ApplyCursor =
-    carried !== null && !fresh
-      ? { ...carried, shrunk: [...carried.shrunk] }
-      : {
+    carried === null || fresh
+      ? {
           batchId: batch.batchId,
           phase: "deletes",
           offset: 0,
@@ -1389,7 +1388,8 @@ async function applyHead(
           shrunk: [],
           outOfInterval: 0,
           ms: 0,
-        };
+        }
+      : { ...carried, shrunk: [...carried.shrunk] };
   const job: BatchRun = {
     ctx,
     deviceId,

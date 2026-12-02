@@ -312,9 +312,7 @@ describe("the settings mapping", () => {
     );
     const expected = Object.keys(SETTING_DEFAULTS).filter(
       (key) =>
-        key !== "sync_backoff_until" &&
-        key !== "mail_sender_allowlist" &&
-        key !== "portal_api_base_path",
+        !["sync_backoff_until", "mail_sender_allowlist", "portal_api_base_path"].includes(key),
     );
 
     expect(writable.toSorted(alphabetical)).toStrictEqual(expected.toSorted(alphabetical));

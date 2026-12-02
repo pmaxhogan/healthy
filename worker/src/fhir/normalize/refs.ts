@@ -33,7 +33,7 @@ function referenceKey(ref: fhir4.Reference | undefined): string | undefined {
   }
   const id = segments.at(-1);
   const resourceType = segments.at(-2);
-  return !id || !resourceType ? undefined : `${resourceType}/${id}`;
+  return id && resourceType ? `${resourceType}/${id}` : undefined;
 }
 
 /** A best-effort human label for a resolved resource, by resource type. */

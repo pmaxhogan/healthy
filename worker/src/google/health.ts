@@ -137,7 +137,7 @@ export function num(value: unknown): number | undefined {
 
 /** A protobuf Duration (`"3600s"`, `"12.5s"`) as seconds. */
 function durationSeconds(value: unknown): number | undefined {
-  return typeof value !== "string" || !value.endsWith("s") ? undefined : num(value.slice(0, -1));
+  return typeof value === "string" && value.endsWith("s") ? num(value.slice(0, -1)) : undefined;
 }
 
 function round(value: number, places: number): number {
