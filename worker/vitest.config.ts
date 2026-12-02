@@ -5,11 +5,12 @@ import { fileURLToPath } from "node:url";
 
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import vue from "@vitejs/plugin-vue";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 import type { Plugin } from "vite";
 
 const shared = fileURLToPath(new URL("shared", import.meta.url));
+const unpdfStub = fileURLToPath(new URL("test/integration/stubs/unpdf-stub.ts", import.meta.url));
 
 // wrangler.jsonc publishes ./dist as the ASSETS binding. Miniflare resolves
 // that path when it loads the config, and `npm run check` runs the tests before
@@ -97,10 +98,76 @@ function wasmModule(): Plugin {
 // to each of them. Node warns at more than ten, which is a handful of workers,
 // so a full run printed `MaxListenersExceededWarning` eight times. It is not a
 // leak: the listeners are removed as the workers exit. Allow one worker per
-// core for each of the three projects, which is the most that can be alive at
+// core for each of the four projects, which is the most that can be alive at
 // once, instead of silencing the warning.
 for (const stream of [process.stdout, process.stderr]) {
-  stream.setMaxListeners(Math.max(stream.getMaxListeners(), availableParallelism() * 3));
+  stream.setMaxListeners(Math.max(stream.getMaxListeners(), availableParallelism() * 4));
+}
+
+/**
+The integration files that read a PDF, and so need the real PDF reader (`unpdf`).
+
+Every other integration file runs against a stub of it. A Worker isolate whose
+module graph reaches the reader (every one does, through the MCP tools' dynamic
+import) costs about 60 MB more, and a full suite's isolates share one workerd
+process: with the reader in all of them the process died about thirty files in
+("Worker exited unexpectedly") even though each file passed alone. Only these
+files import it for real, in their own project, which is small enough not to.
+A new integration test that reads a PDF belongs on this list.
+*/
+const PDF_FILES = ["test/integration/render/render.test.ts", "test/integration/pdf/*.test.ts"];
+
+/**
+One real-workerd project: real D1, real Durable Objects, driven from wrangler.jsonc
+so the tests and the deployment cannot drift.
+*/
+function integrationProject(options: {
+  name: string;
+  include?: string[];
+  exclude?: string[];
+  alias: Record<string, string>;
+}) {
+  return {
+    plugins: [
+      cloudflareTest({
+        wrangler: { configPath: "./wrangler.jsonc" },
+        miniflare: {
+          // The dummy secrets come last so they override anything the
+          // config (or the operator's .dev.vars) supplied. See TEST_SECRETS.
+          bindings: { TEST_MIGRATIONS: migrations, ...TEST_SECRETS },
+        },
+      }),
+    ],
+    resolve: { alias: { "@shared": shared, ...options.alias } },
+    test: {
+      name: options.name,
+      include: options.include ?? ["test/integration/**/*.test.ts"],
+      ...(options.exclude !== undefined && { exclude: options.exclude }),
+      setupFiles: ["./test/integration/setup.ts"],
+      // Not a matter of taste: with interception on, a test file can hang
+      // for ever after its last test has passed.
+      //
+      // Vitest turns every `console.*` call into an RPC to the main
+      // process and, when a file is done, waits for every such call to be
+      // answered before it reports the file finished. The pool sends those
+      // RPCs over a WebSocket owned by its runner object, and a line
+      // logged from inside another Durable Object (an alarm of
+      // `HcIngestRunner` or `FullRefreshRunner`, say) cannot use that
+      // socket: the pool (seen in @cloudflare/vitest-pool-workers 0.22.0)
+      // catches the "I/O on behalf of a different Durable Object" error
+      // and holds the line back until the runner next sends something. If the alarm logs
+      // after the runner's last message, nothing is ever sent again: the
+      // file waits on an answer to a line that never left, at 0% CPU,
+      // with no timeout. An alarm chain still working when the last test
+      // returns is exactly that.
+      //
+      // Uninstrumented, `console.*` is workerd's own and Miniflare prints
+      // it, so the lines still appear; they are just not grouped under the
+      // test that caused them. Drop this once the pool flushes held lines
+      // by itself.
+      disableConsoleIntercept: true,
+    },
+  };
 }
 
 export default defineConfig({
@@ -147,48 +214,14 @@ export default defineConfig({
           include: ["test/spa/**/*.test.ts"],
         },
       },
-      {
-        // Real workerd, real D1, real Durable Objects, driven from
-        // wrangler.jsonc so the tests and the deployment cannot drift.
-        plugins: [
-          cloudflareTest({
-            wrangler: { configPath: "./wrangler.jsonc" },
-            miniflare: {
-              // The dummy secrets come last so they override anything the
-              // config (or the operator's .dev.vars) supplied. See TEST_SECRETS.
-              bindings: { TEST_MIGRATIONS: migrations, ...TEST_SECRETS },
-            },
-          }),
-        ],
-        resolve: { alias: { "@shared": shared } },
-        test: {
-          name: "integration",
-          include: ["test/integration/**/*.test.ts"],
-          setupFiles: ["./test/integration/setup.ts"],
-          // Not a matter of taste: with interception on, a test file can hang
-          // for ever after its last test has passed.
-          //
-          // Vitest turns every `console.*` call into an RPC to the main
-          // process and, when a file is done, waits for every such call to be
-          // answered before it reports the file finished. The pool sends those
-          // RPCs over a WebSocket owned by its runner object, and a line
-          // logged from inside another Durable Object (an alarm of
-          // `HcIngestRunner` or `FullRefreshRunner`, say) cannot use that
-          // socket: the pool (seen in @cloudflare/vitest-pool-workers 0.22.0)
-          // catches the "I/O on behalf of a different Durable Object" error
-          // and holds the line back until the runner next sends something. If the alarm logs
-          // after the runner's last message, nothing is ever sent again: the
-          // file waits on an answer to a line that never left, at 0% CPU,
-          // with no timeout. An alarm chain still working when the last test
-          // returns is exactly that.
-          //
-          // Uninstrumented, `console.*` is workerd's own and Miniflare prints
-          // it, so the lines still appear; they are just not grouped under the
-          // test that caused them. Drop this once the pool flushes held lines
-          // by itself.
-          disableConsoleIntercept: true,
-        },
-      },
+      integrationProject({
+        name: "integration",
+        // Everything but the PDF files. The PDF reader is stubbed here, see
+        // `PDF_FILES` below for why.
+        exclude: [...configDefaults.exclude, ...PDF_FILES],
+        alias: { unpdf: unpdfStub },
+      }),
+      integrationProject({ name: "integration-pdf", include: PDF_FILES, alias: {} }),
     ],
   },
 });

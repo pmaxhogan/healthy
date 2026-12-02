@@ -25,7 +25,9 @@ worker/                 The Cloudflare project (own package.json; the root is an
   data/epic-brands.json A slimmed, committed, public index of Epic FHIR endpoints
   scripts/              Setup and maintenance CLIs (set-password, gen-data-key, set-health-system-secret, slim-brands)
   test/unit/**          vitest, plain Node - pure logic, no Worker runtime
-  test/integration/**   vitest, real workerd + D1 + Durable Objects
+  test/integration/**   vitest, real workerd + D1 + Durable Objects. The PDF reader (unpdf) is stubbed
+                        in the `integration` project; the files that read a PDF run in
+                        `integration-pdf` (the list is PDF_FILES in vitest.config.ts)
   test/spa/**           vitest, happy-dom - Vue component and helper tests
   test/fixtures/epic/** Synthetic FHIR responses used by the unit and integration suites
   test/fixtures/hc/**   phone-batches.json: the wire contract with the Android app (see below)
