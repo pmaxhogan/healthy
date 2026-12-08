@@ -36,6 +36,14 @@
 # when `cooldown` is absent; this overrides it. Cooldown never delays a security
 # update. The github-actions ecosystem does not support the semver-* keys, so it
 # gets `default-days` only.
+#
+# `rebase-strategy: auto` rebases a pull request only when it CONFLICTS with
+# main. Branch protection also requires a pull request to be up to date with
+# main, so a clean one that falls behind would wait for a person;
+# dependabot-update-branch.yml merges main into an auto-merge-armed Dependabot
+# pull request that is behind (on every push to main and hourly) and gets its
+# required checks run on the new head. Its merge commit carries
+# `[dependabot skip]`, so Dependabot keeps rebasing and refreshing the branch.
 version: 2
 updates:
   # The lockfile lives at the repo root and the only workspace is worker/, so

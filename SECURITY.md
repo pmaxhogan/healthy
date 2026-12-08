@@ -789,7 +789,11 @@ runs the Worker; the Android project is built and tested only by the separate
 `android` job, so a Gradle bump is gated by Android's tests and lint only if that
 job is made a required check in the repository's branch protection. That is a
 setting of the GitHub repository, not of this one, and it is not claimed here to be
-set.
+set. When `main` moves, `.github/workflows/dependabot-update-branch.yml` merges it
+into an armed Dependabot pull request and approves the held `pull_request` runs on
+that new head (hence `actions: write`); it acts only on pull requests authored by
+`dependabot[bot]` with auto-merge already armed, and never merges or arms anything
+itself, so the required checks still gate every merge.
 
 **No personal data in the repository.** Endpoints, organisation identities, the
 Access team domain and AUD, credentials, timezone and location are all runtime

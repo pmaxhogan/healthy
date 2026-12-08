@@ -206,7 +206,8 @@ worker/    The Cloudflare project: src/ (Worker), ui/ (Vue admin SPA), shared/,
 android/   The companion app: a Gradle project (Kotlin, Compose), module app/
 docs/      Setup, operations and development guides
 .github/   CI (the Worker gate, gitleaks and the Android job), the Android release
-           workflow, Dependabot and its auto-merge, the brands job
+           workflow, Dependabot with its auto-merge and branch updates, the brands
+           job
 ```
 
 The repository root is an npm workspace over `worker/`: `npm run check`, `npm

@@ -41,7 +41,7 @@ android/                The companion app: a Gradle project (Kotlin, Compose), m
   obtainium.json        What Obtainium needs to find the release APK
 docs/                   Operator and developer documentation
 .github/workflows/      ci.yml (Worker gate, gitleaks, Android job), release.yml (Android APK),
-                        dependabot-automerge.yml, brands.yml
+                        dependabot-automerge.yml, dependabot-update-branch.yml, brands.yml
 ```
 
 The repository root holds only the npm workspace manifest (`package.json` and the
@@ -297,6 +297,23 @@ requires five checks: `check`, `gitleaks`, `android` and the two that have their
 workflows, `codeql` and `dependency-review`. `android` is on the list, so a Gradle
 pull request is gated by the Android tests and lint, which `check` does not run.
 `coverage` runs on pull requests only and is deliberately not required.
+
+**A pull request must also be up to date with `main` to merge**, and Dependabot
+rebases its own pull requests only when they conflict. `dependabot-update-branch.yml`
+covers the rest: on every push to `main`, hourly (minute 41 UTC) and on demand, it
+finds each open Dependabot pull request that has auto-merge armed and is behind
+`main`, merges `main` into its branch, and approves the `pull_request` runs that
+push starts (a push made with the workflow token creates them held for approval),
+so the required checks report on the new head and the armed auto-merge completes.
+The merge commit carries `[dependabot skip]`, so Dependabot still rebases and
+refreshes the branch afterwards. It never merges a pull request, never arms
+auto-merge, and skips anything not authored by Dependabot or not armed (a held
+major or pinned-package bump stays untouched). A conflict is left to Dependabot.
+The workflow token cannot push changes to workflow files, so when the commits a
+branch is missing touch `.github/workflows/`, GitHub may refuse the merge; the run
+then fails naming the pull request, and that branch is updated by hand, or by the
+optional GitHub App the workflow's header describes (Actions secrets
+`AUTOMERGE_APP_ID` and `AUTOMERGE_APP_PRIVATE_KEY`, with Workflows write).
 
 In `release.yml` the workflow is read-only and the release job alone has
 `contents: write`; every action in every workflow is pinned to a full commit SHA with a trailing

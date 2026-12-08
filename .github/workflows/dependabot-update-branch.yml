@@ -1,0 +1,211 @@
+name: Dependabot update branch
+
+# Brings a Dependabot pull request that fell behind `main` up to date, so the
+# auto-merge that dependabot-automerge.yml armed can complete.
+#
+# Why it is needed: branch protection on `main` requires a pull request to be up
+# to date with it ("strict"), and nothing else updates a Dependabot branch when
+# `main` moves. Dependabot's `rebase-strategy: auto` rebases only on a conflict,
+# so a clean pull request sits BEHIND, approved and armed, until a person clicks
+# "Update branch".
+#
+# What it does, per open pull request that is authored by `dependabot[bot]`,
+# based on `main`, has auto-merge armed and is behind `main`:
+#
+#   1. merges `main` into the pull request's branch (POST /repos/.../merges).
+#      The commit message carries `[dependabot skip]`, which tells Dependabot it
+#      may still force-push over the branch (to rebase a conflict or refresh the
+#      update); without it Dependabot stops managing a branch that has someone
+#      else's commit on it.
+#   2. approves the pull_request runs that push started. A push made with
+#      GITHUB_TOKEN creates pull_request (synchronize) runs in an
+#      approval-required state rather than none at all; approving them runs the
+#      same workflows, with the same required check names, on the new head that
+#      any push to a pull request gets. brands.yml relies on the same approval.
+#
+# It never merges anything, never arms or re-arms auto-merge, and never touches
+# a pull request that is not Dependabot's: the native auto-merge does the merge,
+# and only once every required check has passed on the new head. A pull request
+# without auto-merge armed (a major bump, or one of the exactly pinned packages
+# dependabot-automerge.yml holds for a person) is left alone. A conflict (409) is
+# left to Dependabot, which rebases those itself.
+#
+# Known limit: GITHUB_TOKEN cannot change files under .github/workflows, so if
+# the commits the branch is missing touch a workflow, GitHub may refuse the
+# merge. The run then fails naming the pull request; update that branch by hand,
+# or let the optional App below do it.
+#
+# Optional GitHub App token. With ACTIONS secrets AUTOMERGE_APP_ID (the App's
+# Client ID) and AUTOMERGE_APP_PRIVATE_KEY (its private key, the whole PEM) set,
+# the merge is made with an App token instead: a push by an App starts the
+# pull_request runs directly (no approval step), and an App granted Workflows
+# write can bring in workflow changes too. The App needs Contents write,
+# Workflows write and Pull requests read on this repository. These are the names
+# dependabot-automerge.yml reads, but that workflow runs as Dependabot and reads
+# the DEPENDABOT secret store; this one runs on push and schedule and reads the
+# ACTIONS store, so the two stores are set separately.
+on:
+  push:
+    branches: [main]
+  # Merges made with GITHUB_TOKEN (Dependabot's own auto-merge, the brands
+  # refresh) start no push workflow, and those are the usual way a second
+  # Dependabot pull request falls behind, so the schedule is what catches them.
+  # Hourly, at minute 41 UTC.
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dependabot-update-branch
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      # Approve the held pull_request runs on the new head.
+      actions: write
+      # Merge `main` into the pull request's branch.
+      contents: write
+      # List pull requests and read their auto-merge state.
+      pull-requests: read
+    env:
+      # Secrets cannot be tested in a step `if`, so expose "is the App
+      # configured" as a plain string ('true' or 'false').
+      HAS_APP: ${{ secrets.AUTOMERGE_APP_ID != '' }}
+    steps:
+      - name: Mint App token
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
+
+      # One pull request failing does not stop the others: Actions runs a step
+      # under `bash -e`, so both scripts turn that off with `set +e`, record
+      # every failure and fail the step at the end. Log lines name pull requests
+      # by number only.
+      - name: Merge main into Dependabot pull requests that are behind it
+        id: update
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+          BASE: main
+        run: |
+          set +e -u
+          repo="$GITHUB_REPOSITORY"
+          failed=0
+          updated=""
+
+          if ! candidates=$(gh api --paginate "repos/$repo/pulls?state=open&base=$BASE&per_page=100" \
+            --jq ".[] | select(.user.login == \"dependabot[bot]\" and .user.type == \"Bot\" and .head.repo.full_name == \"$repo\" and (.head.ref | startswith(\"dependabot/\")) and .auto_merge != null) | \"\(.number) \(.head.sha) \(.head.ref)\""); then
+            echo "::error::Could not list open pull requests"
+            exit 1
+          fi
+          if [ -z "$candidates" ]; then
+            echo "No open Dependabot pull request has auto-merge armed."
+          fi
+
+          while read -r pr sha ref; do
+            [ -n "$pr" ] || continue
+            # mergeStateStatus is computed lazily and reads UNKNOWN right after
+            # a push, so "behind" is decided by the compare API instead.
+            behind=$(gh api "repos/$repo/compare/$BASE...$sha" --jq '.behind_by')
+            case "$behind" in
+              "" | *[!0-9]*)
+                echo "::error::PR #$pr: could not compare its head with $BASE"
+                failed=1
+                continue
+                ;;
+            esac
+            if [ "$behind" -eq 0 ]; then
+              echo "PR #$pr: up to date with $BASE"
+              continue
+            fi
+            msg=$(printf 'Merge %s into this branch\n\n[dependabot skip]' "$BASE")
+            # 201 returns the merge commit; 204 (empty body) means nothing to merge.
+            if out=$(gh api -X POST "repos/$repo/merges" -f base="$ref" -f head="$BASE" -f commit_message="$msg" 2>"$RUNNER_TEMP/err.txt"); then
+              new=$(jq -r '.sha // empty' <<<"$out" 2>/dev/null)
+              if [ -n "$new" ]; then
+                echo "PR #$pr: was $behind commit(s) behind $BASE, merged $BASE into it"
+                updated="$updated $pr:$new"
+              else
+                echo "PR #$pr: nothing to merge (already contains $BASE)"
+              fi
+            else
+              status=$(grep -o 'HTTP [0-9]*' "$RUNNER_TEMP/err.txt" | head -1)
+              case "$status" in
+                "HTTP 409")
+                  echo "PR #$pr: conflicts with $BASE; left for Dependabot to rebase"
+                  ;;
+                *)
+                  echo "::error::PR #$pr: merging $BASE into it failed (${status:-no HTTP status}). If $BASE changed a workflow file, GITHUB_TOKEN may not push it: update this branch by hand, or configure the App token described in this workflow."
+                  failed=1
+                  ;;
+              esac
+            fi
+          done <<<"$candidates"
+
+          echo "updated=${updated# }" >>"$GITHUB_OUTPUT"
+          exit "$failed"
+
+      # Runs appear a few seconds after the push, and not all at once, so poll
+      # for three minutes and approve whatever is held each time round. Only
+      # needed when the push was made with GITHUB_TOKEN; an App's push starts the
+      # runs directly.
+      - name: Approve the held pull_request runs on the new heads
+        if: ${{ !cancelled() && steps.update.outputs.updated != '' && env.HAS_APP != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATED: ${{ steps.update.outputs.updated }}
+        run: |
+          set +e -u
+          repo="$GITHUB_REPOSITORY"
+          failed=0
+          for _ in $(seq 1 18); do
+            sleep 10
+            for pair in $UPDATED; do
+              pr=${pair%%:*}
+              sha=${pair#*:}
+              if ! ids=$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=pull_request&status=action_required" --jq '.workflow_runs[].id'); then
+                echo "::warning::PR #$pr: could not list held runs"
+                continue
+              fi
+              for id in $ids; do
+                if gh api -X POST "repos/$repo/actions/runs/$id/approve" >/dev/null; then
+                  echo "PR #$pr: approved a held run"
+                else
+                  echo "::warning::PR #$pr: could not approve a held run"
+                fi
+              done
+            done
+          done
+
+          # The required checks report only if pull_request runs exist on the
+          # new head and none is still held. Auto-merge is never re-armed here;
+          # if the push disarmed it, say so and leave it for a person.
+          for pair in $UPDATED; do
+            pr=${pair%%:*}
+            sha=${pair#*:}
+            total=$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=pull_request" --jq '.total_count') || total=""
+            held=$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=pull_request&status=action_required" --jq '.total_count') || held=""
+            if [ -z "$total" ] || [ -z "$held" ]; then
+              echo "::error::PR #$pr: could not read the runs on its new head"
+              failed=1
+            elif [ "$total" -eq 0 ]; then
+              echo "::error::PR #$pr: no pull_request runs on its new head, so its required checks will not report"
+              failed=1
+            elif [ "$held" -gt 0 ]; then
+              echo "::error::PR #$pr: $held run(s) on its new head are still awaiting approval"
+              failed=1
+            else
+              echo "PR #$pr: $total pull_request run(s) on its new head, none held"
+            fi
+            armed=$(gh api "repos/$repo/pulls/$pr" --jq '.auto_merge != null') || armed=""
+            if [ "$armed" != "true" ]; then
+              echo "::warning::PR #$pr: auto-merge is not armed after the update"
+            fi
+          done
+          exit "$failed"

@@ -18,6 +18,12 @@ name: Dependabot auto-merge
 # dependency bump (the Worker check AND the Android job) must be a required
 # check on `main`.
 #
+# `main` also requires a pull request to be up to date before it merges. When
+# `main` moves under an armed pull request, dependabot-update-branch.yml merges
+# `main` into it and gets the required checks run on the new head; this workflow
+# skips its job for that push (the actor is not Dependabot), and does not need
+# it: auto-merge stays armed across a push by a writer.
+#
 # Optional GitHub App token. A merge made with GITHUB_TOKEN triggers no push
 # workflows, so `main` gets no CI run and no Workers Builds deploy from it; a
 # merge made by a GitHub App does. To switch it on, create a GitHub App with
