@@ -65,6 +65,14 @@ export interface ReadToolOptions<S extends z.ZodType> {
   name: string;
   description: string;
   schema: S;
+  /**
+  True for the two reading tools whose first read of a document fetches it from
+  outside and keeps it. Such a tool is not run a second time when the database
+  was too busy (`AuditOptions.rerunWhenBusy`): a refusal that came after the
+  fetch would have the second run ask the health system again, and spend the
+  day's document allowance twice.
+  */
+  fetchesOnFirstRead?: boolean;
 }
 
 /** Register one tool with a hand-written body. */
@@ -87,7 +95,11 @@ export function readTool<S extends z.ZodType>(
     // safe in the direction that matters: `body` is typed `ToolBody<z.output<S>>`
     // at every call site, which is exactly the argument type the SDK will parse
     // `inputSchema` into before calling it.
-    withAudit(deps, options.name, body) as ToolCallback<S>,
+    // A tool that only reads what is stored is run once more when the database
+    // was too busy for it.
+    withAudit(deps, options.name, body, {
+      rerunWhenBusy: options.fetchesOnFirstRead !== true,
+    }) as ToolCallback<S>,
   );
 }
 

@@ -450,6 +450,7 @@ export function registerPortalDocumentContentTool(server: McpServer, deps: ToolD
     deps,
     {
       name: TOOL,
+      fetchesOnFirstRead: true,
       description:
         "Read one patient-portal document -- a letter, a My Documents entry or a scan " +
         "attached to a test result: pass an `id` from get_portal_documents. The first read " +

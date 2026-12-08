@@ -94,6 +94,7 @@ export function registerDocumentTools(server: McpServer, deps: ToolDeps): void {
     deps,
     {
       name: "get_document_text",
+      fetchesOnFirstRead: true,
       description:
         "The plain text of one clinical document, decoded from its attachment: HTML, " +
         "RTF and plain text, and a PDF's text layer. A PDF's `text` has every page " +

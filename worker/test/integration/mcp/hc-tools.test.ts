@@ -37,6 +37,7 @@ import { localDay } from "../../../src/hc/rollup/day.ts";
 import { storeBacklog } from "../../../src/hc/store/read.ts";
 import { INGEST_PATH } from "../../../src/ingest/route.ts";
 import { makeToolDeps } from "../../../src/mcp/deps-d1.ts";
+import { HealthyMcp } from "../../../src/mcp/server.ts";
 import { registerTools } from "../../../src/mcp/tools/index.ts";
 import {
   CUFF,
@@ -329,6 +330,84 @@ describe("every Health Connect tool, over the real store", () => {
     // The other phone is still there to be told about, the denied one is not.
     expect(answer.coverage.every((entry) => entry.healthSystemId !== seeded.source)).toBe(true);
   });
+});
+
+describe("every Health Connect tool at once, on one session", () => {
+  // The way an assistant really asks: one message, many tool calls, all on the
+  // same session -- so all in one Durable Object, sharing one `ToolDeps`, each
+  // started before the others have answered. This goes through the real
+  // Streamable HTTP handler and the real `HealthyMcp` object (the clock is the
+  // runtime's, which the seeded day is the day before). The bearer check in
+  // front of it is `oauth-flow.test.ts`'s subject, not this one's.
+  const session = { id: undefined as string | undefined };
+
+  async function post(message: Record<string, unknown>): Promise<string> {
+    const execution = createExecutionContext();
+    Object.assign(execution, {
+      props: { grantedAt: "2026-01-01T00:00:00Z", clientId: "client-int", grantId: "grant-int" },
+    });
+    const response = await HealthyMcp.serve("/mcp", { binding: "HEALTHY_MCP" }).fetch(
+      new Request(`${ORIGIN}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(session.id !== undefined && { "mcp-session-id": session.id }),
+        },
+        body: JSON.stringify(message),
+      }),
+      env,
+      execution,
+    );
+    session.id ??= response.headers.get("mcp-session-id") ?? undefined;
+    const text = await response.text();
+    await waitOnExecutionContext(execution);
+    expect(response.status, text.slice(0, 200)).toBeLessThan(300);
+    return text;
+  }
+
+  it("answers all of them, twice over, and audits every call", async () => {
+    await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test-client", version: "test" },
+      },
+    });
+    expect(session.id).toBeDefined();
+    await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+    const calls = [...tools(), ...tools()];
+    const answers = await Promise.all(
+      calls.map(async ([name, args], index) => {
+        const text = await post({
+          jsonrpc: "2.0",
+          id: 100 + index,
+          method: "tools/call",
+          params: { name, arguments: args },
+        });
+        // One SSE `data:` line carrying the JSON-RPC response.
+        const data = /^data: (.*)$/mu.exec(text)?.[1] ?? "null";
+        const body = JSON.parse(data) as { id?: number; result?: CallToolResult } | null;
+        return { name, id: body?.id, isError: body?.result?.isError === true };
+      }),
+    );
+
+    expect(answers.filter((answer) => answer.isError)).toStrictEqual([]);
+    expect(answers.map((answer) => answer.id)).toStrictEqual(calls.map((_, index) => 100 + index));
+    const audits = await repos.mcpAudit.listRecent(100);
+    expect(audits).toHaveLength(calls.length);
+    expect(audits.filter((audit) => !audit.ok)).toStrictEqual([]);
+    for (const [name] of tools()) {
+      expect(
+        audits.filter((audit) => audit.tool === name),
+        name,
+      ).toHaveLength(2);
+    }
+  }, 60_000);
 });
 
 describe("a resource rule on an hc: type", () => {

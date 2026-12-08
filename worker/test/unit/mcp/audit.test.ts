@@ -194,7 +194,7 @@ describe("error handling", () => {
 
     const text = JSON.stringify(result);
     expect(text).toContain("internal_error");
-    expect(text).toContain("d1_overloaded");
+    expect(text).toContain("d1_overloaded_queue");
     expect(text).not.toContain("queued");
   });
 
@@ -208,6 +208,117 @@ describe("error handling", () => {
     );
 
     await expect(handler({})).resolves.toMatchObject({ isError: true });
+  });
+});
+
+/** What D1 says when it has more queued than it will take. */
+const BUSY = "D1_ERROR: D1 DB is overloaded. Too many requests queued.";
+const NO_WAIT = { wait: () => Promise.resolve() };
+
+describe("a database that is too busy", () => {
+  it("runs a reading tool once more, on a fresh memo, and answers with what that gave", async () => {
+    const state = fakeState();
+    let runs = 0;
+    const handler = withAudit(
+      fakeDeps(state),
+      "get_conditions",
+      () => {
+        runs += 1;
+        if (runs === 1) throw new Error(BUSY);
+        return Promise.resolve(toolError("not_found"));
+      },
+      { rerunWhenBusy: true, ...NO_WAIT },
+    );
+
+    const result = await handler({});
+
+    expect(runs).toBe(2);
+    expect(JSON.stringify(result)).toContain("not_found");
+    // One call, one row: the row is of the answer that was given.
+    expect(state.audits).toHaveLength(1);
+    expect(state.audits[0]?.errorCode).toBe("not_found");
+    // The second run read everything again: what the first memoised is gone.
+    expect(state.beginCalls).toBe(2);
+  });
+
+  it("answers the failure, by its kind, when the second run is refused too", async () => {
+    const state = fakeState();
+    let runs = 0;
+    const handler = withAudit(
+      fakeDeps(state),
+      "get_conditions",
+      () => {
+        runs += 1;
+        throw new Error(BUSY);
+      },
+      { rerunWhenBusy: true, ...NO_WAIT },
+    );
+
+    const text = JSON.stringify(await handler({}));
+
+    expect(runs).toBe(2);
+    expect(text).toContain("internal_error");
+    expect(text).toContain("d1_overloaded_queue");
+    expect(state.audits).toHaveLength(1);
+    expect(state.audits[0]?.ok).toBe(false);
+  });
+
+  it("never runs a tool that acts a second time", async () => {
+    let runs = 0;
+    const handler = withAudit(
+      fakeDeps(fakeState()),
+      "sync_health_systems",
+      () => {
+        runs += 1;
+        throw new Error(BUSY);
+      },
+      NO_WAIT,
+    );
+
+    await expect(handler({})).resolves.toMatchObject({ isError: true });
+    expect(runs).toBe(1);
+  });
+
+  it("does not run again after a failure that is not the database being busy", async () => {
+    let runs = 0;
+    const handler = withAudit(
+      fakeDeps(fakeState()),
+      "get_conditions",
+      () => {
+        runs += 1;
+        throw new TypeError("not a function");
+      },
+      { rerunWhenBusy: true, ...NO_WAIT },
+    );
+
+    await expect(handler({})).resolves.toMatchObject({ isError: true });
+    expect(runs).toBe(1);
+  });
+
+  it("writes the audit row again when the database refused it, and writes it once", async () => {
+    const state = fakeState();
+    const base = fakeDeps(state);
+    let refusals = 2;
+    const deps = {
+      ...base,
+      recordAudit: (entry: Parameters<typeof base.recordAudit>[0]) => {
+        if (refusals > 0) {
+          refusals -= 1;
+          return Promise.reject(new Error(BUSY));
+        }
+        return base.recordAudit(entry);
+      },
+    };
+    const handler = withAudit(
+      deps,
+      "list_health_systems",
+      () => Promise.resolve(toolError("not_found")),
+      NO_WAIT,
+    );
+
+    await handler({});
+
+    expect(state.audits).toHaveLength(1);
   });
 });
 

@@ -14,11 +14,14 @@ them:
     health system's error body can quote the record that caused it, so no
     upstream message and no stack ever reaches the client. An unexpected one
     also carries its kind, from a closed list (`failure.ts`), in `detail`.
+    When that kind is the database being too busy, a reading tool is first run
+    once more, a moment later: see `AuditOptions`.
  4. Writes exactly one `mcp_audit` row per call: which tool, which health systems by
     id, how many items, whether it worked, how long it took -- and, when the
     caller passed a `jq` program, its SHA-256 and length (never its text, see
     `AuditJq`) with the item counts that went into and came out of it. The row
-    has nowhere to put content and this function never offers it any.
+    has nowhere to put content and this function never offers it any. A row
+    the database was too busy to take is written again, not dropped.
 
 Retention is handled here too, sampled rather than scheduled: roughly one call
 in eighty also prunes rows past a year. That keeps the daily cron free of a
@@ -29,7 +32,7 @@ import { isAppError } from "../lib/errors.ts";
 import { isToolDenied } from "../policy/rules.ts";
 import { sha256Hex } from "../sync/hash.ts";
 
-import { describeFailure } from "./failure.ts";
+import { describeFailure, isTransient } from "./failure.ts";
 import { toolError } from "./respond.ts";
 
 import type { ErrorCode } from "../lib/errors.ts";
@@ -75,6 +78,39 @@ function shouldPrune(): boolean {
   return byte < 3;
 }
 
+/** How one tool is run. Set by the registrar, never by a tool. */
+export interface AuditOptions {
+  /**
+  Run the body once more when the database refused it as too busy. Only for a
+  tool that reads: its second run cannot do anything its first did not, which
+  is what `idempotentHint` on every reading tool already promises the client.
+  A tool that acts is never run twice.
+  */
+  rerunWhenBusy?: boolean;
+  /** Waits `ms`. Injected so a test does not sleep. */
+  wait?: (ms: number) => Promise<void>;
+}
+
+/**
+How long to stand back from a busy database, in ms. D1 queues what it cannot
+run at once and refuses the rest; what was refused is taken a moment later,
+once the queue has drained. Each gap is spread by up to half its length, so
+calls refused together do not all come back together.
+*/
+const BUSY_RERUN_MS = 900;
+const AUDIT_RETRY_MS: readonly number[] = [250, 900];
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** `ms`, plus up to half of it again. */
+function spread(ms: number): number {
+  const [byte = 0] = crypto.getRandomValues(new Uint8Array(1));
+  return ms + Math.round((ms / 2) * (byte / 255));
+}
+
 /**
 Wrap one tool body into the callback `McpServer.registerTool` takes.
 
@@ -87,22 +123,29 @@ export function withAudit<Args>(
   deps: ToolDeps,
   tool: string,
   body: ToolBody<Args>,
+  options: AuditOptions = {},
 ): (args: Args) => Promise<CallToolResult> {
-  return async (args: Args): Promise<CallToolResult> => {
-    const startedMs = Date.now();
-    let outcome: ToolOutcome;
+  const wait = options.wait ?? sleep;
+
+  const attempt = async (args: Args): Promise<ToolOutcome> => {
+    // Fresh settings and fresh rules for every call: a Durable Object session
+    // lives for as long as the client keeps it open.
+    deps.beginCall();
+    if (!(await deps.mcpEnabled())) return toolError("mcp_disabled");
+    const rules = await deps.rules();
+    return isToolDenied(rules, tool)
+      ? toolError("policy_denied")
+      : body(args, { rules, now: deps.now() });
+  };
+
+  /** One attempt, with a failure turned into its answer and its description. */
+  const guarded = async (
+    args: Args,
+    startedMs: number,
+    rerun: boolean,
+  ): Promise<{ outcome: ToolOutcome; busy: boolean }> => {
     try {
-      // Fresh settings and fresh rules for every call: a Durable Object session
-      // lives for as long as the client keeps it open.
-      deps.beginCall();
-      if (await deps.mcpEnabled()) {
-        const rules = await deps.rules();
-        outcome = isToolDenied(rules, tool)
-          ? toolError("policy_denied")
-          : await body(args, { rules, now: deps.now() });
-      } else {
-        outcome = toolError("mcp_disabled");
-      }
+      return { outcome: await attempt(args), busy: false };
     } catch (error) {
       const code = classify(error);
       const failure = describeFailure(error);
@@ -115,13 +158,27 @@ export function withAudit<Args>(
         errorName: failure.name,
         errorAt: failure.at.join(" < "),
         ms: Date.now() - startedMs,
+        rerun,
       });
-      // An unexpected failure says which kind it was, so the caller can tell a
-      // busy database (call again) from a fault (report it).
-      outcome = toolError(code, code === "internal_error" ? { detail: failure.kind } : {});
+      return {
+        // An unexpected failure says which kind it was, so the caller can tell a
+        // busy database (call again) from a fault (report it).
+        outcome: toolError(code, code === "internal_error" ? { detail: failure.kind } : {}),
+        busy: code === "internal_error" && isTransient(failure.kind),
+      };
+    }
+  };
+
+  return async (args: Args): Promise<CallToolResult> => {
+    const startedMs = Date.now();
+    const first = await guarded(args, startedMs, false);
+    let { outcome } = first;
+    if (first.busy && options.rerunWhenBusy === true) {
+      await wait(spread(BUSY_RERUN_MS));
+      ({ outcome } = await guarded(args, startedMs, true));
     }
 
-    await writeAudit(deps, tool, outcome, Date.now() - startedMs, jqProgramOf(args));
+    await writeAudit(deps, tool, outcome, Date.now() - startedMs, jqProgramOf(args), wait);
     return outcome.result;
   };
 }
@@ -148,9 +205,10 @@ async function writeAudit(
   outcome: ToolOutcome,
   durationMs: number,
   program: string | undefined,
+  wait: (ms: number) => Promise<void>,
 ): Promise<void> {
   try {
-    await deps.recordAudit({
+    const entry = {
       jq: await auditJq(program, outcome),
       tool,
       clientId: deps.caller.clientId,
@@ -160,7 +218,8 @@ async function writeAudit(
       ok: outcome.errorCode === null,
       errorCode: outcome.errorCode,
       durationMs,
-    });
+    };
+    await recordAuditPatiently(deps, entry, wait);
     if (shouldPrune()) await deps.pruneAudit();
   } catch (error) {
     // A failed audit write must not turn a good answer into an error: the tool
@@ -175,4 +234,29 @@ async function writeAudit(
       errorAt: failure.at.join(" < "),
     });
   }
+}
+
+/**
+Write the row, again if the database was too busy to take it.
+
+The moment a burst of calls has D1 refuse statements is the moment their rows
+are written, and a row that is not written is a hole in the trail. A refusal
+of that kind is made before the statement runs, so writing it again cannot
+write it twice; any other failure is not retried, because it might.
+*/
+async function recordAuditPatiently(
+  deps: ToolDeps,
+  entry: Parameters<ToolDeps["recordAudit"]>[0],
+  wait: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (const pause of AUDIT_RETRY_MS) {
+    try {
+      await deps.recordAudit(entry);
+      return;
+    } catch (error) {
+      if (!isTransient(describeFailure(error).kind)) throw error;
+      await wait(spread(pause));
+    }
+  }
+  await deps.recordAudit(entry);
 }

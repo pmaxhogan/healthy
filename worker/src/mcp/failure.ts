@@ -36,6 +36,9 @@ Signatures of errors the platform raises, most specific first. The left side
 is matched against the message; only the right side is ever reported.
 */
 const SIGNATURES: readonly (readonly [RegExp, string])[] = [
+  [/D1 DB is overloaded\. Too many requests queued/iu, "d1_overloaded_queue"],
+  [/D1 DB is overloaded\. Requests queued for too long/iu, "d1_overloaded_wait"],
+  [/D1 DB is overloaded\. Too many resources/iu, "d1_overloaded_resources"],
   [/D1 DB is overloaded/iu, "d1_overloaded"],
   [/Too many API requests by single Worker invocation/iu, "d1_query_limit"],
   [/D1 DB's isolate exceeded its memory limit/iu, "d1_memory_reset"],
@@ -114,4 +117,24 @@ function framesOf(error: unknown): string[] {
 export function describeFailure(error: unknown): Failure {
   const name = error instanceof Error && IDENTIFIER.test(error.name) ? error.name : "non_error";
   return { kind: kindOf(error), name, at: framesOf(error) };
+}
+
+/**
+Kinds that say the database could not take the request just then, and not that
+anything is wrong with the request: it was refused before it ran, or the
+connection to it went. The same call a moment later is expected to work.
+*/
+const TRANSIENT: ReadonlySet<string> = new Set([
+  "d1_overloaded",
+  "d1_overloaded_queue",
+  "d1_overloaded_wait",
+  "d1_overloaded_resources",
+  "d1_reset",
+  "d1_unreachable",
+  "network_lost",
+]);
+
+/** Whether a failure of this kind is worth one more attempt. */
+export function isTransient(kind: string): boolean {
+  return TRANSIENT.has(kind);
 }

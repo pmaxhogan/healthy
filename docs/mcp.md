@@ -45,6 +45,19 @@ caller-supplied `limit` cut something - or, on the Health Connect tools alone,
 when their soft byte budget did, in which case a `cursor` says where to
 continue.
 
+A call that fails answers `isError` with `{ error, message }`: `error` is a
+stable code and `message` a fixed sentence, never text from a health system or
+from the record. `internal_error` means the failure was unexpected, and it adds
+`detail`: its kind, from a closed list in `worker/src/mcp/failure.ts`. The
+kinds that begin `d1_overloaded`, with `d1_reset`, `d1_unreachable` and
+`network_lost`, say the database could not take the request at that moment and
+not that anything is wrong with it. A reading tool that meets one is run once
+more by the server, about a second later, before it answers (`get_document_text`
+and `get_portal_document_content` excepted: their first read fetches a document), so a client sees
+one of these only when that second attempt was refused as well; calling again,
+with fewer tools at once, is then the thing to do. Any other kind is a fault
+worth reporting. Tools may be called several at a time on one session.
+
 ### Filtering server-side with `jq`
 
 Every tool, `get_document_text` included, takes an optional `jq` argument: a
@@ -2328,7 +2341,9 @@ came back, whether it succeeded, and how long it took - never the content
 of the answer. A call with a `jq` program also records the program's SHA-256
 and length and how many items went into it and came out - not its text,
 because a filter can name what the caller was looking for
-(`select(.code | test("..."))`). View it in the admin UI's MCP page (`/connectors`), or `GET
+(`select(.code | test("..."))`). A row the database was too busy to take is
+written again, twice at most, and the server logs `mcp.audit_write_failed` if
+it still could not be. View it in the admin UI's MCP page (`/connectors`), or `GET
 /api/mcp/audit?limit=`. Rows older than 365 days are pruned automatically
 (by the daily cron, and probabilistically on a small fraction of tool
 calls, so an idle deployment does not accumulate them indefinitely either).
