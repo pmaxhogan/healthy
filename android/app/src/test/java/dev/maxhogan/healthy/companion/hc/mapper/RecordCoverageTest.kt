@@ -17,7 +17,10 @@ class RecordCoverageTest {
     private val recordsPackage = "androidx/health/connect/client/records/"
 
     private fun libraryRecordClasses(): List<Class<*>> {
-        val location = StepsRecord::class.java.protectionDomain.codeSource.location
+        val location =
+            checkNotNull(StepsRecord::class.java.protectionDomain?.codeSource?.location) {
+                "the Health Connect client library has no code source to scan"
+            }
         val root = File(location.toURI())
         val names =
             if (root.isDirectory) {
