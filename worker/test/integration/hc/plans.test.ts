@@ -30,6 +30,7 @@ import {
   chunkScanSql,
   listOrigins,
   readRecords,
+  sessionRowsSql,
   storeBacklog,
 } from "../../../src/hc/store/read.ts";
 import { PRUNE_DAY_SQL } from "../../../src/hc/store/rebuild.ts";
@@ -529,4 +530,45 @@ describe("what every tool call reads first", () => {
       expect(await rowsRead(STORE_BACKLOG_SQL, ...bound), other).toBeLessThan(10);
     }
   });
+
+  it.each(["hc_sleep_night", "hc_exercise_session"] as const)(
+    "reads the sessions of a window from %s by when they ended, not every session before it",
+    async (table) => {
+      const deviceId = await seedDevice(repos);
+      // Three hundred hour-long sessions, one a day, the newest ending at `T`.
+      const DAY_MS = 24 * HOUR_MS;
+      const days = JSON.stringify(Array.from({ length: 300 }, (_, index) => index));
+      await env.DB.prepare(
+        `INSERT INTO ${table} (device_id, record_id_blind, start_ms, end_ms, updated_at, payload_enc)
+         SELECT ?1, printf('s-%03d', value), ?2 - value * ?3 - ?4, ?2 - value * ?3, 0, 'x'
+           FROM json_each(?5)`,
+      )
+        .bind(deviceId, T, DAY_MS, HOUR_MS, days)
+        .run();
+      const sql = sessionRowsSql(table);
+      // The last week: `end` then `start` of the window, as the reader binds them.
+      const week = [deviceId, T + 1, T - 7 * DAY_MS] as const;
+
+      const detail = await plan(sql, ...week);
+      const { results, meta } = await env.DB.prepare(sql)
+        .bind(...week)
+        .all<{ record_id_blind: string }>();
+
+      expect(detail.join(" / ")).toContain(
+        `SEARCH ${table} USING INDEX ${table}_end (device_id=? AND end_ms>?`,
+      );
+      // The eight sessions that end in the week, oldest first, and nothing of the other 292.
+      expect(results.map((row) => row.record_id_blind)).toStrictEqual([
+        "s-007",
+        "s-006",
+        "s-005",
+        "s-004",
+        "s-003",
+        "s-002",
+        "s-001",
+        "s-000",
+      ]);
+      expect(meta.rows_read).toBeLessThan(30);
+    },
+  );
 });

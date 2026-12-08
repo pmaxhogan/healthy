@@ -103,8 +103,10 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   walks the sealed payloads: a `GROUP BY` or a `!=` over one read tens of
   thousands of fat rows a call, and several calls at once had D1 refuse every
   statement in flight as overloaded (2026-12-08). Seek instead (`LIST_ORIGINS_SQL`,
-  `STORE_BACKLOG_SQL` in `worker/src/hc/store/read.ts`), and pin the plan and
-  the rows read in `worker/test/integration/hc/plans.test.ts`.
+  `STORE_BACKLOG_SQL` and `sessionRowsSql` in `worker/src/hc/store/read.ts`), and
+  pin the plan and the rows read in `worker/test/integration/hc/plans.test.ts`.
+  A new index can change the plan of a statement that never named one: that
+  file is where it shows.
 - Statements are nearly free in production (about a millisecond); round trips
   are not (about 20 ms a read, 65 to 80 ms a commit). `hc.slice` logs
   `roundTrips`, `executed` and `sqlMs`: measure there before optimising, and do

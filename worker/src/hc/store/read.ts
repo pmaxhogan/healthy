@@ -512,19 +512,33 @@ interface SessionRow {
   payload_enc: string;
 }
 
+/**
+The sessions of one summary table with anything in a window, by start.
+
+A session overlaps a window when it starts before the window ends and ends at
+or after it starts. Read along the start index, that walked every session
+before the window's end -- every night there has ever been, for last week's --
+and fetched each row to look at its end. Sessions end in nearly the order they
+start, so this reads by `end_ms` instead (`<table>_end`, migration 0031): it
+begins at the first session that could reach the window and stops being
+selective only for a window far in the past, and the index holds `start_ms`
+too, so a session that does not overlap never costs its row. A session of any
+length is found: nothing here assumes how long one may run.
+Bound: device, the window's end, the window's start.
+*/
+export function sessionRowsSql(table: "hc_sleep_night" | "hc_exercise_session"): string {
+  return `SELECT record_id_blind, payload_enc FROM ${table} INDEXED BY ${table}_end
+          WHERE device_id = ? AND start_ms < ? AND end_ms >= ?
+          ORDER BY start_ms, record_id_blind`;
+}
+
 async function sessionRows(
   ctx: Ctx,
   table: "hc_sleep_night" | "hc_exercise_session",
   window: Omit<RecordWindow, "type" | "origins">,
 ): Promise<{ id: string; payload: unknown }[]> {
   const rows = await all<SessionRow>(
-    ctx.db
-      .prepare(
-        `SELECT record_id_blind, payload_enc FROM ${table}
-          WHERE device_id = ? AND start_ms < ? AND end_ms >= ?
-          ORDER BY start_ms, record_id_blind`,
-      )
-      .bind(window.deviceId, window.endMs, window.startMs),
+    ctx.db.prepare(sessionRowsSql(table)).bind(window.deviceId, window.endMs, window.startMs),
   );
   return Promise.all(
     rows.map(async (row) => ({

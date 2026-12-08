@@ -128,11 +128,18 @@ export function clearKeysStatement(
     .bind(deviceId, kind, JSON.stringify(keys));
 }
 
-/** The statement `markSessionsStatement` runs, exported so its plan can be asserted. */
+/**
+The statement `markSessionsStatement` runs, exported so its plan can be asserted.
+
+The index is named: the end index the tools read sessions by (migration 0031)
+holds every column this reads, and the planner would take it for that and
+give up the two bounds on `start_ms` that keep this to the sessions around
+the window.
+*/
 export function markSessionsSql(kind: "sleep" | "exercise"): string {
   const table = kind === "sleep" ? "hc_sleep_night" : "hc_exercise_session";
   return `INSERT INTO hc_dirty (device_id, kind, key, marked_at)
-       SELECT device_id, ?, record_id_blind, ? FROM ${table}
+       SELECT device_id, ?, record_id_blind, ? FROM ${table} INDEXED BY ${table}_range
         WHERE device_id = ? AND start_ms >= ? AND start_ms <= ? AND end_ms >= ?
        ON CONFLICT (device_id, kind, key) DO UPDATE SET marked_at = excluded.marked_at`;
 }
