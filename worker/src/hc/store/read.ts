@@ -265,20 +265,40 @@ export async function readRecords(ctx: Ctx, window: RecordWindow): Promise<HcRec
 }
 
 /**
+The origins of one record type, each with the hour of its first chunk.
+
+`hc_chunks` is clustered on its key, so its rows ARE the table: asking for
+`min(hour_utc) ... GROUP BY origin_hash` walks every row of the type, payload
+and all -- twenty thousand of them for a year of heart rate, a couple of
+seconds on a cold database -- to name two apps. This seeks instead: the next
+origin after the last one found, then that origin's first hour, a few rows an
+origin however much it has written. A chunk's first row is always part 0
+(worker/src/hc/store/chunks.ts), so an origin's first row is that hour's.
+Bound: device, type.
+*/
+export const LIST_ORIGINS_SQL = `WITH RECURSIVE o (origin_hash) AS (
+         SELECT min(origin_hash) FROM hc_chunks
+          WHERE device_id = ?1 AND record_type = ?2
+          UNION ALL
+         SELECT (SELECT min(c.origin_hash) FROM hc_chunks AS c
+                  WHERE c.device_id = ?1 AND c.record_type = ?2
+                    AND c.origin_hash > o.origin_hash)
+           FROM o WHERE o.origin_hash IS NOT NULL
+       )
+       SELECT o.origin_hash,
+              (SELECT min(c.hour_utc) FROM hc_chunks AS c
+                WHERE c.device_id = ?1 AND c.record_type = ?2
+                  AND c.origin_hash = o.origin_hash AND c.part = 0) AS hour_utc
+         FROM o WHERE o.origin_hash IS NOT NULL`;
+
+/**
 The origin apps that have written records of one type, with their package
 names -- which exist only inside sealed payloads, so one chunk per origin is
 opened to read them.
 */
 export async function listOrigins(ctx: Ctx, deviceId: string, type: string): Promise<OriginRef[]> {
-  // Part 0 only: a chunk's continuation rows are not more chunks.
   const firsts = await all<{ origin_hash: string; hour_utc: number }>(
-    ctx.db
-      .prepare(
-        `SELECT origin_hash, min(hour_utc) AS hour_utc FROM hc_chunks
-          WHERE device_id = ? AND record_type = ? AND part = 0
-          GROUP BY origin_hash`,
-      )
-      .bind(deviceId, type),
+    ctx.db.prepare(LIST_ORIGINS_SQL).bind(deviceId, type),
   );
   const keys = firsts.map((row) => ({ type, originHash: row.origin_hash, hourUtc: row.hour_utc }));
   const chunks = await readChunks(ctx, deviceId, keys);
@@ -561,6 +581,30 @@ export interface StoreBacklog {
 }
 
 /**
+What a device still has outstanding, in one statement.
+
+Every Health Connect tool call runs this, so nothing in it may read in
+proportion to what is stored. The last line is the one that did: "is there a
+day rollup built for another zone" has no row to stop at when the answer is
+no, which is nearly always, and so read every day rollup there is. A digest
+that is not this one is below it or above it, and each of those is a seek on
+`hc_rollup_day_zone` (migration 0030). Bound: device, the zone's digest, and
+the two ends of the parked marks' kinds.
+*/
+export const STORE_BACKLOG_SQL = `SELECT (SELECT count(DISTINCT batch_id) FROM hc_ingest_queue
+                  WHERE device_id = ?1 AND parked_at IS NULL) AS batches,
+                (SELECT count(DISTINCT batch_id) FROM hc_ingest_queue
+                  WHERE device_id = ?1 AND parked_at IS NOT NULL) AS parked,
+                (SELECT count(*) FROM hc_dirty
+                  WHERE device_id = ?1 AND (kind < ?3 OR kind >= ?4)) AS dirty,
+                (SELECT count(*) FROM hc_dirty
+                  WHERE device_id = ?1 AND kind >= ?3 AND kind < ?4) AS parkedMarks,
+                (EXISTS (SELECT 1 FROM hc_rollup_day INDEXED BY hc_rollup_day_zone
+                          WHERE device_id = ?1 AND tz_digest < ?2)
+                 OR EXISTS (SELECT 1 FROM hc_rollup_day INDEXED BY hc_rollup_day_zone
+                             WHERE device_id = ?1 AND tz_digest > ?2)) AS rezone`;
+
+/**
 What a device still has outstanding. Anything non-zero or true means an
 answer from the rollups or the summaries may not include everything yet.
 */
@@ -572,21 +616,7 @@ export async function storeBacklog(ctx: Ctx, deviceId: string): Promise<StoreBac
     dirty: number;
     parkedMarks: number;
     rezone: number;
-  }>(
-    ctx.db
-      .prepare(
-        `SELECT (SELECT count(DISTINCT batch_id) FROM hc_ingest_queue
-                  WHERE device_id = ?1 AND parked_at IS NULL) AS batches,
-                (SELECT count(DISTINCT batch_id) FROM hc_ingest_queue
-                  WHERE device_id = ?1 AND parked_at IS NOT NULL) AS parked,
-                (SELECT count(*) FROM hc_dirty
-                  WHERE device_id = ?1 AND (kind < ?3 OR kind >= ?4)) AS dirty,
-                (SELECT count(*) FROM hc_dirty
-                  WHERE device_id = ?1 AND kind >= ?3 AND kind < ?4) AS parkedMarks,
-                EXISTS (SELECT 1 FROM hc_rollup_day WHERE device_id = ?1 AND tz_digest != ?2) AS rezone`,
-      )
-      .bind(deviceId, digest, PARKED_PREFIX, `${PARKED_PREFIX}~`),
-  );
+  }>(ctx.db.prepare(STORE_BACKLOG_SQL).bind(deviceId, digest, PARKED_PREFIX, `${PARKED_PREFIX}~`));
   return {
     queuedBatches: row?.batches ?? 0,
     parkedBatches: row?.parked ?? 0,

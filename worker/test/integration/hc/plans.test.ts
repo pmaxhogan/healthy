@@ -22,7 +22,16 @@ import {
   nextDirtySql,
 } from "../../../src/hc/store/dirty.ts";
 import { HOUR_MS } from "../../../src/hc/store/keys.ts";
-import { SPILL_SCAN, WINDOW_SCAN, chunkScanSql, readRecords } from "../../../src/hc/store/read.ts";
+import {
+  LIST_ORIGINS_SQL,
+  SPILL_SCAN,
+  STORE_BACKLOG_SQL,
+  WINDOW_SCAN,
+  chunkScanSql,
+  listOrigins,
+  readRecords,
+  storeBacklog,
+} from "../../../src/hc/store/read.ts";
 import { PRUNE_DAY_SQL } from "../../../src/hc/store/rebuild.ts";
 import { LOOKUP_INDEX_SQL, TOMBSTONE_SQL } from "../../../src/hc/store/record-index.ts";
 import { RECOUNT_SQL } from "../../../src/hc/store/sync-state.ts";
@@ -34,11 +43,13 @@ import {
   heartRate,
   interval,
   MINUTE_MS,
+  PHONE,
   resetHc,
   seedDevice,
   steps,
   T,
   testCtx,
+  WEARABLE,
 } from "./helpers.ts";
 
 beforeEach(resetHc);
@@ -437,5 +448,85 @@ describe("reading the head of the queue", () => {
     expect(await rowsRead(HEAD_SQL, deviceId, deviceId)).toBeLessThan(10);
     const head = await repos.hcIngestQueue.head(deviceId);
     expect(head?.batchId).toBe("batch-0000");
+  });
+});
+
+// These two run on every Health Connect tool call, whatever it was asked: the
+// first once per record type, the second once per phone. Each used to read a
+// row for everything the phone had ever stored, and several calls at once had
+// D1 refuse every statement in flight as overloaded.
+describe("what every tool call reads first", () => {
+  it("names a type's origins by seeking from one to the next, not by walking its chunks", async () => {
+    const { deviceId } = await populated();
+    await enqueue(repos, deviceId, {
+      batchId: "batch-0002",
+      upserts: [
+        steps("p-0", T, 3, { origin: PHONE }),
+        steps("p-1", T + HOUR_MS, 3, { origin: PHONE }),
+      ],
+    });
+    await drain(ctx, deviceId);
+
+    const detail = await plan(LIST_ORIGINS_SQL, deviceId, "Steps");
+    const origins = await listOrigins(ctx, deviceId, "Steps");
+
+    // Each step is a seek on the key: the next origin, then its first hour.
+    expect(detail.join(" / ")).toMatch(
+      /SEARCH c USING PRIMARY KEY \(device_id=\? AND record_type=\? AND origin_hash>\?\)/u,
+    );
+    expect(detail.join(" / ")).toMatch(
+      /SEARCH c USING PRIMARY KEY \(device_id=\? AND record_type=\? AND origin_hash=\?\)/u,
+    );
+    expect(origins.map((origin) => origin.origin)).toStrictEqual([PHONE, WEARABLE]);
+    // Two origins, more than sixty chunks: a few rows each, not one per chunk.
+    expect(await rowsRead(LIST_ORIGINS_SQL, deviceId, "Steps")).toBeLessThan(15);
+    // A type with nothing stored costs one look and names nobody.
+    expect(await rowsRead(LIST_ORIGINS_SQL, deviceId, "Weight")).toBeLessThan(5);
+    expect(await listOrigins(ctx, deviceId, "Weight")).toStrictEqual([]);
+  });
+
+  it("asks for day rollups of another zone by two seeks, not by reading every day", async () => {
+    const { deviceId } = await populated();
+    const built = await env.DB.prepare(
+      "SELECT tz_digest FROM hc_rollup_day WHERE device_id = ? LIMIT 1",
+    )
+      .bind(deviceId)
+      .first<{ tz_digest: string }>();
+    const digest = built?.tz_digest ?? "";
+    expect(digest).not.toBe("");
+    // Three hundred more days built for the same zone.
+    const days = JSON.stringify(Array.from({ length: 300 }, (_, index) => index));
+    await env.DB.prepare(
+      `INSERT INTO hc_rollup_day (device_id, record_type, origin_hash, day, tz_digest, updated_at, payload_enc)
+       SELECT ?1, 'Steps', '~more', printf('2020-%03d', value), ?2, 0, 'x' FROM json_each(?3)`,
+    )
+      .bind(deviceId, digest, days)
+      .run();
+    const bound = [deviceId, digest, "p", "p~"] as const;
+
+    const detail = await plan(STORE_BACKLOG_SQL, ...bound);
+
+    expect(detail.join(" / ")).toMatch(
+      /USING COVERING INDEX hc_rollup_day_zone \(device_id=\? AND tz_digest<\?\)/u,
+    );
+    expect(detail.join(" / ")).toMatch(
+      /USING COVERING INDEX hc_rollup_day_zone \(device_id=\? AND tz_digest>\?\)/u,
+    );
+    // Nothing is waiting, and saying so reads no day rollup at all.
+    expect(await rowsRead(STORE_BACKLOG_SQL, ...bound)).toBeLessThan(10);
+    const settled = await storeBacklog(ctx, deviceId);
+    expect(settled.rezonePending).toBe(false);
+
+    // One day left over from another zone, whichever side of this one it sorts.
+    for (const other of ["!", "~"]) {
+      await env.DB.prepare(
+        "UPDATE hc_rollup_day SET tz_digest = ?2 WHERE device_id = ?1 AND day = '2020-007'",
+      )
+        .bind(deviceId, other)
+        .run();
+      const waiting = await storeBacklog(ctx, deviceId);
+      expect(waiting.rezonePending, other).toBe(true);
+      expect(await rowsRead(STORE_BACKLOG_SQL, ...bound), other).toBeLessThan(10);
+    }
   });
 });

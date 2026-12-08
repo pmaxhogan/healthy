@@ -98,6 +98,13 @@ body is the only copy of those records. These hold for `worker/src/hc/**`,
   (`worker/src/hc/store/read.ts`): that re-rolls every stored day, and the hour
   rollups under them, by the path a change of zone takes, with nothing to run
   by hand.
+- **Nothing every tool call runs may read in proportion to what is stored.**
+  `hc_chunks` and the rollup tables are `WITHOUT ROWID`, so walking their key
+  walks the sealed payloads: a `GROUP BY` or a `!=` over one read tens of
+  thousands of fat rows a call, and several calls at once had D1 refuse every
+  statement in flight as overloaded (2026-12-08). Seek instead (`LIST_ORIGINS_SQL`,
+  `STORE_BACKLOG_SQL` in `worker/src/hc/store/read.ts`), and pin the plan and
+  the rows read in `worker/test/integration/hc/plans.test.ts`.
 - Statements are nearly free in production (about a millisecond); round trips
   are not (about 20 ms a read, 65 to 80 ms a commit). `hc.slice` logs
   `roundTrips`, `executed` and `sqlMs`: measure there before optimising, and do
