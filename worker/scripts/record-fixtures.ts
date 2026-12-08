@@ -737,9 +737,13 @@ async function main(): Promise<void> {
 try {
   await main();
 } catch (error) {
-  console.error(
-    `\nrecord-fixtures failed: ${error instanceof Error ? error.message : String(error)}`,
+  // One line, whatever the message holds: it can quote a server's response, and
+  // a line break in it would forge a log line of this script's own.
+  const reason = (error instanceof Error ? error.message : String(error)).replaceAll(
+    /[\r\n]+/gu,
+    " ",
   );
+  console.error(`\nrecord-fixtures failed: ${reason}`);
   printUsage();
   process.exit(1);
 }
