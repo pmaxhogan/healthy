@@ -760,6 +760,11 @@ guarantee is two parts, and it is worth being precise about which is which:
   written as given - so clinical content, practitioner names, addresses and
   organisation identities must not be handed to the logger at all. Reviews check
   new log calls against that rule.
+- An MCP tool call that fails unexpectedly is logged, and answered, without its
+  error's message, which can quote a record. `worker/src/mcp/failure.ts` reports
+  a kind from a closed list (the platform's own error signatures map to constants
+  in that file), the error's class name and the function names on its stack, and
+  `worker/test/unit/mcp/failure.test.ts` holds it to that.
 
 The ingest route and the Health Connect runner log only this app's own device id,
 batch ids, counts, byte sizes, durations and stable `errorCode`s: never a token,

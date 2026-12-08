@@ -12,7 +12,8 @@ them:
     out; this is the cheap path, not the trusted one.)
  3. Turns any thrown error into an `isError` answer with a stable code. A
     health system's error body can quote the record that caused it, so no
-    upstream message and no stack ever reaches the client.
+    upstream message and no stack ever reaches the client. An unexpected one
+    also carries its kind, from a closed list (`failure.ts`), in `detail`.
  4. Writes exactly one `mcp_audit` row per call: which tool, which health systems by
     id, how many items, whether it worked, how long it took -- and, when the
     caller passed a `jq` program, its SHA-256 and length (never its text, see
@@ -28,6 +29,7 @@ import { isAppError } from "../lib/errors.ts";
 import { isToolDenied } from "../policy/rules.ts";
 import { sha256Hex } from "../sync/hash.ts";
 
+import { describeFailure } from "./failure.ts";
 import { toolError } from "./respond.ts";
 
 import type { ErrorCode } from "../lib/errors.ts";
@@ -103,9 +105,20 @@ export function withAudit<Args>(
       }
     } catch (error) {
       const code = classify(error);
-      // The logger redacts, and only the code and the tool name go in regardless.
-      deps.log.warn("mcp.tool_failed", { tool, errorCode: code });
-      outcome = toolError(code);
+      const failure = describeFailure(error);
+      // The logger redacts, and nothing of the error's message goes in regardless:
+      // the code, and `describeFailure`'s closed vocabulary (see failure.ts).
+      deps.log.warn("mcp.tool_failed", {
+        tool,
+        errorCode: code,
+        errorKind: failure.kind,
+        errorName: failure.name,
+        errorAt: failure.at.join(" < "),
+        ms: Date.now() - startedMs,
+      });
+      // An unexpected failure says which kind it was, so the caller can tell a
+      // busy database (call again) from a fault (report it).
+      outcome = toolError(code, code === "internal_error" ? { detail: failure.kind } : {});
     }
 
     await writeAudit(deps, tool, outcome, Date.now() - startedMs, jqProgramOf(args));
@@ -153,6 +166,13 @@ async function writeAudit(
     // A failed audit write must not turn a good answer into an error: the tool
     // has already run and the data has already been filtered. It is logged as a
     // warning, which is the signal that the trail has a hole in it.
-    deps.log.warn("mcp.audit_write_failed", { tool, errorCode: classify(error) });
+    const failure = describeFailure(error);
+    deps.log.warn("mcp.audit_write_failed", {
+      tool,
+      errorCode: classify(error),
+      errorKind: failure.kind,
+      errorName: failure.name,
+      errorAt: failure.at.join(" < "),
+    });
   }
 }

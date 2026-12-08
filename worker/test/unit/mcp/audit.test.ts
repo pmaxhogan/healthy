@@ -184,6 +184,18 @@ describe("error handling", () => {
     expect(text).toContain("internal_error");
     expect(text).not.toContain("line 42");
     expect(text).not.toContain("TypeError");
+    expect(text).toContain("unclassified");
+  });
+
+  it("says what kind of failure it was, from the closed list and nothing else", async () => {
+    const result = await runBody(() => {
+      throw new Error("D1_ERROR: D1 DB is overloaded. Too many requests queued.");
+    });
+
+    const text = JSON.stringify(result);
+    expect(text).toContain("internal_error");
+    expect(text).toContain("d1_overloaded");
+    expect(text).not.toContain("queued");
   });
 
   it("still answers when the audit write itself fails", async () => {
