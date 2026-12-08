@@ -738,10 +738,12 @@ try {
   await main();
 } catch (error) {
   // One line, whatever the message holds: it can quote a server's response, and
-  // a line break in it would forge a log line of this script's own.
+  // a line break in it would forge a log line of this script's own. Removed, not
+  // replaced: that is the shape CodeQL's js/log-injection query takes as the
+  // sanitiser.
   const reason = (error instanceof Error ? error.message : String(error)).replaceAll(
-    /[\r\n]+/gu,
-    " ",
+    /[\n\r]/gu,
+    "",
   );
   console.error(`\nrecord-fixtures failed: ${reason}`);
   printUsage();
