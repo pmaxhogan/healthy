@@ -290,9 +290,11 @@ portal having a bad night has refused a password it took an hour before and an
 hour after. The hourly runs then report `portal_signin_retry_wait` for a
 little under four hours, and the next one tries once more. If that is refused
 too the account is parked and the reconnect card opens; a refusal on the
-owner's own "Sign in now" parks at once. While it waits, the Health systems
-page and the MCP show the portal as not synced, and "Sign in now" ends the
-wait immediately.
+owner's own "Sign in now" parks at once. While it waits, each hourly run in
+the Runs table carries `portal_signin_retry_wait` and the MCP reports
+`last_sync_failed` for that health system; the portal card itself shows
+nothing, because the account is still `active`. "Sign in now" ends the wait
+immediately.
 
 **Not every OAuth failure opens a reconnect card.** Only `invalid_grant` on a
 _refresh_ attempt means "the owner must reconnect": the refresh token
