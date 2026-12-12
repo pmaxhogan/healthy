@@ -221,3 +221,89 @@ describe("a sign-in the portal did not answer", () => {
     expect(fix.upstreams.trelloCards).toStrictEqual([]);
   });
 });
+
+// An account is only `active` because its credentials signed in, so one refusal
+// on a sign-in nobody was watching is as likely the portal's bad night as a
+// changed password: it is recorded and tried once more (`ensureSession` spaces
+// the second try). The owner's own sign-in, and any second refusal, park.
+function refused(fix: Fixture, unattended: boolean): ReturnType<typeof failSignIn> {
+  return failSignIn(fix.ctx, fix.healthSystemId, "portal_login_failed", fix.deps, { unattended });
+}
+
+describe("a password the portal refused when nobody was watching", () => {
+  it("records the refusal and leaves an active account active, with no card", async () => {
+    const fix = await fixture();
+
+    const outcome = await refused(fix, true);
+
+    expect(outcome).toStrictEqual({ phase: "failed", code: "portal_login_failed" });
+    const repos = syncRepos(fix.ctx);
+    const account = await repos.portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("active");
+    expect(account?.last_error_code).toBe("portal_login_failed");
+    expect(account?.needs_reauth_since).toBeNull();
+    expect(fix.upstreams.trelloCards).toStrictEqual([]);
+    expect(await repos.alerts.getOpen(`portal:${fix.healthSystemId}`)).toBeNull();
+  });
+
+  it("parks and cards on the second refusal in a row", async () => {
+    const fix = await fixture();
+
+    await refused(fix, true);
+    await refused(fix, true);
+
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("needs_reauth");
+    expect(fix.upstreams.trelloCards).toHaveLength(1);
+    expect(fix.upstreams.trelloCards[0]?.name).toBe(
+      "Reconnect A Example Health patient portal to Healthy",
+    );
+  });
+
+  it("starts over after a sign-in that worked", async () => {
+    const fix = await fixture();
+
+    await refused(fix, true);
+    await syncRepos(fix.ctx).portalAccounts.markActive(fix.healthSystemId);
+    await refused(fix, true);
+
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("active");
+    expect(fix.upstreams.trelloCards).toStrictEqual([]);
+  });
+
+  it("parks at once when the owner asked for the sign-in", async () => {
+    const fix = await fixture();
+
+    await refused(fix, false);
+
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("needs_reauth");
+    expect(fix.upstreams.trelloCards).toHaveLength(1);
+  });
+
+  it("parks at once an account whose credentials have never signed in", async () => {
+    const fix = await fixture();
+    // Saving credentials is what un-proves them: the state goes back to none.
+    await syncRepos(fix.ctx).portalAccounts.setCredentials(fix.healthSystemId, {
+      username: "someone",
+      password: "changed",
+    });
+
+    await refused(fix, true);
+
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("needs_reauth");
+    expect(fix.upstreams.trelloCards).toHaveLength(1);
+  });
+
+  it("gives no second chance to any other refusal", async () => {
+    const fix = await fixture();
+
+    await failSignIn(fix.ctx, fix.healthSystemId, "portal_locked", fix.deps, { unattended: true });
+
+    const account = await syncRepos(fix.ctx).portalAccounts.get(fix.healthSystemId);
+    expect(account?.session_state).toBe("needs_reauth");
+    expect(fix.upstreams.trelloCards).toHaveLength(1);
+  });
+});

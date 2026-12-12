@@ -71,6 +71,7 @@ import {
   portalDeps,
   recentSessionAge,
   startSignIn,
+  upstreamFields,
 } from "./portal-signin.ts";
 
 import type { Ctx } from "../db/client.ts";
@@ -429,7 +430,11 @@ export class PortalSignInRunner extends DurableObject<Env> {
       await this.holdLock();
       await this.ctx.storage.setAlarm(Date.now() + result.delayMs);
     } catch (error) {
-      log.warn("portal.job_failed", { healthSystemId: job.healthSystemId, ...errorFields(error) });
+      log.warn("portal.job_failed", {
+        healthSystemId: job.healthSystemId,
+        ...errorFields(error),
+        ...upstreamFields(error),
+      });
       // The job is over either way, and ended BEFORE the failure is recorded: if
       // recording it throws too (D1 down), the platform's retry of this alarm
       // must find no job, not one at `begin` that would log in again.

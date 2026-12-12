@@ -26,6 +26,7 @@ import {
 } from "../../../src/sync/portal-pages-sync.ts";
 import {
   RECENT_SESSION_SECONDS,
+  REFUSED_SIGN_IN_RETRY_SECONDS,
   UNATTENDED_CODES_PER_DAY,
   UNATTENDED_CODE_GAP_SECONDS,
   recentSessionAge,
@@ -1459,6 +1460,242 @@ describe("the scheduled run, which nobody is watching", () => {
     // And an owner-driven code is not counted against the unattended allowance.
     const row = await accountOf(fix);
     expect(row?.unattended_codes_today).toBe(UNATTENDED_CODES_PER_DAY);
+  });
+});
+
+/** What a portal that will not take the stored password throws from `login`. */
+function refusedLogin(): AppError {
+  return new AppError("portal_login_failed", "synthetic refusal");
+}
+
+describe("a password the portal refused on a scheduled sign-in", () => {
+  // The incident these pin down: a portal having a bad night refused the stored
+  // password once, in tens of milliseconds, and accepted the same password the
+  // next time anyone tried. The one refusal parked the account and carded the
+  // owner, and the portal went unread until they pressed "Sign in now". An
+  // account is only ever `active` because these credentials signed in, so the
+  // scheduled run now gives one refusal a single, spaced second try.
+
+  interface Night {
+    fix: Fixture;
+    at: ReturnType<typeof clock>;
+    /** The hourly run, on a context that can open a Trello card. */
+    run: () => Promise<RunSummary>;
+    /** Sync-failure streaks counted against the portal. */
+    streaks: () => Promise<unknown[]>;
+  }
+
+  /** A dead session whose sign-in the portal refuses, an hour into the clock's day. */
+  async function refusedNight(): Promise<Night> {
+    const at = clock();
+    const fix = await fixture({
+      now: at.now,
+      portal: { alive: false, loginStatus: "signed_in", loginError: refusedLogin() },
+    });
+    const ctx = syncCtx({ trello: true, now: at.now });
+    // The default budget of three leaves the scheduled run a single attempt a
+    // day; production runs with a larger one, which is what lets a second try
+    // happen the same night.
+    await setSetting(ctx, "portal_login_attempt_limit", 12);
+    return {
+      fix,
+      at,
+      run: () =>
+        runCalendarSync(ctx, {
+          trigger: "calendar",
+          portalOnly: true,
+          deps: { ...fix.upstreams.deps, portalAdapter: fix.portal.adapter },
+        }),
+      streaks: () =>
+        syncRepos(ctx).syncFailures.listForSubject(`portal:${fix.healthSystem.healthSystemId}`),
+    };
+  }
+
+  it("leaves the account active after one refusal, with no card and no failure streak", async () => {
+    const night = await refusedNight();
+
+    const summary = await night.run();
+
+    expect(night.fix.portal.calls.logins).toBe(1);
+    expect(summary.portalErrors).toStrictEqual(["portal_login_failed"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("active");
+    // What the portal said is on the row, so the Health systems page and the
+    // MCP both show a portal that did not sync.
+    expect(row?.last_error_code).toBe("portal_login_failed");
+    expect(row?.needs_reauth_since).toBeNull();
+    expect(night.fix.upstreams.trelloCards).toStrictEqual([]);
+    const subject = `portal:${night.fix.healthSystem.healthSystemId}`;
+    expect(await syncRepos(night.fix.ctx).alerts.getOpen(subject)).toBeNull();
+    await expect(night.streaks()).resolves.toStrictEqual([]);
+  });
+
+  it("does not sign in again until the spacing has passed, and those waits are not failures", async () => {
+    const night = await refusedNight();
+    await night.run();
+
+    night.at.advance(3600);
+    const hourLater = await night.run();
+    night.at.advance(REFUSED_SIGN_IN_RETRY_SECONDS - 3600 - 1);
+    const justShort = await night.run();
+
+    // Not even the password: a second refusal is the one that parks.
+    expect(night.fix.portal.calls.logins).toBe(1);
+    expect(hourLater.portalErrors).toStrictEqual(["portal_signin_retry_wait"]);
+    expect(justShort.portalErrors).toStrictEqual(["portal_signin_retry_wait"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("active");
+    expect(night.fix.upstreams.trelloCards).toStrictEqual([]);
+    await expect(night.streaks()).resolves.toStrictEqual([]);
+  });
+
+  it("signs in by itself once the spacing has passed and the portal takes the password", async () => {
+    const night = await refusedNight();
+    night.fix.portal.visits = [portalVisit({ csn: "c-1" })];
+    await night.run();
+
+    night.at.advance(REFUSED_SIGN_IN_RETRY_SECONDS);
+    night.fix.portal.loginError = null;
+    const summary = await night.run();
+
+    expect(night.fix.portal.calls.logins).toBe(2);
+    expect(summary.portalErrors).toStrictEqual([]);
+    expect(summary.portalVisits).toBe(1);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("active");
+    expect(row?.last_error_code).toBeNull();
+    expect(night.fix.upstreams.trelloCards).toStrictEqual([]);
+  });
+
+  it("parks the account and cards the owner when the second try is refused too", async () => {
+    const night = await refusedNight();
+    await night.run();
+
+    night.at.advance(REFUSED_SIGN_IN_RETRY_SECONDS);
+    const summary = await night.run();
+    night.at.advance(3600);
+    await night.run();
+
+    // Two attempts and no third: the run after a park does not touch the portal.
+    expect(night.fix.portal.calls.logins).toBe(2);
+    expect(summary.portalErrors).toStrictEqual(["portal_login_failed"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("needs_reauth");
+    expect(row?.last_error_code).toBe("portal_login_failed");
+    expect(night.fix.upstreams.trelloCards).toHaveLength(1);
+    expect(night.fix.upstreams.trelloCards[0]?.desc).toContain("portal_login_failed");
+  });
+
+  it("keeps the refusal on the account when the same pass had already read the visits", async () => {
+    // The session can end between the visits read and the messages read, and the
+    // messages retry signs in through the same gate. A pass that read the visits
+    // goes on to mark the account good; it must not wipe the refusal with it, or
+    // the next hourly run would sign in again as if nothing had been refused.
+    const night = await refusedNight();
+    night.fix.portal.visits = [portalVisit({ csn: "csn-1" })];
+    night.fix.portal.messagesError = new AppError("portal_session_expired", "synthetic expiry");
+    let checks = 0;
+    Object.defineProperty(night.fix.portal, "alive", {
+      // Alive for the visits read, dead from the messages retry on.
+      get: () => {
+        checks += 1;
+        return checks === 1;
+      },
+      // Ignored: the getter decides.
+      set: (_value: boolean) => _value,
+    });
+
+    const first = await night.run();
+    night.at.advance(3600);
+    const second = await night.run();
+
+    expect(first.portalVisits).toBe(1);
+    expect(night.fix.portal.calls.logins).toBe(1);
+    expect(second.portalErrors).toStrictEqual(["portal_signin_retry_wait"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("active");
+    expect(row?.last_error_code).toBe("portal_login_failed");
+    expect(night.fix.upstreams.trelloCards).toStrictEqual([]);
+  });
+
+  it("counts a second try the portal never answered, and waits out the spacing again", async () => {
+    const night = await refusedNight();
+    await night.run();
+
+    night.at.advance(REFUSED_SIGN_IN_RETRY_SECONDS);
+    night.fix.portal.loginError = new AppError("portal_unreachable", "synthetic outage");
+    const summary = await night.run();
+
+    expect(night.fix.portal.calls.logins).toBe(2);
+    expect(summary.portalErrors).toStrictEqual(["portal_unreachable"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("active");
+    await expect(night.streaks()).resolves.toMatchObject([
+      { check_name: "visits", failures: 1, last_error_code: "portal_unreachable" },
+    ]);
+
+    // The refusal is still on the account, so the spacing starts over from the
+    // attempt that was not answered: see `refusedSignInWait`.
+    night.at.advance(3600);
+    const hourLater = await night.run();
+    expect(night.fix.portal.calls.logins).toBe(2);
+    expect(hourLater.portalErrors).toStrictEqual(["portal_signin_retry_wait"]);
+  });
+
+  it("parks at once when the owner's own run is refused: they are there to see it", async () => {
+    const night = await refusedNight();
+    const ctx = syncCtx({ trello: true, now: night.at.now });
+
+    const summary = await runCalendarSync(ctx, {
+      trigger: "manual",
+      portalOnly: true,
+      deps: { ...night.fix.upstreams.deps, portalAdapter: night.fix.portal.adapter },
+    });
+
+    expect(summary.portalErrors).toStrictEqual(["portal_login_failed"]);
+    const row = await accountOf(night.fix);
+    expect(row?.session_state).toBe("needs_reauth");
+    expect(night.fix.upstreams.trelloCards).toHaveLength(1);
+  });
+
+  it("logs which call was refused and how, and never the portal's host", async () => {
+    const at = clock();
+    const fix = await fixture({
+      now: at.now,
+      portal: {
+        alive: false,
+        loginError: new AppError("portal_login_failed", "synthetic refusal", {
+          endpoint: "ShellLogin",
+          status: 401,
+          via: "status",
+        }),
+      },
+    });
+    await setSetting(fix.ctx, "portal_login_attempt_limit", 12);
+    const { log, lines } = recordingLog();
+
+    await runCalendarSync(
+      { ...fix.ctx, log },
+      {
+        trigger: "calendar",
+        portalOnly: true,
+        deps: { ...fix.upstreams.deps, portalAdapter: fix.portal.adapter },
+      },
+    );
+
+    const failed = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(failed.find((line) => line.event === "portal.signin.failed")).toMatchObject({
+      errorCode: "portal_login_failed",
+      upstreamEndpoint: "ShellLogin",
+      upstreamStatus: 401,
+      refusedVia: "status",
+    });
+    expect(failed.find((line) => line.event === "portal.signin.result")).toMatchObject({
+      phase: "failed",
+      errorCode: "portal_login_failed",
+      unattended: true,
+    });
+    expect(lines.join("\n")).not.toContain(PORTAL_ORIGIN);
   });
 });
 

@@ -215,6 +215,8 @@ const CODE_MESSAGES: Record<string, string> = {
     "The sign-in was cut off before it finished. Nothing is wrong with the password: press Sign in now to try again.",
   portal_signin_deferred:
     "The portal signed the session out. The hourly sync is holding off signing in again, to space out emailed codes or to keep the day's last attempts for you; Sign in now does it immediately.",
+  portal_signin_retry_wait:
+    "The portal refused the stored password once. The hourly sync tries once more a few hours later; Sign in now does it immediately.",
   portal_discovery_failed:
     "Could not find a patient portal at that address. Check the URL and try again.",
   portal_redirected_offsite:

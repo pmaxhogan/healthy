@@ -148,6 +148,71 @@ const TRANSIENT_SIGN_IN_CODES: ReadonlySet<string> = new Set([
   "portal_signin_interrupted",
 ]);
 
+/** The portal answered the sign-in by refusing the credentials. */
+const REFUSED = "portal_login_failed";
+
+/**
+How long the scheduled sync waits before it tries a refused password again.
+
+A little under four hours, so the fourth hourly run after the refusal is the
+one that tries. The incident this exists for: a portal having a bad night
+refused the stored password in 62 ms, and refused a second client's (the same
+password) nearly two hours later; both had signed in with it earlier that night
+and both did again, unchanged, once someone pressed the button. A retry an hour
+later would have been refused as well and parked the account anyway. Waiting
+costs only a few hours of a portal that was not going to be read either way.
+*/
+export const REFUSED_SIGN_IN_RETRY_SECONDS = 4 * 60 * 60 - 5 * 60;
+
+/** The scheduled sync is waiting out the spacing after a refused password. */
+export const SIGN_IN_RETRY_WAIT = "portal_signin_retry_wait";
+
+/**
+Whether this account is inside the wait after one refused password.
+
+True only for an account `failSignIn` left `active` behind a first refusal,
+and only until `REFUSED_SIGN_IN_RETRY_SECONDS` have passed since the attempt
+that was refused (`last_login_at`, which `recordLoginAttempt` stamps before
+the credentials are sent). Any later attempt moves that stamp, which is right:
+the spacing is from the last time the portal was asked. The cost, accepted: a
+second try the portal does not answer (`portal_unreachable`) is counted toward
+the failing-sync alert but starts the spacing over, so a portal that stays
+unreachable behind a refusal is tried every four hours, not hourly, until the
+owner presses "Sign in now" or that alert opens.
+*/
+export function refusedSignInWait(
+  account: { session_state: string; last_error_code: string | null; last_login_at: number | null },
+  now: number,
+): boolean {
+  return (
+    account.session_state === "active" &&
+    account.last_error_code === REFUSED &&
+    account.last_login_at !== null &&
+    now - account.last_login_at < REFUSED_SIGN_IN_RETRY_SECONDS
+  );
+}
+
+/**
+What a thrown portal failure says about the call that failed, for the log.
+
+`errorFields` gives the code and this app's own HTTP mapping of it (`status`,
+which for a refused sign-in is always 502 and says nothing about the portal).
+These are the portal's side: which call (`endpoint` is this client's own label
+for it, never a URL), the status the portal answered with, and how a refusal
+was recognised. A failed sign-in keeps no capture, so this line is the whole
+record of what the portal did.
+*/
+export function upstreamFields(error: unknown): Record<string, unknown> {
+  if (!isAppError(error) || error.details === undefined) return {};
+  const { endpoint, status, via, reason } = error.details;
+  return {
+    ...(typeof endpoint === "string" && { upstreamEndpoint: endpoint }),
+    ...(typeof status === "number" && { upstreamStatus: status }),
+    ...(typeof via === "string" && { refusedVia: via }),
+    ...(typeof reason === "string" && { reason }),
+  };
+}
+
 /**
 Whether a failed sign-in opens the reconnect card straight away.
 
@@ -329,6 +394,18 @@ A transient failure (`TRANSIENT_SIGN_IN_CODES`) records neither: the account
 keeps whatever state it had, so an `active` one is signed in again by the next
 scheduled run and a parked one stays parked behind the card it already has.
 
+**One refused password, on a sign-in nobody was watching, does not park
+either.** An account is `active` only because these credentials signed in
+(saving new ones resets it to `none`, and the scheduled sync signs in to
+nothing else), so a refusal out of nowhere is at least as likely the portal's
+fault as a changed password, and it cannot be told apart from one: see
+`REFUSED_SIGN_IN_RETRY_SECONDS`. The code is recorded on the row, which stays
+`active`; `ensureSession` holds the scheduled sync off for the spacing and
+then tries once more. That second refusal parks and cards, as does a first one
+on the owner's own sign-in (`unattended` unset: they are watching it happen,
+and the page tells them). One more attempt, hours later, and then nothing: the
+caution about walking an account into a lockout still stands.
+
 Never throws. A failure to write the failure must not turn into a second,
 different failure for the caller to interpret.
 */
@@ -337,13 +414,22 @@ export async function failSignIn(
   healthSystemId: string,
   code: string,
   deps: PortalDeps,
+  options: { unattended?: boolean } = {},
 ): Promise<SignInOutcome> {
   if (TRANSIENT_SIGN_IN_CODES.has(code)) {
-    ctx.log.warn("portal.signin.transient", { healthSystemId, code });
+    // `errorCode`, not `code`: the logger redacts a key named exactly `code`.
+    ctx.log.warn("portal.signin.transient", { healthSystemId, errorCode: code });
     return { phase: "failed", code };
   }
   try {
     const repos = makeRepos(ctx);
+    if (code === REFUSED && options.unattended === true) {
+      const row = await repos.portalAccounts.get(healthSystemId);
+      if (row?.session_state === "active" && row.last_error_code !== REFUSED) {
+        await repos.portalAccounts.noteSignInRefused(healthSystemId, code);
+        return { phase: "failed", code };
+      }
+    }
     const previous = await repos.portalAccounts.markNeedsReauth(healthSystemId, code);
     if (alertsNow(code, previous)) {
       await openReconnectAlert(ctx, { healthSystemId, portal: true }, code, deps.deps);
@@ -556,8 +642,14 @@ export async function signInAndWait(
     await noteCodeMissed(ctx, sendCodeAt, deps.deps);
     return await failSignIn(ctx, healthSystemId, "portal_2fa_required", deps);
   } catch (error) {
-    ctx.log.warn("portal.signin.failed", { healthSystemId, ...errorFields(error) });
-    return await failSignIn(ctx, healthSystemId, codeOf(error), deps);
+    ctx.log.warn("portal.signin.failed", {
+      healthSystemId,
+      ...errorFields(error),
+      ...upstreamFields(error),
+    });
+    return await failSignIn(ctx, healthSystemId, codeOf(error), deps, {
+      unattended: options.unattended === true,
+    });
   } finally {
     // Whatever happened: a failed sign-in still leaves cookies worth keeping.
     if (session !== null) await persistQuietly(ctx, healthSystemId, session);

@@ -119,10 +119,12 @@ import {
   OTP_WAIT_SECONDS,
   OWNER_RESERVED_ATTEMPTS,
   SIGN_IN_DEFERRED,
+  SIGN_IN_RETRY_WAIT,
   attemptsLeft,
   failSignIn,
   openPortalSession,
   portalDeps,
+  refusedSignInWait,
   signInAndWait,
   unattendedCodeWait,
 } from "./portal-signin.ts";
@@ -359,16 +361,27 @@ sign-in already in flight, or a sign-in the portal did not answer
 (`portal_unreachable`, which `failSignIn` deliberately does not park on). Each ends by itself, but a portal that has not
 synced for three runs is a portal the owner can bring back with "Sign in
 now", and nothing else tells them that out of band.
+
+One more is not counted: a password the portal refused once, and the runs
+that wait out the spacing before the single second try
+(`portal_signin_retry_wait`, and the refusal itself, which leaves the account
+`active` with the code on it). That wait is a few hours by design, so counting
+it would open the failing-sync card for the very outage the wait exists to
+sit through. It is bounded without the count: the second try either signs in,
+is refused (parked, and the reconnect card opens), or is not answered, which
+is counted here like any other.
 */
 async function noteNoSession(
   input: PortalPassInput,
   healthSystemId: string,
   code: string | undefined,
 ): Promise<void> {
-  if (code === undefined || code === "portal_session_expired") return;
+  if (code === undefined || code === "portal_session_expired" || code === SIGN_IN_RETRY_WAIT)
+    return;
   try {
     const account = await input.repos.portalAccounts.get(healthSystemId);
     if (account?.session_state !== "active") return;
+    if (code === account.last_error_code && refusedSignInWait(account, input.ctx.now())) return;
   } catch (error) {
     input.ctx.log.warn("portal.state_unread", { healthSystemId, ...errorFields(error) });
     return;
@@ -873,9 +886,14 @@ async function syncPortalCalendar(
   // unless this very pass parked the account after the visits were read (a
   // messages retry whose sign-in failed): then the parked state and its card
   // are the truth, and erasing them would have the next pass sign in again.
+  // The same holds for a password that retry had refused once: the account is
+  // still `active`, but the refusal on it is what spaces the one second try,
+  // and `markActive` would wipe it.
   const account = await repos.portalAccounts.get(healthSystemId);
   if (account?.session_state === "needs_reauth") {
     ctx.log.info("portal.kept_parked", { healthSystemId });
+  } else if (account !== null && refusedSignInWait(account, ctx.now())) {
+    ctx.log.info("portal.kept_refused", { healthSystemId });
   } else {
     await repos.portalAccounts.markActive(healthSystemId);
     await resolveReconnectAlert(ctx, { healthSystemId, portal: true }, input.deps);
@@ -944,6 +962,12 @@ Only the last ends in `portal_signin_needs_owner` and a reconnect card: a
 code is really needed and the run may not ask for one. The other two are
 waits that end on their own, reported as `portal_signin_deferred` with the
 account left `active`.
+
+And one wait of its own: after a password the portal refused once
+(`failSignIn`), it does not sign in again until
+`REFUSED_SIGN_IN_RETRY_SECONDS` have passed, and says
+`portal_signin_retry_wait`. The try after that is the last: a second refusal
+parks the account.
 */
 async function ensureSession(
   input: PortalPassInput,
@@ -964,6 +988,18 @@ async function ensureSession(
     return null;
   }
 
+  const unattended = input.unattended === true;
+  if (unattended) {
+    const account = await input.repos.portalAccounts.get(healthSystemId);
+    if (account !== null && refusedSignInWait(account, ctx.now())) {
+      // Checked before the budget: this is the more specific reason, and the
+      // wait must not spend an attempt finding out the portal still says no.
+      ctx.log.info("portal.signin.retry_wait", { healthSystemId });
+      input.state.summary.portalErrors.push(SIGN_IN_RETRY_WAIT);
+      return null;
+    }
+  }
+
   const left = await attemptsLeft(ctx, healthSystemId);
   if (left <= 0) {
     ctx.log.warn("portal.attempts_exhausted", { healthSystemId });
@@ -971,7 +1007,6 @@ async function ensureSession(
     input.state.summary.portalErrors.push(outcome.code ?? "portal_attempts_exhausted");
     return null;
   }
-  const unattended = input.unattended === true;
   if (unattended && left <= OWNER_RESERVED_ATTEMPTS) {
     // A wait that ends on its own, at the next UTC day, like the spacing below:
     // the account stays active and nothing is opened, so a portal that signs in
@@ -1002,11 +1037,23 @@ async function ensureSession(
   input.signedIn ??= new Set();
   input.signedIn.add(healthSystemId);
   let outcome;
+  const startedMs = Date.now();
   try {
     outcome = await signInAndWait(ctx, healthSystemId, deps, waitSeconds, { unattended });
   } finally {
     await releasePortalSignIn(ctx, healthSystemId);
   }
+  // One line per sign-in this pass made, whatever came of it: how long the
+  // portal took is the difference between a password it checked and a refusal
+  // that never reached the check.
+  ctx.log.info("portal.signin.result", {
+    healthSystemId,
+    phase: outcome.phase,
+    // `errorCode`, not `code`: the logger redacts a key named exactly `code`.
+    errorCode: outcome.code,
+    unattended,
+    ms: Date.now() - startedMs,
+  });
   if (outcome.phase !== "signed_in") {
     input.state.summary.portalErrors.push(outcome.code ?? "internal");
     return null;

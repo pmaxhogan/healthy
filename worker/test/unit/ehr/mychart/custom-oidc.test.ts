@@ -103,6 +103,13 @@ async function reasonOf(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected the promise to reject");
 }
 
+/** The details of the failure a login meets when the shell answers it with `answer`. */
+async function refusedBy(answer: () => Response): Promise<unknown> {
+  const stub = routed({ "POST /shellwebapi/login": answer });
+  const failure = await failureOf(client(stub).login(CREDENTIALS));
+  return failure.details;
+}
+
 async function failureOf(promise: Promise<unknown>): Promise<AppError> {
   try {
     await promise;
@@ -296,6 +303,22 @@ describe("login", () => {
     });
 
     await expect(codeOf(client(stub).login(CREDENTIALS))).resolves.toBe("portal_login_failed");
+  });
+
+  it("says how each refusal was recognised, for the log", async () => {
+    // A refused sign-in keeps no capture, so this is all that is left to tell a
+    // status the shell answered from a sentence in a 200 from a plain "no".
+    await expect(refusedBy(() => json({ success: false }, { status: 401 }))).resolves.toStrictEqual(
+      { endpoint: "ShellLogin", status: 401, via: "status" },
+    );
+    await expect(
+      refusedBy(() => json({ message: "The password is incorrect." })),
+    ).resolves.toStrictEqual({ endpoint: "ShellLogin", status: 200, via: "marker" });
+    await expect(refusedBy(() => json({ authenticated: false }))).resolves.toStrictEqual({
+      endpoint: "ShellLogin",
+      status: 200,
+      via: "not_signed_in",
+    });
   });
 
   it("reports portal_locked when the shell says the account is locked out", async () => {

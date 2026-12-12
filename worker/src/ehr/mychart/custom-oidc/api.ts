@@ -145,9 +145,21 @@ Turn a refused API call into the right stable code.
 
 `locked` first, because it is the one that has to stop the retry loop for the
 day; everything else is the caller's `fallback`.
+
+`via` is how the refusal was recognised: the HTTP status, a sentence in a body
+that answered 200 (`marker`), or a 200 that said outright nobody was signed in
+(the caller passes that one). It exists for the log. A refused sign-in keeps
+no capture, and "rejected the credentials" is this client's reading, not the
+shell's words: a shell whose own back end was down has refused a password it
+accepted an hour before and an hour after.
 */
-function refusal(response: PortalResponse, endpoint: string, fallback: "login" | "code"): AppError {
-  const details = { endpoint, status: response.status };
+function refusal(
+  response: PortalResponse,
+  endpoint: string,
+  fallback: "login" | "code",
+  via: "status" | "marker" | "not_signed_in" = response.status >= 400 ? "status" : "marker",
+): AppError {
+  const details = { endpoint, status: response.status, via };
   if (bodyMentions(response.body, CUSTOM_MARKERS.locked)) {
     return new AppError("portal_locked", "the shell locked the account", details);
   }
@@ -201,7 +213,7 @@ export async function postLogin(
   // skip this: without it a rejected password would go on to the bridge and be
   // reported as a handoff problem.
   if (!mfaRequired && no(fields, LOGIN_RESPONSE_KEYS.signedIn)) {
-    throw refusal(response, "ShellLogin", "login");
+    throw refusal(response, "ShellLogin", "login", "not_signed_in");
   }
   const userId = str(fields, LOGIN_RESPONSE_KEYS.userId);
   return {

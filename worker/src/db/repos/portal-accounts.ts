@@ -439,6 +439,21 @@ export function makePortalAccountsRepo(ctx: Ctx) {
     },
 
     /**
+    The portal refused the stored credentials once, on a sign-in nobody was
+    watching, and the account is not parked for it.
+
+    Only the code is recorded: the account stays `active`, which is what keeps
+    it in the scheduled sync for the one second try `failSignIn` allows, and
+    the code on an `active` row is how that second try is told from a first.
+    `markActive` clears it, like any other failure.
+    */
+    async noteSignInRefused(healthSystemId: string, errorCode: string): Promise<void> {
+      await require_(healthSystemId);
+      await patch(healthSystemId, { last_error_code: errorCode });
+      ctx.log.warn("portal_accounts.refused_once", { healthSystemId, errorCode });
+    },
+
+    /**
     Sign-in attempts used today.
 
     Zero once the stored day is not today's: see the module comment on why the

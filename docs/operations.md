@@ -281,6 +281,19 @@ once, worded by the fix (re-enter the password, or just press "Sign in now"),
 except a first verification code that never arrived, which is carded by the
 sweep at the end of that hour's scheduled sync if the account is still parked.
 
+Two failures do not park at all. A sign-in the portal never answered
+(`portal_unreachable`) leaves the account `active`, and the next hourly run
+signs in again. And a password the portal refused **once, on a scheduled
+sign-in** (`portal_login_failed`) is recorded on the account, which stays
+`active`: an account is only active because that password signed in, and a
+portal having a bad night has refused a password it took an hour before and an
+hour after. The hourly runs then report `portal_signin_retry_wait` for a
+little under four hours, and the next one tries once more. If that is refused
+too the account is parked and the reconnect card opens; a refusal on the
+owner's own "Sign in now" parks at once. While it waits, the Health systems
+page and the MCP show the portal as not synced, and "Sign in now" ends the
+wait immediately.
+
 **Not every OAuth failure opens a reconnect card.** Only `invalid_grant` on a
 _refresh_ attempt means "the owner must reconnect": the refresh token
 expired, was revoked in the portal, or was invalidated by a password reset
