@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-07T22:53:20.908Z",
+  "generatedAt": "2026-12-15T06:40:28.204Z",
   "source": "https://open.epic.com/Endpoints/Brands",
-  "count": 781,
+  "count": 782,
   "brands": [
     {
       "id": "c5f287a7-e01d-4745-a773-ce0d41710e55",
@@ -1850,11 +1850,6 @@
       ]
     },
     {
-      "id": "48169391-da87-4c0e-af4f-f5bc885502db",
-      "name": "CommuniCare+OLE",
-      "fhirBaseUrl": "https://webprd.ochin.org/prd-fhir/CCOLEMYCHART/api/FHIR/R4"
-    },
-    {
       "id": "121c4554-38eb-4a46-b42a-87a50009e537",
       "name": "Community Health Care, Inc",
       "fhirBaseUrl": "https://webprd.ochin.org/prd-fhir/CHCQCA/api/FHIR/R4"
@@ -3427,7 +3422,7 @@
     {
       "id": "db55f90e-37fc-4ff2-8b97-7c5ab153b1e4",
       "name": "Infirmary",
-      "fhirBaseUrl": "https://ssproxyprod.infirmaryhealth.org/epicFHIR/MYCPRD/api/FHIR/R4",
+      "fhirBaseUrl": "https://ihproxyprod.infirmaryhealth.org/epicFHIR/MYCPRD/api/FHIR/R4",
       "locations": [
         "Bay Minette, AL",
         "GULF SHORES, AL",
@@ -5005,7 +5000,7 @@
     {
       "id": "c25d2b32-1b97-4b37-8723-fd7ab270e077",
       "name": "NorthBay Health",
-      "fhirBaseUrl": "https://epicproxy.et1510.epichosted.com/APIProxyPRD/api/FHIR/R4",
+      "fhirBaseUrl": "https://epicproxy.et1510.epichosted.com/APIProxyPRD/NBH/api/FHIR/R4",
       "locations": [
         "Fairfield, CA",
         "Vacaville, CA",
@@ -5195,6 +5190,11 @@
       ]
     },
     {
+      "id": "48169391-da87-4c0e-af4f-f5bc885502db",
+      "name": "OLE",
+      "fhirBaseUrl": "https://webprd.ochin.org/prd-fhir/CCOLEMYCHART/api/FHIR/R4"
+    },
+    {
       "id": "04f2b444-fe2f-4402-a0b8-7656fe88e38c",
       "name": "Olmsted Medical Center",
       "fhirBaseUrl": "https://epicproxy.et1077.epichosted.com/APIPROXYPRD/HOME/api/FHIR/R4",
@@ -5380,6 +5380,7 @@
         "GLENWOOD SPRINGS, CO"
       ],
       "aliases": [
+        "Ivinson Memorial Hospital",
         "UCHealth Affiliated Clinics and Hospitals MyChart",
         "Vail Health",
         "Valley View Hospital"
@@ -5480,9 +5481,9 @@
       "locations": [
         "GREENVILLE, KY",
         "MADISONVILLE, KY",
+        "Owensboro, KY",
         "Leitchfield, KY",
-        "HENDERSON, KY",
-        "OWENSBORO, KY"
+        "HENDERSON, KY"
       ]
     },
     {
@@ -5814,9 +5815,9 @@
       "locations": [
         "Kankakee, IL",
         "Olympia Fields, IL",
+        "Chicago, IL",
         "Reno, NV",
-        "Rumford, ME",
-        "EAST NORRITON, PA"
+        "Rumford, ME"
       ]
     },
     {
@@ -6397,8 +6398,8 @@
         "San Diego, CA",
         "SAN YSIDRO, CA",
         "National City, CA",
-        "San Ysidro, CA",
-        "Campo, CA"
+        "Chula Vista, CA",
+        "San Ysidro, CA"
       ]
     },
     {
@@ -6996,11 +6997,11 @@
       "name": "St. David's",
       "fhirBaseUrl": "https://stdavidsfhirprd.app.medcity.net/fhir-proxy/api/FHIR/R4",
       "locations": [
+        "Cedar Park, TX",
+        "Austin, TX",
         "AUSTIN, TX",
         "MARBLE FALLS, TX",
-        "ROUND ROCK, TX",
-        "FREDERICKSBURG, TX",
-        "Austin, TX"
+        "ROUND ROCK, TX"
       ],
       "aliases": [
         "Arlington Maternal Fetal Specialists"
@@ -8558,6 +8559,14 @@
         "Plant City, FL",
         "Zephyrhills, FL",
         "Ruskin, FL"
+      ]
+    },
+    {
+      "id": "51b5dd3d-dd9c-43ba-ac7e-68e81e480f1d",
+      "name": "Wayne Healthcare",
+      "fhirBaseUrl": "https://rx.premierhealthpartners.org/fhir/WAYNE/api/FHIR/R4",
+      "locations": [
+        "GREENVILLE, OH"
       ]
     },
     {
