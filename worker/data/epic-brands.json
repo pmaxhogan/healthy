@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-15T06:40:28.204Z",
+  "generatedAt": "2026-12-21T18:58:40.013Z",
   "source": "https://open.epic.com/Endpoints/Brands",
-  "count": 782,
+  "count": 783,
   "brands": [
     {
       "id": "c5f287a7-e01d-4745-a773-ce0d41710e55",
@@ -127,6 +127,25 @@
       "aliases": [
         "Child Guidance and Family Solutions",
         "Summit County Public Health"
+      ]
+    },
+    {
+      "id": "81dee213-3306-4d50-ab23-95382720b32b",
+      "name": "Alamance County Health Department",
+      "fhirBaseUrl": "https://epsoap.conehealth.com/FHIRProxy/api/FHIR/R4",
+      "aliases": [
+        "Al-Aqsa Community Clinic",
+        "Alliance Medical Associates",
+        "Authoracare Collective",
+        "Carolinas Nephrology and Hypertension Associates",
+        "Free Clinic of Rockingham County",
+        "Hospice of the Piedmont",
+        "Mustard Seed Community Health",
+        "Nova Medical Associates",
+        "Pioneer Ambulatory Surgery Center",
+        "Prime Health Medical Clinic, P.A.",
+        "Randolph Primary Care",
+        "UNCG School of Nursing Minerva's Mobile Health"
       ]
     },
     {
@@ -256,8 +275,8 @@
         "Langdon, ND",
         "NORTHWOOD, ND",
         "Dunseith, ND",
-        "Cloquet, MN",
-        "Maddock, ND"
+        "Maddock, ND",
+        "Warroad, MN"
       ]
     },
     {
@@ -1376,7 +1395,7 @@
         "Cortland, NY",
         "Elmira, NY",
         "ELMIRA, NY",
-        "Syracuse, NY"
+        "ITHACA, NY"
       ],
       "aliases": [
         "Crouse Health"
@@ -1746,7 +1765,10 @@
     {
       "id": "a1b5c6a1-2876-468b-809a-957bfcab3a08",
       "name": "CMH",
-      "fhirBaseUrl": "https://epicproxy.et0714.epichosted.com/APIProxyPRD/api/FHIR/R4"
+      "fhirBaseUrl": "https://epicproxy.et0714.epichosted.com/APIProxyPRD/api/FHIR/R4",
+      "locations": [
+        "Cloquet, MN"
+      ]
     },
     {
       "id": "907b754c-e77f-41d1-a238-67c74c15fd19",
@@ -2919,7 +2941,7 @@
     {
       "id": "cb716a95-40d6-4747-8e03-dcb682883d8d",
       "name": "Golden Valley Health Centers",
-      "fhirBaseUrl": "https://ep-rps.gvhc.org/FHIR-PRD/api/FHIR/R4",
+      "fhirBaseUrl": "https://ep-rps.gvhc.org/FHIR-PRD/HOME/api/FHIR/R4",
       "locations": [
         "TURLOCK, CA",
         "NEWMAN, CA",
@@ -3047,6 +3069,9 @@
         "OAKLAND, CA",
         "Kissimmee, FL",
         "Celebration, FL"
+      ],
+      "aliases": [
+        "Celebration"
       ]
     },
     {
@@ -4248,7 +4273,7 @@
         "Jamaica, NY",
         "Brooklyn, NY",
         "SOUTH OZONE PARK, NY",
-        "Melville, NY"
+        "ELMHURST, NY"
       ]
     },
     {
@@ -5262,11 +5287,13 @@
         "K'ima:w Medical Center",
         "LALGBT Center",
         "Muckleshoot Tribal Health & Wellness Center",
+        "Neighborhood Health Center",
         "Nottawaseppi Huron Band of the Potawatomi",
         "PacificSource PACE",
         "Piedmont Health",
         "Pueblo Community Health Center",
         "Puyallup Tribal Health Authority",
+        "Quileute Tribe",
         "Rocky Boy Health Center",
         "San Diego County",
         "Siskiyou Community Health Center",
@@ -5715,7 +5742,7 @@
     {
       "id": "340a9620-1f1a-40da-b900-e49e0c9f5ca2",
       "name": "Planned Parenthood",
-      "fhirBaseUrl": "https://epicproxy.et1154.epichosted.com/FHIRProxy/api/FHIR/R4",
+      "fhirBaseUrl": "https://epicproxy.et1154.epichosted.com/FHIRProxy/MYCHARTPP/api/FHIR/R4",
       "locations": [
         "PHOENIX, AZ",
         "Upper Darby, PA",
@@ -5961,7 +5988,6 @@
         "Cascade Community Health",
         "Cancer Care NorthWest",
         "Barrett Hospital and Healthcare",
-        "Butte Native Wellness",
         "Clark Fork Valley Hospital",
         "Columbia Basin Hospital",
         "Community Hospital for Anaconda",
@@ -6312,7 +6338,7 @@
     {
       "id": "1566d360-4709-4a25-85aa-8404702756f6",
       "name": "Saint Francis Healthcare System",
-      "fhirBaseUrl": "https://reverseproxy.sfmc.net/fhirproxyprd/api/FHIR/R4",
+      "fhirBaseUrl": "https://reverseproxy.sfmc.net/fhirproxyprd/HOME/api/FHIR/R4",
       "locations": [
         "CAPE GIRARDEAU, MO",
         "SCOTT CITY, MO",
