@@ -42,6 +42,7 @@
       { "name": "FULL_REFRESH", "class_name": "FullRefreshRunner" },
       { "name": "PORTAL_SIGNIN", "class_name": "PortalSignInRunner" },
       { "name": "HC_INGEST", "class_name": "HcIngestRunner" },
+      { "name": "US_EGRESS", "class_name": "UsEgress" },
     ],
   },
   "migrations": [
@@ -69,6 +70,13 @@
       // alarm, one budgeted slice per invocation: a batch of backfill is more
       // D1 queries than one request may make.
       "new_sqlite_classes": ["HcIngestRunner"],
+    },
+    {
+      "tag": "v5",
+      // Forwards requests to the upstreams that refuse Cloudflare locations
+      // outside the US: a cron runs anywhere, an object in the `us` jurisdiction
+      // does not. Keeps no state. See worker/src/lib/outbound.ts.
+      "new_sqlite_classes": ["UsEgress"],
     },
   ],
   "triggers": {

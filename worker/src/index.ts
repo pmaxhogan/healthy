@@ -48,6 +48,7 @@ export { HealthyMcp } from "./mcp/server.ts";
 export { FullRefreshRunner } from "./sync/runner.ts";
 export { PortalSignInRunner } from "./sync/portal-runner.ts";
 export { HcIngestRunner } from "./hc/runner.ts";
+export { UsEgress } from "./lib/outbound.ts";
 
 /**
 The library requires a non-optional `fetch` on the handlers it is given, while

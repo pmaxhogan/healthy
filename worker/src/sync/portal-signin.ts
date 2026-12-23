@@ -66,6 +66,7 @@ import { getSetting } from "../db/settings.ts";
 import { CookieJar, createPortalAdapter } from "../ehr/mychart/index.ts";
 import { AppError, isAppError } from "../lib/errors.ts";
 import { errorFields } from "../lib/log.ts";
+import { outboundFetch } from "../lib/outbound.ts";
 import { parseAllowlistCsv } from "../mail/classify.ts";
 
 import { noteCodeMissed, noteCodeReceived, openReconnectAlert } from "./alerts.ts";
@@ -94,11 +95,7 @@ export interface PortalDeps {
 /** The deps a portal call needs, resolved from `SyncDeps`. */
 export function portalDeps(deps: SyncDeps = {}): PortalDeps {
   return {
-    // Bound, not passed by reference: an unbound `fetch` loses its `this` in
-    // workerd, which throws "Illegal invocation" the moment anything calls it
-    // as `x.fetchImpl(...)` -- as `worker/health-systems/mychart/http.ts` does. See
-    // `worker/src/api/ports.ts`'s `defaults()`, which has the same fix already.
-    fetchImpl: deps.fetchImpl ?? ((input, init) => fetch(input, init)),
+    fetchImpl: deps.fetchImpl ?? outboundFetch,
     sleep: deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
     deps,
   };

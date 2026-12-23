@@ -20,13 +20,16 @@ Put the resulting ids into `worker/wrangler.jsonc`:
 - `account_id` - your Cloudflare account id.
 
 The Durable Object bindings - `HEALTHY_MCP` (`HealthyMcp`), `FULL_REFRESH`
-(`FullRefreshRunner`), `PORTAL_SIGNIN` (`PortalSignInRunner`) and `HC_INGEST`
-(`HcIngestRunner`) - and their `new_sqlite_classes` migrations are already
+(`FullRefreshRunner`), `PORTAL_SIGNIN` (`PortalSignInRunner`), `HC_INGEST`
+(`HcIngestRunner`) and `US_EGRESS` (`UsEgress`) - and their `new_sqlite_classes` migrations are already
 correct in `worker/wrangler.jsonc` and do not need editing. The class and binding
 names are fixed by their migration tags and must not change. `HC_INGEST` (the
 `v4` tag) is the one added for the Android companion app: one object per paired
-phone, applying that phone's queued uploads from an alarm. It is created by the
-deploy; there is nothing to provision.
+phone, applying that phone's queued uploads from an alarm. `US_EGRESS` (the `v5`
+tag) is one stateless object in Cloudflare's `us` jurisdiction that forwards
+requests to ModMed, whose servers answer 403 to some Cloudflare locations outside
+the United States (`worker/src/lib/outbound.ts`). Both are created by the deploy;
+there is nothing to provision.
 
 Then apply the schema:
 

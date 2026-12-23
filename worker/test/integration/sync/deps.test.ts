@@ -3,8 +3,8 @@
 // `worker/src/ehr/mychart/http.ts` calls its `fetchImpl` as `deps.fetchImpl(...)`
 // -- a property-access call, which sets `this` to the deps object -- and
 // workerd's native `fetch` throws "Illegal invocation" for any `this` other
-// than itself or `undefined`. The fix is the default itself: wrap it in a
-// plain function the way `worker/src/api/ports.ts`'s `defaults()` already does, so
+// than itself or `undefined`. The fix is the default itself: a plain function
+// (`outboundFetch`, which `worker/src/api/ports.ts`'s `defaults()` uses too), so
 // a `this` set by *any* caller's property access is thrown away before the
 // real `fetch` is ever reached.
 
