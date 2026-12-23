@@ -9,6 +9,7 @@
 // Type-only, so this stays a declaration file in effect: the class is needed to
 // type the Durable Object stub's RPC methods, not at runtime.
 import type { HcIngestRunner } from "./hc/runner.ts";
+import type { UsEgress } from "./lib/outbound.ts";
 import type { PortalSignInRunner } from "./sync/portal-runner.ts";
 import type { FullRefreshRunner } from "./sync/runner.ts";
 
@@ -44,6 +45,11 @@ export interface Env {
   `worker/src/hc/runner.ts`.
   */
   HC_INGEST: DurableObjectNamespace<HcIngestRunner>;
+  /**
+  One stateless object in the `us` jurisdiction, forwarding requests to the
+  upstreams that refuse other Cloudflare locations. See `worker/src/lib/outbound.ts`.
+  */
+  US_EGRESS: DurableObjectNamespace<UsEgress>;
 
   // --- Var (wrangler.jsonc) ------------------------------------------------
   /**

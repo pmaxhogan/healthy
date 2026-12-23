@@ -13,11 +13,13 @@ FHIR bundle -- and the alert path must never be able to reach the same stub the
 sync uses, so a mistake there fails loudly rather than silently passing.
 */
 
+import { outboundFetch } from "../lib/outbound.ts";
+
 import type { PortalAdapter } from "../ehr/mychart/index.ts";
 import type { RetryOpts } from "../lib/retry.ts";
 
 export interface SyncDeps {
-  /** Upstream FHIR and Google Calendar transport. Defaults to global fetch. */
+  /** Upstream FHIR and Google Calendar transport. Defaults to `outboundFetch`. */
   fetchImpl?: typeof fetch;
   /**
   The patient portal, as an adapter.
@@ -53,14 +55,6 @@ function realSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
-Bound, not passed by reference: an unbound `fetch` loses its `this` in
-workerd, which throws "Illegal invocation" the moment anything calls it as
-`x.fetchImpl(...)` -- as `worker/src/ehr/mychart/http.ts` does. See
-`worker/src/api/ports.ts`'s `defaults()`, which has the same fix already.
-*/
-const boundFetch: typeof fetch = (input, init) => fetch(input, init);
-
 /** Every dep resolved to a value, so call sites take one object. */
 export interface ResolvedDeps {
   fetchImpl: typeof fetch;
@@ -76,8 +70,8 @@ export const DEFAULT_PUBLIC_ORIGIN = "https://healthy.maxhogan.dev";
 
 export function resolveDeps(deps: SyncDeps = {}): ResolvedDeps {
   return {
-    fetchImpl: deps.fetchImpl ?? boundFetch,
-    trelloFetch: deps.trelloFetch ?? deps.fetchImpl ?? boundFetch,
+    fetchImpl: deps.fetchImpl ?? outboundFetch,
+    trelloFetch: deps.trelloFetch ?? deps.fetchImpl ?? outboundFetch,
     retry: deps.retry ?? {},
     sleep: deps.sleep ?? realSleep,
     nowMs: deps.nowMs ?? ((): number => Date.now()),

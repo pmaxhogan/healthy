@@ -77,10 +77,10 @@ export interface PortalHttpDeps {
   invocation" for any `this` that is not itself or `undefined`, and a
   property-access call sets `this` to `deps`. `portalDeps`
   (`worker/src/sync/portal-signin.ts`) and `resolveDeps`
-  (`worker/src/sync/deps.ts`) also wrap their own default rather than handing
-  out the raw global reference, the same fix `worker/src/api/ports.ts`'s
-  `defaults()` already has -- this field's own call site is the second,
-  independent guard against the same mistake reappearing.
+  (`worker/src/sync/deps.ts`) default to `outboundFetch`, a plain function,
+  rather than the raw global reference, as `worker/src/api/ports.ts`'s
+  `defaults()` does -- this field's own call site is the second, independent
+  guard against the same mistake reappearing.
   */
   fetchImpl: typeof fetch;
   logger: Logger;

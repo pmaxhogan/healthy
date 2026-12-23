@@ -191,6 +191,11 @@ listed rather than left to be inferred:
   before either increments it (and so the second `SendCode` cannot invalidate the
   code the first is waiting for).
 
+- `US_EGRESS` holds nothing. It forwards requests, credentials included, to
+  ModMed's own domains (a fixed list in `worker/src/lib/us-only-hosts.ts`) and
+  refuses any other host; it stores and logs nothing, and only this Worker's
+  binding can reach it.
+
 ### Health Connect data: what is clear and why
 
 Migration 0016 follows the same rule as the rest of the schema: no clinical value
