@@ -53,7 +53,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "0.34.1",
-    "hono": "^4.13.23",
+    "hono": "^4.13.26",
     "jose": "^6.3.0",
     "postal-mime": "^4.2.1",
     "unpdf": "2.2.3",
