@@ -23,6 +23,7 @@ startup: `worker/src/index.ts` is untouched by this file.
 
 import { createTrelloAlerts } from "../alerts/trello.ts";
 import { AppError } from "../lib/errors.ts";
+import { outboundFetch } from "../lib/outbound.ts";
 import { listGrants, revokeGrant } from "../mcp/grants.ts";
 import {
   getGoogleCalendarFor,
@@ -155,9 +156,8 @@ function liveTrello(env: Env, fetchImpl: typeof fetch): TrelloAlerts {
 
 function defaults(): Ports {
   return {
-    // Bound, not passed by reference: an unbound `fetch` loses its `this` in
-    // some runtimes, and the integration tests replace this field wholesale.
-    fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+    // The integration tests replace this field wholesale.
+    fetch: outboundFetch,
     sync: {
       runCalendarSync,
       startFullRefresh,
