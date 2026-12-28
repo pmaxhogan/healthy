@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-21T18:58:40.013Z",
+  "generatedAt": "2026-12-28T20:01:49.343Z",
   "source": "https://open.epic.com/Endpoints/Brands",
   "count": 783,
   "brands": [
@@ -6469,7 +6469,7 @@
     {
       "id": "e8c3f22a-ef09-49e3-b4f3-ac85aba6817d",
       "name": "Sansum",
-      "fhirBaseUrl": "https://wavesurescripts.sansumclinic.org/FHIR/api/FHIR/R4",
+      "fhirBaseUrl": "https://epicproxy.et0278.epichosted.com/APIProxyLEGPRD/api/FHIR/R4",
       "locations": [
         "Santa Barbara, CA",
         "Solvang, CA",
@@ -7733,7 +7733,7 @@
     },
     {
       "id": "7fd85979-9e50-4980-99d0-21efa0872c66",
-      "name": "UCSF",
+      "name": "UCSF Health",
       "fhirBaseUrl": "https://unified-api.ucsf.edu/clinical/apex/api/FHIR/R4",
       "locations": [
         "San Francisco, CA",
@@ -7964,10 +7964,10 @@
       "fhirBaseUrl": "https://ucsoap.uams.edu/FHIRProxy/HOME/api/FHIR/R4",
       "locations": [
         "MAUMELLE, AR",
+        "Bryant, AR",
         "North Little Rock, AR",
         "Fayetteville, AR",
-        "JONESBORO, AR",
-        "Little Rock, AR"
+        "JONESBORO, AR"
       ]
     },
     {
